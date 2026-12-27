@@ -54,6 +54,7 @@ static void refXor(u64 *r, const u64 *a, const u64 *b, size_t n) {
 }
 static void refShl(u64 *r, const u64 *a, size_t n, int bs) {
     if (n == 0) return;
+    if (bs == 0) { for (size_t i = 0; i < n; i++) r[i] = a[i]; r[n] = 0; return; }
     u64 carry = 0;
     for (size_t i = 0; i < n; i++) {
         r[i] = (a[i] << bs) | carry;
@@ -62,6 +63,7 @@ static void refShl(u64 *r, const u64 *a, size_t n, int bs) {
     r[n] = carry;
 }
 static void refShr(u64 *r, const u64 *a, size_t n, int bs) {
+    if (bs == 0) { for (size_t i = 0; i < n; i++) r[i] = a[i]; return; }
     for (size_t i = 0; i + 1 < n; i++)
         r[i] = (a[i] >> bs) | (a[i + 1] << (64 - bs));
     if (n) r[n - 1] = a[n - 1] >> bs;
@@ -97,7 +99,7 @@ int main() {
         for (int pat = 0; pat < 4; pat++) {
             fillPattern(va, n, pat);
             fillPattern(vb, n, pat ^ 1);
-            for (size_t rep = 0; rep < 3; rep++) {
+            for (int rep = 0; rep < 3; rep++) {
                 // ---- add（分派入口，输出独立）----
                 std::memset(vf.data(), 0x5a, (n + 2) * sizeof(u64));
                 std::memset(vr.data(), 0xa5, (n + 2) * sizeof(u64));

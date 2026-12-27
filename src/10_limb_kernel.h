@@ -728,6 +728,7 @@ static void myriad_xor_neon_core(u64 *dst, const u64 *a, const u64 *b, size_t n)
 }
 static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     if (n == 0) return;
+    if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; dst[n] = 0; return; }
     const int64x2_t vbs = vdupq_n_s64(bs);
     const int64x2_t vrb = vdupq_n_s64(64 - bs);
     dst[0] = src[0] << bs;
@@ -744,6 +745,7 @@ static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
 }
 static void myriad_shr_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     if (n == 0) return;
+    if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; return; }
     const int64x2_t vbs = vdupq_n_s64(bs);
     const int64x2_t vrb = vdupq_n_s64(64 - bs);
     size_t i = 0;
