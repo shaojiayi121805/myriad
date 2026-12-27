@@ -864,7 +864,9 @@ struct BzV { u64 *p; size_t n; };
 struct BzA {
     u64 *base; size_t used, cap;
     u64 *alloc(size_t n) {
-        if (used + n > cap) throw std::runtime_error("MYRIAD: BZ arena overflow");
+        if (used + n > cap) {
+            throw std::runtime_error("MYRIAD: BZ arena overflow");
+        }
         u64 *r = base + used; used += n; return r;
     }
 };
@@ -1521,7 +1523,7 @@ inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &
         return;
     }
     unsigned s = (unsigned)clz64(B[nb - 1]);
-    size_t need = 64 * nb + na + 4096;
+    size_t need = 64 * nb + 3 * na + 4096;
     if (buf.size() < need) buf.resize(need, 0);
     BzA ar; ar.base = buf.data(); ar.used = 0; ar.cap = buf.size();
     u64 *bn;
@@ -1532,10 +1534,11 @@ inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &
     } else bn = (u64*)B;
     u64 *an;
     if (s) {
-        an = ar.alloc(na);
+        an = ar.alloc(na + 1);
         u64 carry = 0;
         for (size_t i = 0; i < na; i++) { u64 v = A[i]; an[i] = (v << s) | carry; carry = v >> (64 - s); }
-        if (carry) { u64 *an2 = ar.alloc(na + 1); std::memcpy(an2, an, na * sizeof(u64)); an2[na] = carry; an = an2; na++; }
+        if (carry) { an[na] = carry; na++; }
+        else an[na] = 0;
     } else an = (u64*)A;
     BzV Qb, Rb;
     bzKnuth({an, na}, {bn, nb}, Qb, Rb, ar);
