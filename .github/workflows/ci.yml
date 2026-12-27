@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-gcc:
+    name: Linux / GCC (full tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GMP
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+      - name: Build and run tests (serial)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes; do
+            g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
+            g++ $FLAGS tests/$t.cpp -lgmp -o /tmp/$t && /tmp/$t
+          done
+      - name: Smoke tests (quickstart / parallel / noasm)
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. examples/quickstart.cpp -o /tmp/quickstart
+          /tmp/quickstart > /tmp/quickstart.out
+          grep -q 'a \* b = 12193263113702179522496570642237463801111263526900' /tmp/quickstart.out
+          g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. tests/test_basic.cpp -o /tmp/test_basic_parallel
+          /tmp/test_basic_parallel
+          g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -DGJ_DISABLE_WIN_ASM=1 -I. tests/test_basic.cpp -o /tmp/test_basic_noasm
+          /tmp/test_basic_noasm
+
+  linux-clang:
+    name: Linux / Clang
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and GMP
+        run: sudo apt-get update && sudo apt-get install -y clang libgmp-dev
+      - name: Build and run core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes; do
+            clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          clang++ $FLAGS tests/random_gmp_test.cpp -lgmp -o /tmp/random_gmp_test && /tmp/random_gmp_test
+          clang++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
+
+  sanitizers:
+    name: Linux / GCC ASan+UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run sanitizer tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O1 -g -std=c++11 -DMYRIAD_DISABLE_PAR=1 -fsanitize=address,undefined -fno-omit-frame-pointer -I."
+          for t in test_basic test_bigtypes; do
+            g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          g++ $FLAGS examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
+
+  windows-mingw:
+    name: Windows / MinGW-w64 (MSYS2)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-gmp
+      - name: Build and run tests
+        run: |
+          set -euo pipefail
+          export PATH="/mingw64/bin:$PATH"
+          FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes; do
+            g++ $FLAGS tests/$t.cpp -o $t.exe && ./$t.exe
+          done
+          for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
+            g++ $FLAGS tests/$t.cpp -lgmp -o $t.exe && ./$t.exe
+          done
+          g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. examples/quickstart.cpp -o quickstart.exe
+          ./quickstart.exe
+
+  macos-clang:
+    name: macOS / Clang
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes; do
+            clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          clang++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
