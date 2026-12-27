@@ -841,7 +841,17 @@ inline void addPrimePower(FacCollector &C, unsigned p, unsigned e) {
                 b *= b;
             }
         }
-        if (ok) { C.addSmall((u64)r); return; }
+        // r 只校验过 u128 不溢出，仍可能落在 (u64max, u128max]；
+        // addSmall 仅接受 u64，超出时必须走大整数路径，避免高位被截断。
+        if (ok && (r >> 64) == 0U) { C.addSmall((u64)r); return; }
+        if (ok) {
+            BigInt f;
+            f.d.push_back((u64)r);
+            if ((r >> 64) != 0U) f.d.push_back((u64)(r >> 64));
+            f.norm();
+            C.addBig(f);
+            return;
+        }
     }
     BigInt f = powU(BigInt((u64)p), e);
     C.addBig(f);

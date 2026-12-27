@@ -14,8 +14,6 @@ permissions:
 # 非阻断（continue-on-error），用于尽早发现非 x86 编译/路径问题。
 # macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
 # 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
-# macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
-# 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
 
 jobs:
   linux-gcc:
@@ -33,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_regressions; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
@@ -80,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
+          for t in test_basic test_bigtypes test_dispatch gpu_selector_test test_regressions; do
             clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           clang++ $FLAGS tests/random_gmp_test.cpp -lgmp -o /tmp/random_gmp_test && /tmp/random_gmp_test
@@ -96,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O1 -g -std=c++11 -DMYRIAD_DISABLE_PAR=1 -fsanitize=address,undefined -fno-omit-frame-pointer -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_dispatch test_regressions; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           g++ $FLAGS examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
@@ -119,7 +117,7 @@ jobs:
           set -euo pipefail
           export PATH="/mingw64/bin:$PATH"
           FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_regressions; do
             g++ $FLAGS tests/$t.cpp -o $t.exe && ./$t.exe
           done
           for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
@@ -150,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
+          for t in test_basic test_bigtypes test_dispatch gpu_selector_test test_regressions; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           g++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
