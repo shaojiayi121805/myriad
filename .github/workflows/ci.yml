@@ -132,12 +132,15 @@ jobs:
           done
 
   macos-clang:
-    name: macOS / Clang
-    # 2026-12 起 GitHub 托管 macOS arm64 runner（macos-latest）多次 15 分钟排队未获
-    # runner 被自动取消（runner_id=0、steps=[]，annotations 指明 arm64 容量受限）。
-    # 这里固定到 x86-64 的 macos-15-intel，与本仓库 x86-64 SIMD 路径一致；
-    # 若该标签同样因容量排队失败，属 GitHub 托管 runner 供给问题，不是代码失败。
+    name: macOS / Clang (best-effort)
+    # GitHub 托管 macOS runner 自 2026-11 起容量紧张：本仓库累计 5 次尝试
+    # （macos-latest/arm64 3 次、macos-15-intel 2 次含 1 次 rerun）都在排队 15 分钟后
+    # 被取消（runner_id=0、steps=[]，annotation："The job was not acquired by Runner
+    # of type hosted even after multiple attempts"）。因此参照 linux-arm64 作业的做法
+    # 标为 continue-on-error 的非阻断作业：runner 可用时照常产出真实结果；未获得
+    # runner 时该项显示 cancelled，属“未验证”，不代表通过，详见 docs/TESTING.md。
     runs-on: macos-15-intel
+    continue-on-error: true
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
