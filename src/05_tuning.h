@@ -8,11 +8,12 @@
 //      之后编译期常量热路径直接读缓存的 RuntimeConfig，不做启动基准测试。
 //   3. 根据当前进程可用 CPU 线程数做保守自适应：单线程/单核自动关闭并行分派，
 //      线程池上限跟随硬件（旧代码硬编码 16，会浪费 32/64 核机器）。
-//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV 选最高可用指令集，并可用
-//      MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）=scalar|sse2|avx1|avx2|avx512
-//      强制降级；不支持的目标会安全回退到实际可用最高后端。
-//   注意：当前只为 x86_64 编写了 SIMD 内核；其他架构（含 ARM64）走标量 C++ 路径，
-//   由编译器自动向量化，本文不宣称已有 NEON/SVE 专用内核。
+//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV（x86）或编译期架构判定（ARM64）
+//      选最高可用指令集，并可用 MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）
+//      =scalar|sse2|avx1|avx2|avx512|neon 强制降级；不支持的目标会安全回退到
+//      实际可用最高后端。
+//   注意：ARM64 仅实现了 NEON 基础 limb 原语（加/减/xor/移位）；未实现 SVE、
+//   NEON 乘法内联核与高层 NTT/FFT 的 ARM 特化，其余路径走标量 C++。
 namespace tuning {
 
 struct RuntimeConfig {
@@ -30,9 +31,9 @@ struct RuntimeConfig {
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
     size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
     // SIMD 分派阈值
-    size_t sse2Min, avx2Min, avx512Min;
-    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min;
-    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min;
+    size_t sse2Min, avx2Min, avx512Min, neonMin;
+    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
+    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min, shiftNeonMin;
     // CUDA 自动分流 / 批量
     size_t gjCudaMinLimbs, gjCudaBatchMax, cudaMinLimbs, cudaBatchMax;
     // 运行环境
@@ -122,13 +123,16 @@ inline RuntimeConfig makeConfig() {
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
     c.avx512Min = envSize("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN));
+    c.neonMin = envSize("MYRIAD_NEON_MIN", (size_t)(MYRIAD_NEON_MIN));
     c.xorSse2Min = envSize("MYRIAD_XOR_SSE2_MIN", (size_t)(MYRIAD_XOR_SSE2_MIN));
     c.xorAvx1Min = envSize("MYRIAD_XOR_AVX1_MIN", (size_t)(MYRIAD_XOR_AVX1_MIN));
     c.xorAvx2Min = envSize("MYRIAD_XOR_AVX2_MIN", (size_t)(MYRIAD_XOR_AVX2_MIN));
     c.xorAvx512Min = envSize("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN));
+    c.xorNeonMin = envSize("MYRIAD_XOR_NEON_MIN", (size_t)(MYRIAD_XOR_NEON_MIN));
     c.shiftSse2Min = envSize("MYRIAD_SHIFT_SSE2_MIN", (size_t)(MYRIAD_SHIFT_SSE2_MIN));
     c.shiftAvx2Min = envSize("MYRIAD_SHIFT_AVX2_MIN", (size_t)(MYRIAD_SHIFT_AVX2_MIN));
     c.shiftAvx512Min = envSize("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN));
+    c.shiftNeonMin = envSize("MYRIAD_SHIFT_NEON_MIN", (size_t)(MYRIAD_SHIFT_NEON_MIN));
     c.gjCudaMinLimbs = envSize("GJ_CUDA_MIN_LIMBS", (size_t)(GJ_CUDA_MIN_LIMBS));
     c.gjCudaBatchMax = envSize("GJ_CUDA_BATCH_MAX", (size_t)(GJ_CUDA_BATCH_MAX));
     c.cudaMinLimbs = envSize("MYRIAD_CUDA_MIN_LIMBS", (size_t)(MYRIAD_CUDA_MIN_LIMBS));
@@ -202,13 +206,16 @@ inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
 inline size_t sse2Min() { return runtime().sse2Min; }
 inline size_t avx2Min() { return runtime().avx2Min; }
 inline size_t avx512Min() { return runtime().avx512Min; }
+inline size_t neonMin() { return runtime().neonMin; }
 inline size_t xorSse2Min() { return runtime().xorSse2Min; }
 inline size_t xorAvx1Min() { return runtime().xorAvx1Min; }
 inline size_t xorAvx2Min() { return runtime().xorAvx2Min; }
 inline size_t xorAvx512Min() { return runtime().xorAvx512Min; }
+inline size_t xorNeonMin() { return runtime().xorNeonMin; }
 inline size_t shiftSse2Min() { return runtime().shiftSse2Min; }
 inline size_t shiftAvx2Min() { return runtime().shiftAvx2Min; }
 inline size_t shiftAvx512Min() { return runtime().shiftAvx512Min; }
+inline size_t shiftNeonMin() { return runtime().shiftNeonMin; }
 inline size_t gjCudaMinLimbs() { return runtime().gjCudaMinLimbs; }
 inline size_t gjCudaBatchMax() { return runtime().gjCudaBatchMax; }
 inline size_t cudaMinLimbs() { return runtime().cudaMinLimbs; }

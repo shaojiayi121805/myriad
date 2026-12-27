@@ -430,13 +430,14 @@ using GjVec = std::vector<uint64_t, GjAlloc<uint64_t>>;
 #endif
 namespace gjcpu {
 // 能力位图（保留 r7/r8 位序，新增高位）:
-// bit0 AVX1/OSXSAVE-YMM, bit1 AVX2, bit2 BMI2, bit3 ADX, bit4 SSE2, bit5 AVX512F+OS-ZMM
+// bit0 AVX1/OSXSAVE-YMM, bit1 AVX2, bit2 BMI2, bit3 ADX, bit4 SSE2, bit5 AVX512F+OS-ZMM,
+// bit6 ARM64 NEON
 enum Cap : unsigned {
     CAP_AVX1 = 1u << 0, CAP_AVX2 = 1u << 1, CAP_BMI2 = 1u << 2, CAP_ADX = 1u << 3,
-    CAP_SSE2 = 1u << 4, CAP_AVX512F = 1u << 5,
-    CAP_ALL_SIMD = CAP_AVX1 | CAP_AVX2 | CAP_SSE2 | CAP_AVX512F
+    CAP_SSE2 = 1u << 4, CAP_AVX512F = 1u << 5, CAP_NEON = 1u << 6,
+    CAP_ALL_SIMD = CAP_AVX1 | CAP_AVX2 | CAP_SSE2 | CAP_AVX512F | CAP_NEON
 };
-enum BackendId { BE_SCALAR = 0, BE_SSE2 = 1, BE_AVX1 = 2, BE_AVX2 = 3, BE_AVX512 = 4 };
+enum BackendId { BE_SCALAR = 0, BE_SSE2 = 1, BE_AVX1 = 2, BE_AVX2 = 3, BE_AVX512 = 4, BE_NEON = 5 };
 struct BackendDesc { int id; const char *name; unsigned need; };
 inline const BackendDesc *backendTable(size_t &count) {
     static const BackendDesc tab[] = {
@@ -444,7 +445,8 @@ inline const BackendDesc *backendTable(size_t &count) {
         {BE_SSE2,   "sse2",   CAP_SSE2},
         {BE_AVX1,   "avx1",   CAP_AVX1 | CAP_SSE2},
         {BE_AVX2,   "avx2",   CAP_AVX2 | CAP_AVX1 | CAP_SSE2},
-        {BE_AVX512, "avx512", CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2}
+        {BE_AVX512, "avx512", CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2},
+        {BE_NEON,   "neon",   CAP_NEON}
     };
     count = sizeof(tab) / sizeof(tab[0]);
     return tab;
@@ -478,6 +480,10 @@ inline unsigned detectMask() {
         if (((ebx >> 16) & 1u) && zmmOk) m |= CAP_AVX512F;
     }
 #endif
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(MYRIAD_DISABLE_NEON)
+    // ARMv8/AArch64 上 NEON 为架构强制能力；编译期即可判定，无运行期枚举需求。
+    m |= CAP_NEON;
+#endif
     return m;
 }
 inline const char *requestedEnv() {
@@ -508,6 +514,9 @@ inline unsigned caps() {
             } else if (std::strcmp(f, "avx512") == 0) {
                 // 不支持 AVX512 时保留已探测能力，安全回退到当前最高可用后端
                 if (!(v & CAP_AVX512F)) v &= ~CAP_AVX512F;
+            } else if (std::strcmp(f, "neon") == 0) {
+                // 不支持 NEON 时安全回退到标量（保留探测结果，去除 NEON 位）
+                v = (v & CAP_NEON) ? CAP_NEON : 0;
             } else {
                 // 非法值：按 auto 处理（保留探测结果）
             }
@@ -522,6 +531,7 @@ inline bool hasAvx2() { return (caps() & (CAP_AVX1 | CAP_AVX2)) == (CAP_AVX1 | C
 inline bool hasAvx512() { return (caps() & (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2)) == (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2); }
 inline bool hasBmi2() { return (caps() & CAP_BMI2) != 0; }
 inline bool hasAdx()  { return (caps() & CAP_ADX) != 0; }
+inline bool hasNeon() { return (caps() & CAP_NEON) != 0; }
 inline int activeBackend() {
     static const int id = []() {
         const unsigned m = caps();
@@ -529,6 +539,7 @@ inline int activeBackend() {
         if ((m & (CAP_AVX1 | CAP_AVX2)) == (CAP_AVX1 | CAP_AVX2)) return BE_AVX2;
         if ((m & CAP_AVX1) && (m & CAP_SSE2)) return BE_AVX1;
         if (m & CAP_SSE2) return BE_SSE2;
+        if (m & CAP_NEON) return BE_NEON;
         return BE_SCALAR;
     }();
     return id;
@@ -810,6 +821,11 @@ inline const char *requestedBackend() {
 #define MYRIAD_AVX512_MIN 256
 #endif
 
+/* ARM64 NEON 加/减下限。来源：conservative（未在真机标定，待验）。 */
+#ifndef MYRIAD_NEON_MIN
+#define MYRIAD_NEON_MIN 64
+#endif
+
 /* SSE2 xor 下限。来源：unknown。 */
 #ifndef MYRIAD_XOR_SSE2_MIN
 #define MYRIAD_XOR_SSE2_MIN 32
@@ -830,6 +846,11 @@ inline const char *requestedBackend() {
 #define MYRIAD_XOR_AVX512_MIN 64
 #endif
 
+/* ARM64 NEON xor 下限。来源：conservative。 */
+#ifndef MYRIAD_XOR_NEON_MIN
+#define MYRIAD_XOR_NEON_MIN 32
+#endif
+
 /* SSE2 移位下限。来源：unknown。 */
 #ifndef MYRIAD_SHIFT_SSE2_MIN
 #define MYRIAD_SHIFT_SSE2_MIN 64
@@ -843,6 +864,11 @@ inline const char *requestedBackend() {
 /* AVX512 移位下限。来源：conservative。 */
 #ifndef MYRIAD_SHIFT_AVX512_MIN
 #define MYRIAD_SHIFT_AVX512_MIN 256
+#endif
+
+/* ARM64 NEON 移位下限。来源：conservative。 */
+#ifndef MYRIAD_SHIFT_NEON_MIN
+#define MYRIAD_SHIFT_NEON_MIN 64
 #endif
 
 /* --------------------------------------------------------------------------
@@ -959,11 +985,12 @@ namespace myriad {
 //      之后编译期常量热路径直接读缓存的 RuntimeConfig，不做启动基准测试。
 //   3. 根据当前进程可用 CPU 线程数做保守自适应：单线程/单核自动关闭并行分派，
 //      线程池上限跟随硬件（旧代码硬编码 16，会浪费 32/64 核机器）。
-//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV 选最高可用指令集，并可用
-//      MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）=scalar|sse2|avx1|avx2|avx512
-//      强制降级；不支持的目标会安全回退到实际可用最高后端。
-//   注意：当前只为 x86_64 编写了 SIMD 内核；其他架构（含 ARM64）走标量 C++ 路径，
-//   由编译器自动向量化，本文不宣称已有 NEON/SVE 专用内核。
+//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV（x86）或编译期架构判定（ARM64）
+//      选最高可用指令集，并可用 MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）
+//      =scalar|sse2|avx1|avx2|avx512|neon 强制降级；不支持的目标会安全回退到
+//      实际可用最高后端。
+//   注意：ARM64 仅实现了 NEON 基础 limb 原语（加/减/xor/移位）；未实现 SVE、
+//   NEON 乘法内联核与高层 NTT/FFT 的 ARM 特化，其余路径走标量 C++。
 namespace tuning {
 
 struct RuntimeConfig {
@@ -981,9 +1008,9 @@ struct RuntimeConfig {
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
     size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
     // SIMD 分派阈值
-    size_t sse2Min, avx2Min, avx512Min;
-    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min;
-    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min;
+    size_t sse2Min, avx2Min, avx512Min, neonMin;
+    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
+    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min, shiftNeonMin;
     // CUDA 自动分流 / 批量
     size_t gjCudaMinLimbs, gjCudaBatchMax, cudaMinLimbs, cudaBatchMax;
     // 运行环境
@@ -1073,13 +1100,16 @@ inline RuntimeConfig makeConfig() {
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
     c.avx512Min = envSize("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN));
+    c.neonMin = envSize("MYRIAD_NEON_MIN", (size_t)(MYRIAD_NEON_MIN));
     c.xorSse2Min = envSize("MYRIAD_XOR_SSE2_MIN", (size_t)(MYRIAD_XOR_SSE2_MIN));
     c.xorAvx1Min = envSize("MYRIAD_XOR_AVX1_MIN", (size_t)(MYRIAD_XOR_AVX1_MIN));
     c.xorAvx2Min = envSize("MYRIAD_XOR_AVX2_MIN", (size_t)(MYRIAD_XOR_AVX2_MIN));
     c.xorAvx512Min = envSize("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN));
+    c.xorNeonMin = envSize("MYRIAD_XOR_NEON_MIN", (size_t)(MYRIAD_XOR_NEON_MIN));
     c.shiftSse2Min = envSize("MYRIAD_SHIFT_SSE2_MIN", (size_t)(MYRIAD_SHIFT_SSE2_MIN));
     c.shiftAvx2Min = envSize("MYRIAD_SHIFT_AVX2_MIN", (size_t)(MYRIAD_SHIFT_AVX2_MIN));
     c.shiftAvx512Min = envSize("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN));
+    c.shiftNeonMin = envSize("MYRIAD_SHIFT_NEON_MIN", (size_t)(MYRIAD_SHIFT_NEON_MIN));
     c.gjCudaMinLimbs = envSize("GJ_CUDA_MIN_LIMBS", (size_t)(GJ_CUDA_MIN_LIMBS));
     c.gjCudaBatchMax = envSize("GJ_CUDA_BATCH_MAX", (size_t)(GJ_CUDA_BATCH_MAX));
     c.cudaMinLimbs = envSize("MYRIAD_CUDA_MIN_LIMBS", (size_t)(MYRIAD_CUDA_MIN_LIMBS));
@@ -1153,13 +1183,16 @@ inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
 inline size_t sse2Min() { return runtime().sse2Min; }
 inline size_t avx2Min() { return runtime().avx2Min; }
 inline size_t avx512Min() { return runtime().avx512Min; }
+inline size_t neonMin() { return runtime().neonMin; }
 inline size_t xorSse2Min() { return runtime().xorSse2Min; }
 inline size_t xorAvx1Min() { return runtime().xorAvx1Min; }
 inline size_t xorAvx2Min() { return runtime().xorAvx2Min; }
 inline size_t xorAvx512Min() { return runtime().xorAvx512Min; }
+inline size_t xorNeonMin() { return runtime().xorNeonMin; }
 inline size_t shiftSse2Min() { return runtime().shiftSse2Min; }
 inline size_t shiftAvx2Min() { return runtime().shiftAvx2Min; }
 inline size_t shiftAvx512Min() { return runtime().shiftAvx512Min; }
+inline size_t shiftNeonMin() { return runtime().shiftNeonMin; }
 inline size_t gjCudaMinLimbs() { return runtime().gjCudaMinLimbs; }
 inline size_t gjCudaBatchMax() { return runtime().gjCudaBatchMax; }
 inline size_t cudaMinLimbs() { return runtime().cudaMinLimbs; }
@@ -1517,14 +1550,24 @@ static inline void myriad_scalar_xor_bits(u64 *dst, const u64 *a, const u64 *b, 
     for (size_t i = 0; i < n; i++) dst[i] = a[i] ^ b[i];
 }
 static inline void myriad_scalar_shl_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     dst[0] = src[0] << bs;
     for (size_t i = 1; i < n; i++) dst[i] = (src[i] << bs) | (src[i - 1] >> (64 - bs));
     dst[n] = src[n - 1] >> (64 - bs);
 }
 static inline void myriad_scalar_shr_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     for (size_t i = 0; i + 1 < n; i++) dst[i] = (src[i] >> bs) | (src[i + 1] << (64 - bs));
     dst[n - 1] = src[n - 1] >> bs;
 }
+
+// ---- ARM64 NEON 基础原语（编译期架构判定；MYRIAD_DISABLE_NEON=1 可整体回标量）----
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(MYRIAD_DISABLE_NEON)
+#define MYRIAD_HAVE_NEON 1
+#include <arm_neon.h>
+#else
+#define MYRIAD_HAVE_NEON 0
+#endif
 
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
 alignas(16) static const u64 GJ_CV16[4][2] = {
@@ -1820,6 +1863,115 @@ static void myriad_shr_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int 
 }
 #endif // x86_64 SIMD
 
+#if MYRIAD_HAVE_NEON
+// NEON 每个 uint64x2_t 处理 2 个 limb。进位/借位按 lane 用无符号比较提取，
+// 再以与 x86 路径相同的小查表做块内进位传播；任一 lane 出现全 1（可能掩盖
+// 进位）时返回 ~0ULL，由分派器安全回退标量重算（与 SSE2/AVX2 核同一保守策略）。
+alignas(16) static const u64 GJ_CV16_NEON[4][2] = {
+    {0, 0}, {1, 0}, {0, 1}, {1, 1}
+};
+static inline unsigned gj_neon_carry_mask(uint64x2_t gv) {
+    unsigned m = 0;
+    if (vgetq_lane_u64(gv, 0) != 0) m |= 1u;
+    if (vgetq_lane_u64(gv, 1) != 0) m |= 2u;
+    return m;
+}
+static u64 myriad_add_n_neon_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    const uint64x2_t ones = vdupq_n_u64(~0ULL);
+    uint64x2_t pacc = vdupq_n_u64(0);
+    size_t i = 0;
+    u64 cin = 0;
+    for (; i + 2 <= n; i += 2) {
+        uint64x2_t va = vld1q_u64(a + i);
+        uint64x2_t vb = vld1q_u64(b + i);
+        uint64x2_t sv = vaddq_u64(va, vb);
+        // 溢出：a+b 回绕后 sv < va
+        uint64x2_t gv = vcltq_u64(sv, va);
+        pacc = vorrq_u64(pacc, vceqq_u64(sv, ones));
+        unsigned gm = gj_neon_carry_mask(gv);
+        unsigned cm = (gm << 1) | (unsigned)cin;
+        sv = vaddq_u64(sv, vld1q_u64(GJ_CV16_NEON[cm & 3u]));
+        vst1q_u64(r + i, sv);
+        cin = gm >> 1;
+    }
+    if (vgetq_lane_u64(pacc, 0) != 0 || vgetq_lane_u64(pacc, 1) != 0) return ~0ULL;
+    for (; i < n; i++) {
+        u128 t = (u128)a[i] + b[i] + cin;
+        r[i] = (u64)t; cin = (u64)(t >> 64);
+    }
+    return cin;
+}
+static u64 myriad_sub_n_neon_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    const uint64x2_t zero = vdupq_n_u64(0);
+    uint64x2_t pacc = vdupq_n_u64(0);
+    size_t i = 0;
+    u64 bin = 0;
+    for (; i + 2 <= n; i += 2) {
+        uint64x2_t va = vld1q_u64(a + i);
+        uint64x2_t vb = vld1q_u64(b + i);
+        uint64x2_t dv = vsubq_u64(va, vb);
+        // 借位：va < vb
+        uint64x2_t gv = vcltq_u64(va, vb);
+        pacc = vorrq_u64(pacc, vceqq_u64(dv, zero));
+        unsigned gm = gj_neon_carry_mask(gv);
+        unsigned cm = (gm << 1) | (unsigned)bin;
+        dv = vsubq_u64(dv, vld1q_u64(GJ_CV16_NEON[cm & 3u]));
+        vst1q_u64(r + i, dv);
+        bin = gm >> 1;
+    }
+    if (vgetq_lane_u64(pacc, 0) != 0 || vgetq_lane_u64(pacc, 1) != 0) return ~0ULL;
+    for (; i < n; i++) {
+        u64 av = a[i], bv = b[i];
+        u64 t = av - bv; u64 b1 = (av < bv);
+        u64 t2 = t - bin; u64 b2 = (t < bin);
+        r[i] = t2; bin = b1 | b2;
+    }
+    return bin;
+}
+static void myriad_xor_neon_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+    size_t i = 0;
+    for (; i + 2 <= n; i += 2) {
+        uint64x2_t x = vld1q_u64(a + i);
+        uint64x2_t y = vld1q_u64(b + i);
+        vst1q_u64(dst + i, veorq_u64(x, y));
+    }
+    for (; i < n; i++) dst[i] = a[i] ^ b[i];
+}
+static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
+    if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; dst[n] = 0; return; }
+    const int64x2_t vbs = vdupq_n_s64(bs);
+    const int64x2_t vrb = vdupq_n_s64(64 - bs);
+    dst[0] = src[0] << bs;
+    size_t i = 1;
+    for (; i + 2 <= n; i += 2) {
+        uint64x2_t v = vld1q_u64(src + i);
+        uint64x2_t p = vld1q_u64(src + i - 1);
+        // 右移 64-bs：本头文件的 NEON 内联无向量计数 vshrq_u64，用负计数 USHL 等价实现。
+        uint64x2_t o = vorrq_u64(vshlq_u64(v, vbs), vshlq_u64(p, vnegq_s64(vrb)));
+        vst1q_u64(dst + i, o);
+    }
+    for (; i < n; i++) dst[i] = (src[i] << bs) | (src[i - 1] >> (64 - bs));
+    dst[n] = src[n - 1] >> (64 - bs);
+}
+static void myriad_shr_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
+    if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; return; }
+    const int64x2_t vbs = vdupq_n_s64(bs);
+    const int64x2_t vrb = vdupq_n_s64(64 - bs);
+    size_t i = 0;
+    for (; i + 2 < n; i += 2) {
+        uint64x2_t v = vld1q_u64(src + i);
+        uint64x2_t hi = vld1q_u64(src + i + 1);
+        // 右移 bs：负计数 USHL；左移 64-bs。
+        uint64x2_t o = vorrq_u64(vshlq_u64(v, vnegq_s64(vbs)), vshlq_u64(hi, vrb));
+        vst1q_u64(dst + i, o);
+    }
+    for (; i + 1 < n; i++) dst[i] = (src[i] >> bs) | (src[i + 1] << (64 - bs));
+    dst[n - 1] = src[n - 1] >> bs;
+}
+#endif // MYRIAD_HAVE_NEON
+
 typedef u64 (*MyriadBinAddSubFn)(u64 *, const u64 *, const u64 *, size_t);
 typedef void (*MyriadBinXorFn)(u64 *, const u64 *, const u64 *, size_t);
 typedef void (*MyriadBinShiftFn)(u64 *, const u64 *, size_t, int);
@@ -1833,6 +1985,9 @@ static const MyriadBinAddSubDesc GJ_ADD_TABLE[] = {
     {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_add_n_avx2_core},
     {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_add_n_sse2_core},
 #endif
+#if MYRIAD_HAVE_NEON
+    {gjcpu::BE_NEON,   "neon",   ::myriad::tuning::neonMin(),   myriad_add_n_neon_core},
+#endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_add_n},
 };
 static const MyriadBinAddSubDesc GJ_SUB_TABLE[] = {
@@ -1840,6 +1995,9 @@ static const MyriadBinAddSubDesc GJ_SUB_TABLE[] = {
     {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::avx512Min(), myriad_sub_n_avx512_core},
     {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_sub_n_avx2_core},
     {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_sub_n_sse2_core},
+#endif
+#if MYRIAD_HAVE_NEON
+    {gjcpu::BE_NEON,   "neon",   ::myriad::tuning::neonMin(),   myriad_sub_n_neon_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_sub_n},
 };
@@ -1850,6 +2008,9 @@ static const MyriadBinXorDesc GJ_XOR_TABLE[] = {
     {gjcpu::BE_AVX1,   "avx1",   ::myriad::tuning::xorAvx1Min(),   myriad_xor_avx1_core},
     {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::xorSse2Min(),   myriad_xor_sse2_core},
 #endif
+#if MYRIAD_HAVE_NEON
+    {gjcpu::BE_NEON,   "neon",   ::myriad::tuning::xorNeonMin(),   myriad_xor_neon_core},
+#endif
     {gjcpu::BE_SCALAR, "scalar", 0,                    myriad_scalar_xor_bits},
 };
 static const MyriadBinShiftDesc GJ_SHL_TABLE[] = {
@@ -1857,12 +2018,18 @@ static const MyriadBinShiftDesc GJ_SHL_TABLE[] = {
     {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shl_bits_avx512_core},
     {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shl_bits_avx2_core},
 #endif
+#if MYRIAD_HAVE_NEON
+    {gjcpu::BE_NEON,   "neon",   ::myriad::tuning::shiftNeonMin(),   myriad_shl_neon_core},
+#endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shl_bits},
 };
 static const MyriadBinShiftDesc GJ_SHR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
     {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shr_bits_avx512_core},
     {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shr_bits_avx2_core},
+#endif
+#if MYRIAD_HAVE_NEON
+    {gjcpu::BE_NEON,   "neon",   ::myriad::tuning::shiftNeonMin(),   myriad_shr_neon_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shr_bits},
 };
@@ -1908,10 +2075,11 @@ static inline u64 myriad_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_add_n(r, a, b, n);
     return myriad_add_n(r, a, b, n);
 #else
-    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_add_n(r, a, b, n);
+    const int be = gjcpu::activeBackend();
+    size_t lo = (be == gjcpu::BE_NEON) ? ::myriad::tuning::neonMin() : ::myriad::tuning::sse2Min();
+    if (n <= lo) return myriad_scalar_add_n(r, a, b, n);
     // SIMD 核在进位传播回退时会先写 r 再重算；r 与输入完全重合时直接走标量，避免重算读到已改写的输入。
     if (r == a || r == b) return myriad_scalar_add_n(r, a, b, n);
-    const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_ADD_TABLE) / sizeof(GJ_ADD_TABLE[0]); k++) {
         const MyriadBinAddSubDesc &e = GJ_ADD_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
@@ -1926,10 +2094,11 @@ static inline u64 myriad_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_sub_n(r, a, b, n);
     return myriad_sub_n(r, a, b, n);
 #else
-    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_sub_n(r, a, b, n);
+    const int be = gjcpu::activeBackend();
+    size_t lo = (be == gjcpu::BE_NEON) ? ::myriad::tuning::neonMin() : ::myriad::tuning::sse2Min();
+    if (n <= lo) return myriad_scalar_sub_n(r, a, b, n);
     // 同上：SIMD 核回退前可能已写 r，输出与输入完全同址时直接走标量。
     if (r == a || r == b) return myriad_scalar_sub_n(r, a, b, n);
-    const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SUB_TABLE) / sizeof(GJ_SUB_TABLE[0]); k++) {
         const MyriadBinAddSubDesc &e = GJ_SUB_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
@@ -1949,6 +2118,7 @@ static inline void myriad_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t 
     myriad_scalar_xor_bits(dst, a, b, n);
 }
 static inline void myriad_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     if (bs == 0) { for (size_t i = 0; i <= n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHL_TABLE) / sizeof(GJ_SHL_TABLE[0]); k++) {
@@ -1959,6 +2129,7 @@ static inline void myriad_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int 
     myriad_scalar_shl_bits(dst, src, n, bs);
 }
 static inline void myriad_shr_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHR_TABLE) / sizeof(GJ_SHR_TABLE[0]); k++) {

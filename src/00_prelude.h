@@ -430,13 +430,14 @@ using GjVec = std::vector<uint64_t, GjAlloc<uint64_t>>;
 #endif
 namespace gjcpu {
 // 能力位图（保留 r7/r8 位序，新增高位）:
-// bit0 AVX1/OSXSAVE-YMM, bit1 AVX2, bit2 BMI2, bit3 ADX, bit4 SSE2, bit5 AVX512F+OS-ZMM
+// bit0 AVX1/OSXSAVE-YMM, bit1 AVX2, bit2 BMI2, bit3 ADX, bit4 SSE2, bit5 AVX512F+OS-ZMM,
+// bit6 ARM64 NEON
 enum Cap : unsigned {
     CAP_AVX1 = 1u << 0, CAP_AVX2 = 1u << 1, CAP_BMI2 = 1u << 2, CAP_ADX = 1u << 3,
-    CAP_SSE2 = 1u << 4, CAP_AVX512F = 1u << 5,
-    CAP_ALL_SIMD = CAP_AVX1 | CAP_AVX2 | CAP_SSE2 | CAP_AVX512F
+    CAP_SSE2 = 1u << 4, CAP_AVX512F = 1u << 5, CAP_NEON = 1u << 6,
+    CAP_ALL_SIMD = CAP_AVX1 | CAP_AVX2 | CAP_SSE2 | CAP_AVX512F | CAP_NEON
 };
-enum BackendId { BE_SCALAR = 0, BE_SSE2 = 1, BE_AVX1 = 2, BE_AVX2 = 3, BE_AVX512 = 4 };
+enum BackendId { BE_SCALAR = 0, BE_SSE2 = 1, BE_AVX1 = 2, BE_AVX2 = 3, BE_AVX512 = 4, BE_NEON = 5 };
 struct BackendDesc { int id; const char *name; unsigned need; };
 inline const BackendDesc *backendTable(size_t &count) {
     static const BackendDesc tab[] = {
@@ -444,7 +445,8 @@ inline const BackendDesc *backendTable(size_t &count) {
         {BE_SSE2,   "sse2",   CAP_SSE2},
         {BE_AVX1,   "avx1",   CAP_AVX1 | CAP_SSE2},
         {BE_AVX2,   "avx2",   CAP_AVX2 | CAP_AVX1 | CAP_SSE2},
-        {BE_AVX512, "avx512", CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2}
+        {BE_AVX512, "avx512", CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2},
+        {BE_NEON,   "neon",   CAP_NEON}
     };
     count = sizeof(tab) / sizeof(tab[0]);
     return tab;
@@ -478,6 +480,10 @@ inline unsigned detectMask() {
         if (((ebx >> 16) & 1u) && zmmOk) m |= CAP_AVX512F;
     }
 #endif
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(MYRIAD_DISABLE_NEON)
+    // ARMv8/AArch64 上 NEON 为架构强制能力；编译期即可判定，无运行期枚举需求。
+    m |= CAP_NEON;
+#endif
     return m;
 }
 inline const char *requestedEnv() {
@@ -508,6 +514,9 @@ inline unsigned caps() {
             } else if (std::strcmp(f, "avx512") == 0) {
                 // 不支持 AVX512 时保留已探测能力，安全回退到当前最高可用后端
                 if (!(v & CAP_AVX512F)) v &= ~CAP_AVX512F;
+            } else if (std::strcmp(f, "neon") == 0) {
+                // 不支持 NEON 时安全回退到标量（保留探测结果，去除 NEON 位）
+                v = (v & CAP_NEON) ? CAP_NEON : 0;
             } else {
                 // 非法值：按 auto 处理（保留探测结果）
             }
@@ -522,6 +531,7 @@ inline bool hasAvx2() { return (caps() & (CAP_AVX1 | CAP_AVX2)) == (CAP_AVX1 | C
 inline bool hasAvx512() { return (caps() & (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2)) == (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2); }
 inline bool hasBmi2() { return (caps() & CAP_BMI2) != 0; }
 inline bool hasAdx()  { return (caps() & CAP_ADX) != 0; }
+inline bool hasNeon() { return (caps() & CAP_NEON) != 0; }
 inline int activeBackend() {
     static const int id = []() {
         const unsigned m = caps();
@@ -529,6 +539,7 @@ inline int activeBackend() {
         if ((m & (CAP_AVX1 | CAP_AVX2)) == (CAP_AVX1 | CAP_AVX2)) return BE_AVX2;
         if ((m & CAP_AVX1) && (m & CAP_SSE2)) return BE_AVX1;
         if (m & CAP_SSE2) return BE_SSE2;
+        if (m & CAP_NEON) return BE_NEON;
         return BE_SCALAR;
     }();
     return id;
