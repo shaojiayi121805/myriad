@@ -10,8 +10,8 @@
 //
 // 编译（Windows，zig c++）：
 //   zig c++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 \
-//       -I <repo> -I D:\libs\gmp_tuned\include eval_ours_300.cpp \
-//       D:\libs\gmp_tuned\lib\libgmp.a -o eval_ours_300.exe
+//       -I <repo> -I <gmp-prefix>\include eval_ours_300.cpp \
+//       <gmp-prefix>\lib\libgmp.a -o eval_ours_300.exe
 //
 // 环境变量：
 //   GJ_CORE  绑定逻辑核（默认 12）

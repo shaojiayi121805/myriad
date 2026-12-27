@@ -2,8 +2,8 @@
 // E gcd/半 GCD、F egcd/modInverse 不平衡长度）。
 // 编译（本机）：
 //   zig c++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I. \
-//       -I D:\libs\gmp_tuned\include tests/test_fuzz_regressions_b.cpp \
-//       D:\libs\gmp_tuned\lib\libgmp.a -o test_fuzz_regressions_b.exe
+//       -I <gmp-prefix>\include tests/test_fuzz_regressions_b.cpp \
+//       <gmp-prefix>\lib\libgmp.a -o test_fuzz_regressions_b.exe
 // 编译（CI）：g++ $FLAGS tests/test_fuzz_regressions_b.cpp -lgmp -o ...
 #include <gmp.h>
 #include "myriad.h"

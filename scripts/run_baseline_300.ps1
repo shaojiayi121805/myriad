@@ -109,7 +109,7 @@ switch ($Action) {
             return
         }
 
-        $buildDir = 'C:\dsh-work\soak-baseline'
+        $buildDir = Join-Path $env:TEMP 'myriad-baseline-build'
         New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'myriad.h') -Destination (Join-Path $buildDir 'myriad.h') -Force
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'benchmarks\sentinel.h') -Destination (Join-Path $buildDir 'sentinel.h') -Force
@@ -122,16 +122,13 @@ switch ($Action) {
             if ((Get-Item -LiteralPath $exe).LastWriteTime -ge (Get-Item -LiteralPath $srcAscii).LastWriteTime) { $needBuild = $false }
         }
         if (-not $Gxx) {
-            $cand = 'C:\Users\shaotuan\AppData\Local\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin\g++.exe'
-            if (Test-Path -LiteralPath $cand) { $Gxx = $cand }
-            else {
-                $g = Get-Command g++ -ErrorAction SilentlyContinue
-                if ($g) { $Gxx = $g.Source } else { throw '找不到 g++ 编译器（哨兵计时需 g++，不要用 zig）。' }
-            }
+            $g = Get-Command g++ -ErrorAction SilentlyContinue
+            if ($g) { $Gxx = $g.Source } else { throw '找不到 g++ 编译器（哨兵计时需 g++，不要用 zig）。请用 -Gxx 指定。' }
         }
         if ($needBuild) {
-            $gmpInc = 'D:\libs\gmp_tuned\include'
-            $gmpLib = 'D:\libs\gmp_tuned\lib\libgmp.a'
+            if (-not $env:GMP_PREFIX) { throw '请设置环境变量 GMP_PREFIX 指向 GMP 安装前缀' }
+            $gmpInc = Join-Path $env:GMP_PREFIX 'include'
+            $gmpLib = Join-Path $env:GMP_PREFIX 'lib\libgmp.a'
             $gxxArgs = @('-O2', '-std=c++11', '-static', '-mprefer-vector-width=128', '-DMYRIAD_DISABLE_PAR=1',
                          '-I', $buildDir, '-I', $gmpInc, $srcAscii, $gmpLib, '-o', $exe)
             & $Gxx @gxxArgs

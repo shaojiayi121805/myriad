@@ -63,7 +63,7 @@ $src = Join-Path $RepoRoot 'tests\soak_24h.cpp'
 $header = Join-Path $RepoRoot 'myriad.h'
 
 if (-not $Log) {
-    $Log = 'D:\dsh-data\项目\大数库内核与通用化\回复\审计与性能修复_20261227\soak_24h_20261227.log'
+    $Log = Join-Path $env:TEMP 'myriad_soak_24h.log'
 }
 $logDir = Split-Path -Parent $Log
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -143,7 +143,7 @@ switch ($Action) {
         }
 
         # 编译产物放纯 ASCII 目录，避免中文路径引发工具链问题。
-        $buildDir = 'C:\dsh-work\soak-baseline'
+        $buildDir = Join-Path $env:TEMP 'myriad-soak-build'
         New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
         Copy-Item -LiteralPath $header -Destination (Join-Path $buildDir 'myriad.h') -Force
         $srcAscii = Join-Path $buildDir 'soak_24h.cpp'
@@ -158,8 +158,7 @@ switch ($Action) {
         }
         if ($needBuild) {
             if (-not $Zig) {
-                $cand = 'C:\Users\shaotuan\AppData\Local\Doubao\User Data\sandbox_runtime\bases\443d029cf52a32ab98529bf54f395ce1\python\Lib\site-packages\ziglang\zig.exe'
-                if (Test-Path -LiteralPath $cand) { $Zig = $cand }
+                if ($env:MYRIAD_ZIG) { $Zig = $env:MYRIAD_ZIG }
                 else {
                     $g = Get-Command zig -ErrorAction SilentlyContinue
                     if ($g) { $Zig = $g.Source }

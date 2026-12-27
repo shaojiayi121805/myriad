@@ -1,0 +1,25 @@
+== merged main tests 2026-12-28 02:12:28 ==
+test_basic rc=0 :: all basic checks passed (15 checks)
+test_bigtypes rc=0 :: checks=95 fails=0
+gpu_selector_test rc=0 :: === SELECTOR_TEST checks=15 fail=0 ===
+test_regressions rc=0 :: regression checks passed (9 checks)
+test_profiles rc=0 :: profile checks passed (profile=legacy)
+test_fuzz_regressions rc=0 :: checks=24 failed=0
+test_neon_arm64 rc=0 :: skip: build is not aarch64+NEON active (MYRIAD_DISABLE_NEON or other arch)
+test_bigfloat_review rc=0 :: checks=1724 fails=0
+test_dispatch rc=0 :: dispatch/tuning checks passed (backend=avx2)
+verify_small rc=0 :: VERIFY_SMALL_TOTAL|total=12|fail=0
+verify_big rc=0 :: VERIFY_BIG|total=68|fail=0
+verify_fft rc=0 :: VERIFY_FFT_TOTAL|total=78|fail=0
+verify_radix rc=0 :: VERIFY_RADIX|total=840|fail=0
+random_gmp_test rc=0 :: checks=14328 fails=0
+test_fuzz_regressions_b rc=0 :: all fuzz-regression-B checks passed (289 checks)
+---- dispatch matrix ----
+backend=auto rc=0 :: dispatch/tuning checks passed (backend=avx2)
+backend=scalar rc=0 :: dispatch/tuning checks passed (backend=scalar)
+backend=sse2 rc=0 :: dispatch/tuning checks passed (backend=sse2)
+backend=avx1 rc=0 :: dispatch/tuning checks passed (backend=avx1)
+backend=avx2 rc=0 :: dispatch/tuning checks passed (backend=avx2)
+backend=avx512 rc=0 :: dispatch/tuning checks passed (backend=avx2)
+backend=neon rc=0 :: dispatch/tuning checks passed (backend=scalar)
+ALL_OK=True

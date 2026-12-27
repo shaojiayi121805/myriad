@@ -205,6 +205,14 @@
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
 | `gpu_stress`（本机 CUDA） | 11 轮 × 1921 = 21,131 对拍 `fail=0`；历史 2 次间歇不一致已同签名复现并修复（见 6.3） |
 | `gpu_transition_test`（本机 CUDA） | legacy 500 轮 / 1000 对拍 `fail=0`；fast 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
+| `test_regressions` | 9 checks pass（栈表正确性 + 素数幂 >u64 截断回归） |
+| `test_fuzz_regressions` | `checks=24 failed=0`（素数判定/nextPrime、偶数模 powMod，无 GMP） |
+| `test_fuzz_regressions_b` | 289 checks 全过（Karatsuba/Toom 乘法、divmod BZ arena、半 GCD、egcd/modInverse，需 GMP） |
+| `test_bigfloat_review` | `checks=1724 fails=0`（含 8 线程并发读压测，需 GMP） |
+| `test_profiles` | 分档解析通过（环境变量 / -D / 档位 / legacy 优先级） |
+| `test_neon_arm64` | ARM64 CI runner 真机 `6936 checks 0 fail`；x86 上按预期 skip |
+
+2026-12-28 合并本轮 6 类 fuzz BUG 修复、ARM NEON、CPU 分档、BigFloat 并发/边界修复与审计修复后的 main 全量回归（Windows x64，Zig/clang 22，日志 `tests/logs/merged_main_full_tests_20261228.log`）：上表全部程序 + 新增回归全部 `rc=0`，`test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全通过，`ALL_OK=True`。
 
 编译/构建冒烟：
 
@@ -236,16 +244,19 @@
 | `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md` | GMP 基线 2026-12-27 补采 pilot 说明（30 轮中 12/30 合格、×1.142、未追加样本） |
 | `benchmarks/results/thresholds_calibration_20261227.log` / `.csv` | 阈值标定程序本机输出（人读表 / CSV） |
 | `benchmarks/results/thresholds_probe_20261227.log` | 阈值标定探针原始记录 |
-| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`、`gpu_transition_local_20261227.log`、`bigfloat_perf_20261227.log`） |
+| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`、`gpu_transition_local_20261227.log`、`bigfloat_perf_20261227.log`、`merged_main_full_tests_20261228.log`、`bigfloat_review_20261227.log`、`fuzz_bugfix_AB_*.log`、`fuzz_bugfix_CDEF_*.log`） |
+| `benchmarks/results/gmp_baseline_300/` | 300 轮我方基线评测原始日志、逐样本 CSV 与摘要（冻结规则接受 0；描述性 raw 中位见 `summary.csv` / `eval_ours_300.meta`） |
+| `benchmarks/results/` 其余文件 | `bench_arm_neon` 真机输出（ARM64 CI）、`bigfloat_perf_ab_20261227.log/.csv`、`thresholds_*` 等，随对应报告给出 |
 
 ## 10. 未达标项与诚实结论
 
 1. 单核 `divmod_100k_50k`、`egcd_20k`、`modinv_20k`、`toBase36_20k` 仍慢于 GMP 超过 20%；`parseBase36_20k` 波动大，不记为稳定达标；`fac_100000` 1.146× 处于边界。
 2. 中档 125–1298 limb 探针噪声大，部分点倍率很高；中档平方未达“≤1.05–1.10×”目标。
 3. 线程池仅 `divmod` / `fac` / `parse` 有实测收益，其余项目无收益或退化；没有新增并行代码合入，仅保留可复现的线程数开关。
-4. BigFloat 本轮以 `25887f8` 为基线重测：200 位除法收益最明确（中位 −48.6%，7/7 轮胜出），其余项目除 `fmul_50` 外中位下降约 8%–38%；`fmul_50` 中位 +1.5%（3/7 胜）按持平/未验证处理。绝对值仍比 GMP 慢约 3.8–11 倍（非独占高负载环境，读数有噪声）。
+4. BigFloat 本轮以 `25887f8` 为基线重测：200 位除法收益最明确（中位 −48.6%，7/7 轮胜出），其余项目除 `fmul_50` 外中位下降约 8%–38%；`fmul_50` 中位 +1.5%（3/7 胜）按持平/未验证处理。绝对值仍比 GMP 慢约 3.8–11 倍（非独占高负载环境，读数有噪声）。2026-12-27/28 对 BigFloat 的外部评审复核（Zig/clang，绑核 2，9 轮中位，GMP 6.2.1）：`fadd/fsub/fmul/fdiv_50` = 6.38/12.12/11.39/6.38×，`_200` = 11.09/90.26/5.88/4.97×（`fsub_200` 异常偏高，定位为缓存重建/抵消路径）；大精度除法 200/1000/2000/5000/20000 位 = 1.12/3.75/10.02/90.1/748 µs，高段近 O(p²)。并发读竞态与 `str()` 十万字符悬崖已修（对象内 `std::mutex` 保护十进制缓存；整数 exp>32、小数 k>200 回科学计数法），超越函数/可配置舍入/全局上下文未做（接口扩展）。
 5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升）；压力测试留存 11 轮 21,131 对拍 `fail=0`；历史 2 次间歇对拍不一致（原始失败日志未留存）已按同签名复现并定位为旋转因子表重建时的 H2D 拷贝未与计算流同步，已修复并补充回归测试（见 6.3）；仅本机 RTX 5060 实测，其他 GPU 厂商仅为占位枚举。
 6. GMP 冻结基线样本数未达目标（每项 39–46，目标 ≥300；2026-12-27 补采 pilot 仅 12/30 合格、偏差 ×1.14，未追加样本），只能视为初步基线。
 7. 统一主头文件本次重跑了 BigFloat 的 6 项 A/B 与功能/差分测试；除 BigFloat 外的其它性能表仍来自合并前各改动的最新记录，未在最新统一头上重跑。
-8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优；ARM64 等非 x86 架构无专用 SIMD 内核，CI 仅做非阻断编译/标量路径冒烟。
-9. 差分 soak（24h 长时间对压）尚未跑完：云主机短轮次留存 19 份待分诊差分用例（覆盖 addsub/div/expr/float/floatparse/gcd/mul/powmod/prime 九类），本轮未分诊、未计入上方通过结论；CI 仅覆盖 ASan+UBSan，无 TSan；MSVC 原生构建、macOS 原生、ARM64 性能、32 位、大端、RVV 均未实测；AVX-512：本机 i5-12600KF 无 AVX-512（分派回退 avx2），云主机 Xeon 8457C 具备 AVX-512，main 基线 `8a6667a` 上 `test_dispatch` 识别 `avx512 caps=0x3f`、仓库自带测试通过，但未做 AVX-512 性能基准；per-CPU 档位/专项在尚未合入的 `agent/cross-calib` 分支（`6b550b9`/`caa9d62`），待合入后并入。
+8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优。ARM64 已合入 NEON 加/减/xor/移位内核（真机微基准 add 1551.7→1345.8 µs 约 1.15×、sub 1972.3→1374.0 µs 约 1.44×，xor/shl/shr 基本持平），NEON 乘法核未实现。CPU 分档 `MYRIAD_PROFILE=auto|legacy|avx512|generic` 已合入 main，`avx512`/`generic` 档当前继承 legacy 数值并标注未实测，默认阈值未改。
+9. 差分 soak（24h 长时间对压）：历史 12 份旧日志均无 `SOAK_END`（死亡点集中在旧 soak 多线程阶段 626.9–765.5 s，根因未唯一确定）；按用户要求本地已停止重复启动，由用户云主机执行 24h soak，**仓库内无 24h 通过记录**；本机 60 秒冒烟 43,963 轮 / 5,231,597 次自检 `fail=0`（见 `tests/logs/`）。CI 仅覆盖 ASan+UBSan，无 TSan；MSVC 原生构建、macOS 原生、32 位、大端、RVV 均未实测；AVX-512：本机 i5-12600KF 无 AVX-512（分派回退 avx2），云主机实测为 AMD EPYC 7Y83（Zen3，无 AVX-512 flags），**AVX-512 仍只编译未真机执行**；早期“Xeon 8457C 具备 AVX-512”的记录与本轮实测不符，不再作为依据。
+10. ≥300 样本基线（2026-12-28，当前头，300 轮 × 23 项 = 6,900 样本，`VERIFY 23 OK / 0 FAIL`，`benchmarks/results/gmp_baseline_300/`）：按冻结剔除规则每项**接受样本 0**——233 轮因 `cpu_frac` 被剔除（中位 0.955），67 轮因哨兵阈值被剔除（绑核 12 哨兵中位 1.671 ns > 阈值 1.069 ns，疑似 E 核/共享核）；未过冻结过滤的描述性 raw 中位（不当作达标依据）：`pow_3e300k` 约 655.8×，`parseDec`/`toDec`/`toBase36`/`parseBase36`/`sqrt`/`divmod` 约 4.5–7.3× 需优先复核，`gcd`/`parseHex`/`toHex` 接近或更快。是否换 P 核复跑待评审拍板。另：性能修好 A/B 两条线（BigFloat/mid-sqr、fac FFT 阈值、GPU 分流分析）均未保留改动（负结果，无可合入收益）。
