@@ -6,7 +6,7 @@
 #ifndef GJ_IR_H
 #define GJ_IR_H
 
-#include "../dashu_bin.h"
+#include "../myriad.h"
 #include "../isa/gj_isa.h"
 #include <algorithm>
 #include <cctype>
@@ -25,7 +25,7 @@
 namespace gjir {
 
 using std::size_t;
-using gjbin::BigInt;
+using myriad::BigInt;
 
 // ============================================================================
 // Types
@@ -1154,17 +1154,17 @@ inline Value evalModuleArgs(const Module &m, const std::string &funcName,
                 else if (in.op == "bool.or") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::Bool; r.b = a.b || c.b; }
                 else if (in.op == "bool.xor") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::Bool; r.b = a.b != c.b; }
                 else if (in.op == "bool.not") { Value a = get(in.args[0]); r.type = Type::Bool; r.b = !a.b; }
-                else if (in.op == "bigint.add") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = gjbin::add(a.bi, c.bi); }
-                else if (in.op == "bigint.sub") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = gjbin::sub(a.bi, c.bi); }
-                else if (in.op == "bigint.mul") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = gjbin::mul(a.bi, c.bi); }
-                else if (in.op == "bigint.div") { Value a = get(in.args[0]), c = get(in.args[1]); if (c.bi.isZero()) throw std::runtime_error("bigint division by zero"); r.type = Type::BigInt; r.bi = gjbin::div(a.bi, c.bi); }
-                else if (in.op == "bigint.mod") { Value a = get(in.args[0]), c = get(in.args[1]); if (c.bi.isZero()) throw std::runtime_error("bigint mod by zero"); r.type = Type::BigInt; r.bi = gjbin::mod(a.bi, c.bi); }
-                else if (in.op == "bigint.gcd") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = gjbin::gcd(a.bi, c.bi); }
-                else if (in.op == "bigint.neg") { Value a = get(in.args[0]); r.type = Type::BigInt; r.bi = gjbin::negate(a.bi); }
+                else if (in.op == "bigint.add") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = myriad::add(a.bi, c.bi); }
+                else if (in.op == "bigint.sub") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = myriad::sub(a.bi, c.bi); }
+                else if (in.op == "bigint.mul") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = myriad::mul(a.bi, c.bi); }
+                else if (in.op == "bigint.div") { Value a = get(in.args[0]), c = get(in.args[1]); if (c.bi.isZero()) throw std::runtime_error("bigint division by zero"); r.type = Type::BigInt; r.bi = myriad::div(a.bi, c.bi); }
+                else if (in.op == "bigint.mod") { Value a = get(in.args[0]), c = get(in.args[1]); if (c.bi.isZero()) throw std::runtime_error("bigint mod by zero"); r.type = Type::BigInt; r.bi = myriad::mod(a.bi, c.bi); }
+                else if (in.op == "bigint.gcd") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::BigInt; r.bi = myriad::gcd(a.bi, c.bi); }
+                else if (in.op == "bigint.neg") { Value a = get(in.args[0]); r.type = Type::BigInt; r.bi = myriad::negate(a.bi); }
                 else if (in.op == "bigint.powmod" || in.op == "bigint.mont_powmod") {
                     Value a = get(in.args[0]), e = get(in.args[1]), mod = get(in.args[2]);
                     if (mod.bi.isZero()) throw std::runtime_error("powmod modulus is zero");
-                    r.type = Type::BigInt; r.bi = gjbin::powMod(a.bi, e.bi, mod.bi);
+                    r.type = Type::BigInt; r.bi = myriad::powMod(a.bi, e.bi, mod.bi);
                 }
                 else if (in.op == "bigint.mont_mul") {
                     Value a = get(in.args[0]), c = get(in.args[1]), mod = get(in.args[2]);
@@ -1179,12 +1179,12 @@ inline Value evalModuleArgs(const Module &m, const std::string &funcName,
                     if (in.op == "bigint.shl") r.bi.shlBitsInPlace((size_t)k.i64);
                     else r.bi.shrBitsInPlace((size_t)k.i64);
                 }
-                else if (in.op == "bigint.cmp") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::I64; r.i64 = gjbin::cmp(a.bi, c.bi); }
+                else if (in.op == "bigint.cmp") { Value a = get(in.args[0]), c = get(in.args[1]); r.type = Type::I64; r.i64 = myriad::cmp(a.bi, c.bi); }
                 else if (in.op == "limb.from_bigint") { Value a = get(in.args[0]); r.type = Type::Limb; r.bi = BigInt(lowLimb(a.bi)); }
                 else if (in.op == "bigint.from_limb") { Value a = get(in.args[0]); r.type = Type::BigInt; r.bi = BigInt(lowLimb(a.bi)); }
                                 else if (in.op == "bigint.add_chain") {
                     r.type = Type::BigInt; r.bi = BigInt(0);
-                    for (const auto &a : in.args) r.bi = gjbin::add(r.bi, get(a).bi);
+                    for (const auto &a : in.args) r.bi = myriad::add(r.bi, get(a).bi);
                 }
                 else if (in.op == "mem.alloc") {
                     Value n = get(in.args.at(0));

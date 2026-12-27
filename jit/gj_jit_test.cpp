@@ -38,13 +38,13 @@ static bool eqVec(const std::vector<u64> &a, const std::vector<u64> &b) {
 static std::vector<u64> vecToBigOracle(const std::vector<u64> &a) { return a; } // placeholder to keep includes tidy
 
 static std::vector<u64> bigMulOracle(const std::vector<u64> &a, const std::vector<u64> &b) {
-    gjbin::BigInt A = gjisa::detail::vecToBig(a), B = gjisa::detail::vecToBig(b);
-    return gjisa::detail::bigToVec(gjbin::mul(A, B));
+    myriad::BigInt A = gjisa::detail::vecToBig(a), B = gjisa::detail::vecToBig(b);
+    return gjisa::detail::bigToVec(myriad::mul(A, B));
 }
 
 static std::vector<u64> bigAddOracle(const std::vector<u64> &a, const std::vector<u64> &b, bool cin) {
-    gjbin::BigInt A = gjisa::detail::vecToBig(a), B = gjisa::detail::vecToBig(b);
-    A = gjbin::add(gjbin::add(A, B), gjisa::detail::bigFromU64(cin ? 1 : 0));
+    myriad::BigInt A = gjisa::detail::vecToBig(a), B = gjisa::detail::vecToBig(b);
+    A = myriad::add(myriad::add(A, B), gjisa::detail::bigFromU64(cin ? 1 : 0));
     return gjisa::detail::bigToVec(A);
 }
 

@@ -1,7 +1,7 @@
 #include <cstdio>
-#include "dashu_bin.h"
+#include "myriad.h"
 
-using namespace gjbin;
+using namespace myriad;
 
 static int g_checks = 0;
 static int g_failed = 0;

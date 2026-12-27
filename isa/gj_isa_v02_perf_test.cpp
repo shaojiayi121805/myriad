@@ -1,5 +1,5 @@
 // GJ-ISA v0.2 performance ISA test:
-//   P0 m-domain dispatch table (bound gjbin vs reference oracle)
+//   P0 m-domain dispatch table (bound myriad vs reference oracle)
 //   P1 MFMA / MFMA2 limb fused multiply-add (incl. 2x2 schoolbook micro-program)
 //   P2 LEHMER_EST / LEHMER_STEP / LEHMER_BACK primitives
 //   P3 NTT_BUTTERFLY (caller-supplied twiddle, modulus in s15)
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 using namespace gjisa;
-using gjbin::BigInt;
+using myriad::BigInt;
 
 static int fails = 0;
 static void check(bool ok, const std::string &msg) { if (!ok) { std::cout << "FAIL: " << msg << "\n"; fails++; } }
@@ -125,7 +125,7 @@ int main() {
         VM vm = runSrc(src);
         std::vector<u64> got = { vm.s[4], vm.s[8], vm.s[10], vm.s[11] };
         std::vector<u64> av = { a[0], a[1] }, bv = { b[0], b[1] };
-        BigInt exp = gjbin::mul(toBig(av), toBig(bv));
+        BigInt exp = myriad::mul(toBig(av), toBig(bv));
         check(toBig(got) == exp, "mfma2 2x2 schoolbook t=" + std::to_string(t) + " got=" + vstr(got) + " exp=" + exp.toDec());
         cases++;
     }
@@ -151,7 +151,7 @@ int main() {
             cases++;
         }
     }
-    // P2 LEHMER_STEP / LEHMER_BACK: bound gjbin vs reference oracle
+    // P2 LEHMER_STEP / LEHMER_BACK: bound myriad vs reference oracle
     {
         struct Mat { u64 a00, a01, a10, a11; };
         std::vector<Mat> mats = { {3,1,1,2}, {1,2,1,1}, {2,1,1,3}, {1,1,1,1} };
@@ -173,8 +173,8 @@ int main() {
             // BigInt oracle: step = subtract mode
             BigInt BX = toBig(X), BY = toBig(Y);
             BigInt c00(mt.a00), c01(mt.a01), c10(mt.a10), c11(mt.a11);
-            BigInt ox = gjbin::sub(gjbin::mul(c00, BX), gjbin::mul(c01, BY));
-            BigInt oy = gjbin::sub(gjbin::mul(c11, BY), gjbin::mul(c10, BX));
+            BigInt ox = myriad::sub(myriad::mul(c00, BX), myriad::mul(c01, BY));
+            BigInt oy = myriad::sub(myriad::mul(c11, BY), myriad::mul(c10, BX));
             bool nonneg = !ox.isNeg() && !oy.isNeg();
             check(b.ok == nonneg && b.cf == !nonneg, "lehmer_step flags t=" + std::to_string(t));
             if (nonneg) check(toBig(b.m[2]) == ox && toBig(b.m[3]) == oy, "lehmer_step oracle t=" + std::to_string(t));
@@ -183,8 +183,8 @@ int main() {
             check(sameB, "lehmer_back bound/ref t=" + std::to_string(t));
             check(bb.stat.bindLehmerPrim == 1 && rb.stat.refOps >= 1, "lehmer_back prim stats t=" + std::to_string(t));
             BigInt BX2 = toBig(X2), BY2 = toBig(Y2);
-            BigInt ax = gjbin::add(gjbin::mul(c00, BX2), gjbin::mul(c01, BY2));
-            BigInt ay = gjbin::add(gjbin::mul(c11, BY2), gjbin::mul(c10, BX2));
+            BigInt ax = myriad::add(myriad::mul(c00, BX2), myriad::mul(c01, BY2));
+            BigInt ay = myriad::add(myriad::mul(c11, BY2), myriad::mul(c10, BX2));
             check(toBig(bb.m[6]) == ax && toBig(bb.m[7]) == ay, "lehmer_back oracle t=" + std::to_string(t));
             cases++;
         }
@@ -206,9 +206,9 @@ int main() {
             BigInt P((long long)p);
             // use host u128 for small p and vectors (single/two limbs might exceed 128; reduce via BigInt)
             BigInt BU = toBig(U), BV = toBig(V), BW = toBig(W);
-            BigInt T = gjbin::mod(gjbin::mul(BV, BW), P);
-            BigInt EU = gjbin::mod(gjbin::add(gjbin::mod(BU, P), T), P);
-            BigInt EV = gjbin::mod(gjbin::sub(gjbin::add(gjbin::mod(BU, P), P), T), P);
+            BigInt T = myriad::mod(myriad::mul(BV, BW), P);
+            BigInt EU = myriad::mod(myriad::add(myriad::mod(BU, P), T), P);
+            BigInt EV = myriad::mod(myriad::sub(myriad::add(myriad::mod(BU, P), P), T), P);
             check(vm.ok && !vm.cf, "ntt flags t=" + std::to_string(t));
             check(toBig(vm.m[0]) == EU && toBig(vm.m[1]) == EV,
                   "ntt butterfly t=" + std::to_string(t) + " p=" + std::to_string(p)
@@ -235,9 +235,9 @@ int main() {
             BigInt P((long long)1); // construct via string for >2^63
             P = BigInt(std::to_string(p));
             BigInt BU = toBig(U), BV = toBig(V), BW = toBig(W);
-            BigInt T = gjbin::mod(gjbin::mul(BV, BW), P);
-            BigInt EU = gjbin::mod(gjbin::add(gjbin::mod(BU, P), T), P);
-            BigInt EV = gjbin::mod(gjbin::sub(gjbin::add(gjbin::mod(BU, P), P), T), P);
+            BigInt T = myriad::mod(myriad::mul(BV, BW), P);
+            BigInt EU = myriad::mod(myriad::add(myriad::mod(BU, P), T), P);
+            BigInt EV = myriad::mod(myriad::sub(myriad::add(myriad::mod(BU, P), P), T), P);
             check(vm.ok && toBig(vm.m[0]) == EU && toBig(vm.m[1]) == EV, "ntt large 64-bit modulus");
             cases++;
         }

@@ -104,7 +104,7 @@ static const char *PROG_BIG = R"(
 
 int main() {
     using namespace gjisa;
-    using namespace gjbin;
+    using namespace myriad;
     {
         Module m = assemble(PROG_SCALAR_LIMB);
         testEncoding(m);

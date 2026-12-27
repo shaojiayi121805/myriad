@@ -1,6 +1,6 @@
 // GJ-HAL v0.4 correctness test.
 // Covers HAL-01 scalar reference, HAL-02 runtime selection/fallback,
-// HAL-03 gjbin/GJ-ASM adapter differential, HAL-04 IFMA52 hardware path,
+// HAL-03 myriad/GJ-ASM adapter differential, HAL-04 IFMA52 hardware path,
 // HAL-05 ARM64 NEON path. GMP is used as an independent reference when present.
 #include <cstdio>
 #include <cstdint>
@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-#if defined(__x86_64__) && !defined(GJ_HAL_NO_GJBIN)
-#include "gj_hal_gjbin.h"
+#if defined(__x86_64__) && !defined(GJ_HAL_NO_MYRIAD)
+#include "gj_hal_myriad.h"
 #else
 #include "gj_hal.h"
 #endif
@@ -22,8 +22,8 @@
 using namespace gjhal;
 
 static BoundHal chooseHal(const char *req) {
-#if defined(__x86_64__) && !defined(GJ_HAL_NO_GJBIN)
-    return selectHalGjbin(req);
+#if defined(__x86_64__) && !defined(GJ_HAL_NO_MYRIAD)
+    return selectHalMyriad(req);
 #else
     return selectHal(req);
 #endif

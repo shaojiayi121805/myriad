@@ -1,9 +1,9 @@
 // ============================================================
-//  bench_gmp_base.cpp — 纯 GMP 长时基线采样器（不依赖 dashu_bin.h / gmp_c_hotpath.h）
+//  bench_gmp_base.cpp — 纯 GMP 长时基线采样器（不依赖 myriad.h / gmp_c_hotpath.h）
 //  输入构造逐位照抄 缓存访问顺序_20261227\bench\bench_final.cpp（同种子 rndDigits），
 //  fn 序列照抄其 fn[1] 裸 mpz_t 列；small 矩阵照抄 GMP对比测试_20261226 bench_small.cpp。
 //  编译（固定口径，不加 -march=native）：
-//  g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 ^
+//  g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 ^
 //    -I $GMP_PREFIX/include -I <tools 目录> ^
 //    bench_gmp_base.cpp $GMP_PREFIX/lib/libgmp.a -o bench_gmp_base.exe
 //  环境变量：GJ_CORE 绑定逻辑核(默认8)，GJ_ROUNDS 轮数，GJ_TAG(pilot/final)，
@@ -181,7 +181,7 @@ int main(int argc, char **argv) {
     }
 
     char tstart[32]; localStamp(tstart, sizeof(tstart));
-    printf("INFO|tag=%s|block=%s|core=%d|gmp=%s|threads=1|prio=%s|GJBIN_DISABLE_PAR=1|start=%s\n",
+    printf("INFO|tag=%s|block=%s|core=%d|gmp=%s|threads=1|prio=%s|MYRIAD_DISABLE_PAR=1|start=%s\n",
            tag.c_str(), block.c_str(), core, gmp_version, prio.c_str(), tstart);
     fflush(stdout);
 

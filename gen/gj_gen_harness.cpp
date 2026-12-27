@@ -39,7 +39,7 @@ int main() {
 
             NttRuntimeResult rt = generateNttRuntime(p, retIndex, err);
             chk(err.ok(), "runtime generate n=" + std::to_string(n) + " inv=" + std::to_string(inv));
-            std::vector<gjbin::BigInt> args;
+            std::vector<myriad::BigInt> args;
             for (uint64_t v : in) args.emplace_back(v);
             gjir::Value rv = gjir::evalModuleArgs(rt.module, "main", args, e);
             chk(e.empty() && rv.type == gjir::Type::BigInt && rv.bi.toDec() == std::to_string(ref[(size_t)retIndex]),
@@ -74,19 +74,19 @@ int main() {
         FormulaNode root = fmod(fadd(fmul(fvar("a"), fvar("b")), fvar("c")), fvar("m"));
         FormulaResult fr = generateFormula({"a", "b", "c", "m"}, root, err);
         chk(err.ok(), "formula generate: " + err.message);
-        std::vector<gjbin::BigInt> args{gjbin::BigInt(123456789ULL), gjbin::BigInt(987654321ULL), gjbin::BigInt(555555ULL), gjbin::BigInt(1000000007ULL)};
+        std::vector<myriad::BigInt> args{myriad::BigInt(123456789ULL), myriad::BigInt(987654321ULL), myriad::BigInt(555555ULL), myriad::BigInt(1000000007ULL)};
         std::string e;
         gjir::Value v = gjir::evalModuleArgs(fr.module, "main", args, e);
-        std::string want = gjbin::mod(gjbin::add(gjbin::mul(args[0], args[1]), args[2]), args[3]).toDec();
+        std::string want = myriad::mod(myriad::add(myriad::mul(args[0], args[1]), args[2]), args[3]).toDec();
         chk(e.empty() && v.bi.toDec() == want, "formula (a*b+c)%m: " + e + " got=" + v.str() + " want=" + want);
         Error e2; FormulaResult fg = generateFormula({"a", "b"}, fgcd(fvar("a"), fvar("b")), e2);
         chk(e2.ok(), "formula gcd generate");
-        gjir::Value gv = gjir::evalModuleArgs(fg.module, "main", {gjbin::BigInt(1071ULL), gjbin::BigInt(462ULL)}, e);
+        gjir::Value gv = gjir::evalModuleArgs(fg.module, "main", {myriad::BigInt(1071ULL), myriad::BigInt(462ULL)}, e);
         chk(e.empty() && gv.bi.toDec() == "21", "formula gcd(1071,462)=21 got=" + gv.str());
         Error e3; FormulaResult fp = generateFormula({"a", "e", "m"}, fpowmod(fvar("a"), fvar("e"), fvar("m")), e3);
         chk(e3.ok(), "formula powmod generate");
-        gjir::Value pv = gjir::evalModuleArgs(fp.module, "main", {gjbin::BigInt(7ULL), gjbin::BigInt(560ULL), gjbin::BigInt(561ULL)}, e);
-        std::string pw = gjbin::powMod(gjbin::BigInt(7ULL), gjbin::BigInt(560ULL), gjbin::BigInt(561ULL)).toDec();
+        gjir::Value pv = gjir::evalModuleArgs(fp.module, "main", {myriad::BigInt(7ULL), myriad::BigInt(560ULL), myriad::BigInt(561ULL)}, e);
+        std::string pw = myriad::powMod(myriad::BigInt(7ULL), myriad::BigInt(560ULL), myriad::BigInt(561ULL)).toDec();
         chk(e.empty() && pv.bi.toDec() == pw, "formula powmod got=" + pv.str() + " want=" + pw);
         Error eb; FormulaResult bad = generateFormula({"a"}, fadd(fvar("a"), fvar("nope")), eb);
         chk(!eb.ok() && bad.module.funcs.empty(), "formula unknown variable rejected");

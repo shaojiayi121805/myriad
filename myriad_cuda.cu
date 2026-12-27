@@ -1,5 +1,5 @@
 ﻿// ============================================================
-//  dashu_bin_cuda.cu — dashu_bin.h 的 CUDA 后端（二进制 limb 版）
+//  myriad_cuda.cu — myriad.h 的 CUDA 后端（二进制 limb 版）
 //
 //  设计：
 //   - 只暴露纯 C 接口（extern "C"，只有指针/整数），不依赖 STL，
@@ -13,8 +13,8 @@
 //     寄存器蝶形（无 shared bank conflict），模乘用 30-bit 素数专用
 //     Montgomery（32-bit 乘 + __umulhi）。三个素数塞进 grid.y 并行。
 //   - 旋转因子表按 n 缓存（fwd + inv），显存缓冲按线程缓存可复用。
-//   - 开关 gjbin_cuda_g_enabled 默认 0（不启用）：头文件里的乘法默认走 CPU；
-//     调 Gpu::Enable() 或 gjbin_cuda_set_enabled(1) 后才自动分流 GPU。
+//   - 开关 myriad_cuda_g_enabled 默认 0（不启用）：头文件里的乘法默认走 CPU；
+//     调 Gpu::Enable() 或 myriad_cuda_set_enabled(1) 后才自动分流 GPU。
 //   - 任何一步出错（无 GPU / 显存不够 / n 超上限）返回负值，调用方回退 CPU。
 // ============================================================
 #include <cuda_runtime.h>
@@ -72,7 +72,7 @@ static bool containsNoCase(const char *s, const char *needle) {
     return false;
 }
 static bool detectMps(void) {
-    if (envTruthy("GJBIN_CUDA_FORCE_MPS")) return true;
+    if (envTruthy("MYRIAD_CUDA_FORCE_MPS")) return true;
     if (std::getenv("CUDA_MPS_PIPE_DIRECTORY") || std::getenv("CUDA_MPS_ACTIVE_THREAD_PERCENTAGE") ||
         std::getenv("CUDA_MPS_LOG_DIRECTORY")) return true;
 #if !defined(_WIN32)
@@ -81,7 +81,7 @@ static bool detectMps(void) {
     return false;
 }
 static bool detectMig(void) {
-    if (envTruthy("GJBIN_CUDA_FORCE_MIG")) return true;
+    if (envTruthy("MYRIAD_CUDA_FORCE_MIG")) return true;
     const char *vd = std::getenv("CUDA_VISIBLE_DEVICES");
     if (vd && containsNoCase(vd, "MIG-")) return true;
     int dev = 0, cnt = 0;
@@ -1132,7 +1132,7 @@ static void ctxFree(GpuCtx *c) {
 }
 
 // Shared, bounded device-context pool.  Each in-flight call leases one context
-// exclusively; 3000 host threads therefore need at most GJBIN_CUDA_CTX_POOL
+// exclusively; 3000 host threads therefore need at most MYRIAD_CUDA_CTX_POOL
 // (default 4) sets of device buffers instead of 3000.  Idle contexts are kept
 // for reuse; release_all bumps a generation and frees idle ones immediately,
 // while leased contexts are freed when their call returns.
@@ -1145,7 +1145,7 @@ struct GpuPool {
     long long acquires;
     unsigned long long gen;
     GpuPool() : created(0), maxCtx(4), acquires(0), gen(1) {
-        const char *e = std::getenv("GJBIN_CUDA_CTX_POOL");
+        const char *e = std::getenv("MYRIAD_CUDA_CTX_POOL");
         int v = e ? std::atoi(e) : 4;
         if (v < 1) v = 1;
         if (v > 16) v = 16;
@@ -1572,14 +1572,14 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
 }
 
 #if defined(_WIN32)
-#define GJBIN_CUDA_API __declspec(dllexport)
+#define MYRIAD_CUDA_API __declspec(dllexport)
 #else
-#define GJBIN_CUDA_API
+#define MYRIAD_CUDA_API
 #endif
 
 extern "C" {
 
-GJBIN_CUDA_API int gjbin_cuda_probe(void) {
+MYRIAD_CUDA_API int myriad_cuda_probe(void) {
     int cnt = 0;
     if (cudaGetDeviceCount(&cnt) != cudaSuccess || cnt <= 0) return -1;
     cudaDeviceProp prop;
@@ -1588,7 +1588,7 @@ GJBIN_CUDA_API int gjbin_cuda_probe(void) {
     return 0;
 }
 
-GJBIN_CUDA_API int gjbin_cuda_info(char *name, int nameLen, int *smCount, long long *memMB,
+MYRIAD_CUDA_API int myriad_cuda_info(char *name, int nameLen, int *smCount, long long *memMB,
                     int *ccMajor, int *ccMinor, int *maxThreadsPerSM) {
     int cnt = 0;
     if (cudaGetDeviceCount(&cnt) != cudaSuccess || cnt <= 0) return -1;
@@ -1608,26 +1608,26 @@ GJBIN_CUDA_API int gjbin_cuda_info(char *name, int nameLen, int *smCount, long l
 
 /* 全局开关：默认 0（不启用）。调用头文件里的普通运算默认全部走 CPU；
    调 Gpu::Enable() 或本函数设为 1 后才允许自动分流 GPU。 */
-GJBIN_CUDA_API int gjbin_cuda_g_enabled = 0;
+MYRIAD_CUDA_API int myriad_cuda_g_enabled = 0;
 
-GJBIN_CUDA_API int gjbin_cuda_set_enabled(int on) { gjbin_cuda_g_enabled = (on != 0) ? 1 : 0; return gjbin_cuda_g_enabled; }
-GJBIN_CUDA_API int gjbin_cuda_enabled(void) { return gjbin_cuda_g_enabled; }
+MYRIAD_CUDA_API int myriad_cuda_set_enabled(int on) { myriad_cuda_g_enabled = (on != 0) ? 1 : 0; return myriad_cuda_g_enabled; }
+MYRIAD_CUDA_API int myriad_cuda_enabled(void) { return myriad_cuda_g_enabled; }
 
-GJBIN_CUDA_API int gjbin_cuda_last_error(void) { return g_lastErr; }
+MYRIAD_CUDA_API int myriad_cuda_last_error(void) { return g_lastErr; }
 
-GJBIN_CUDA_API void gjbin_cuda_release(void) {
+MYRIAD_CUDA_API void myriad_cuda_release(void) {
     // Shared pool: free all currently idle contexts, leave leased ones alone.
     poolTrimIdle();
 }
-GJBIN_CUDA_API void gjbin_cuda_release_all(void) {
+MYRIAD_CUDA_API void myriad_cuda_release_all(void) {
     // Generation bump + free idle contexts now; leased contexts are freed when
     // their call returns (lazy for in-flight calls, immediate for idle pool).
     poolInvalidateAll();
 }
 
 // Hardware/policy flags used by tests and diagnostics.  *isMps / *isMig are
-// forced overrides too (GJBIN_CUDA_FORCE_MPS / GJBIN_CUDA_FORCE_MIG).
-GJBIN_CUDA_API int gjbin_cuda_env_info(int *isMig, int *isMps, int *poolMax,
+// forced overrides too (MYRIAD_CUDA_FORCE_MPS / MYRIAD_CUDA_FORCE_MIG).
+MYRIAD_CUDA_API int myriad_cuda_env_info(int *isMig, int *isMps, int *poolMax,
                                        int *coopAttr) {
     if (isMig) *isMig = detectMig() ? 1 : 0;
     if (isMps) *isMps = detectMps() ? 1 : 0;
@@ -1643,7 +1643,7 @@ GJBIN_CUDA_API int gjbin_cuda_env_info(int *isMig, int *isMps, int *poolMax,
     }
     return 0;
 }
-GJBIN_CUDA_API int gjbin_cuda_pool_info(int *created, int *idle, int *maxCtx,
+MYRIAD_CUDA_API int myriad_cuda_pool_info(int *created, int *idle, int *maxCtx,
                                         long long *acquires) {
     GpuPool &p = gpuPool();
     std::lock_guard<std::mutex> lk(p.mu);
@@ -1654,7 +1654,7 @@ GJBIN_CUDA_API int gjbin_cuda_pool_info(int *created, int *idle, int *maxCtx,
     return 0;
 }
 
-GJBIN_CUDA_API int gjbin_cuda_mul(const u64 *a, int la, const u64 *b, int lb,
+MYRIAD_CUDA_API int myriad_cuda_mul(const u64 *a, int la, const u64 *b, int lb,
                    u64 *out, int *outLen, int square) {
     g_lastErr = 0;
     int rc = mul_impl(a, la, b, lb, square != 0, out, outLen);
@@ -1663,7 +1663,7 @@ GJBIN_CUDA_API int gjbin_cuda_mul(const u64 *a, int la, const u64 *b, int lb,
 }
 
 /* 不受总开关限制的显式乘法（Gpu::Mul 用） */
-GJBIN_CUDA_API int gjbin_cuda_mul_direct(const u64 *a, int la, const u64 *b, int lb,
+MYRIAD_CUDA_API int myriad_cuda_mul_direct(const u64 *a, int la, const u64 *b, int lb,
                           u64 *out, int *outLen, int square) {
     g_lastErr = 0;
     int rc = mul_impl(a, la, b, lb, square != 0, out, outLen);
@@ -1674,7 +1674,7 @@ GJBIN_CUDA_API int gjbin_cuda_mul_direct(const u64 *a, int la, const u64 *b, int
 /* 批量：A 的第 j 个任务在 A + j*lda，长度 la[j]；B 同理；结果写 out + j*ldo，
    outLens[j] 返回 limb 数。多任务按池槽位分到多个宿主线程并发提交，每槽位独立
    上下文 + 独立非阻塞流；线程创建失败时回退逐个串行。 */
-GJBIN_CUDA_API int gjbin_cuda_batch_mul(const u64 *A, const int *la, const u64 *B, const int *lb,
+MYRIAD_CUDA_API int myriad_cuda_batch_mul(const u64 *A, const int *la, const u64 *B, const int *lb,
                          int jobs, int lda, int ldb, int n, int square,
                          u64 *out, int ldo, int *outLens) {
     (void)n;

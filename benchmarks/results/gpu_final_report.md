@@ -6,8 +6,8 @@
 
 - 设备：NVIDIA GeForce RTX 5060，8123 MiB 显存，计算能力 12.0（`sm_120`），30 个 SM，1536 threads/SM。
 - 软件：驱动 621.47，CUDA Toolkit 13.4.92，MSVC 14.44 主机，g++ 16.2.0 调用方。
-- 后端：`dashu_bin_cuda.cu`，纯 C `extern "C"` 接口，3 素数 NTT（P1=998244353、P2=1004535809、P3=469762049）+ Garner CRT，32 位进位链拼回 64 位 limb；未使用 Tensor Core、INT8 或 FP16。
-- 默认状态：编译期 `GJBIN_ENABLE_CUDA=0` 不引入 CUDA；运行期 `gjbin_cuda_g_enabled=0` 不自动分流。调用 `Gpu::Enable()` 或 `gjbin_cuda_set_enabled(1)` 后才允许自动分流。
+- 后端：`myriad_cuda.cu`，纯 C `extern "C"` 接口，3 素数 NTT（P1=998244353、P2=1004535809、P3=469762049）+ Garner CRT，32 位进位链拼回 64 位 limb；未使用 Tensor Core、INT8 或 FP16。
+- 默认状态：编译期 `MYRIAD_ENABLE_CUDA=0` 不引入 CUDA；运行期 `myriad_cuda_g_enabled=0` 不自动分流。调用 `Gpu::Enable()` 或 `myriad_cuda_set_enabled(1)` 后才允许自动分流。
 - 单次延迟口径：一次乘法/平方的完整 H2D + kernel + D2H + 主机 CRT，报告值为多 rep 的最小值。
 - 批量口径：多个独立任务，每个任务 50,000 位十进制；对比改造前串行 GPU 基线 DLL 与改造后多流/多槽位并发版 DLL。
 
@@ -45,5 +45,5 @@
 ## 4. 复现相关
 
 - GPU 基准源码：`benchmarks/gpu_bench.cpp`。
-- CUDA 后端：`dashu_bin_cuda.cu`。
+- CUDA 后端：`myriad_cuda.cu`。
 - 本仓库 `benchmarks/results/` 中保留了整理后的 `gpu_single_call.csv` 与 `gpu_batch.csv`，未附带 DLL、exe 或每轮原始 stdout 日志。

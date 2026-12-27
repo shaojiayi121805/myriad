@@ -515,7 +515,7 @@ int main() {
     }
 
     // ------------------------------------------------------------------
-    // 5. Randomized DSL differential: host gjbin eval vs GJB + ISA VM
+    // 5. Randomized DSL differential: host myriad eval vs GJB + ISA VM
     // ------------------------------------------------------------------
     {
         std::mt19937_64 rng(0x20261221ULL);

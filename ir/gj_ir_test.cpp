@@ -256,12 +256,12 @@ int main() {
         std::string err;
         std::string got = evalToDec(pm, "main", err);
         CHECK(err.empty());
-        BigInt expect = gjbin::powMod(gjbin::mul(BigInt("12345678901234567890"), BigInt("98765432109876543210")),
+        BigInt expect = myriad::powMod(myriad::mul(BigInt("12345678901234567890"), BigInt("98765432109876543210")),
                                       BigInt("65537"), BigInt("1000000007"));
         CHECK(got == expect.toDec());
     }
 
-    // ---------------- IR-05 naive lowering + VM vs host gjbin ----------------
+    // ---------------- IR-05 naive lowering + VM vs host myriad ----------------
     {
         // mul
         std::string src = makeModule("    %a: bigint = bigint.const 123456789012345678901234567890\n"
@@ -278,7 +278,7 @@ int main() {
             std::string vmOut, verr;
             CHECK(runVm(lr, vmOut, verr));
             CHECK(vmOut == host);
-            CHECK(vmOut == gjbin::mul(BigInt("123456789012345678901234567890"), BigInt("987654321098765432109876543210")).toDec());
+            CHECK(vmOut == myriad::mul(BigInt("123456789012345678901234567890"), BigInt("987654321098765432109876543210")).toDec());
             gjisa::Module assembled = gjisa::assemble(lr.asmText);
             gjisa::VM vm2; std::string e2;
             CHECK(vm2.loadVerified(assembled, e2));

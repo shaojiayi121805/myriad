@@ -1,5 +1,5 @@
 // ============================================================
-//  dashu_bin.h — 任意精度大数单头文件库（C++11）
+//  myriad.h — Myriad（万象）：任意精度大数单头文件库（C++11）
 //
 //  默认二进制内核（GJ_DECIMAL_KERNEL=0）使用 base 2^64 limb，
 //  并提供三套高层数值接口：
@@ -14,8 +14,8 @@
 //  数论与进制转换，以及需显式编译链接的 CUDA 后端（默认关闭）。
 //  详细功能与实测数据见仓库 README.md、docs/API.md 与 docs/BENCHMARKS.md。
 // ============================================================
-#ifndef GJDJF_BIN_H
-#define GJDJF_BIN_H
+#ifndef MYRIAD_BIN_H
+#define MYRIAD_BIN_H
 
 #ifndef GJ_DECIMAL_KERNEL
 #define GJ_DECIMAL_KERNEL 0
@@ -91,7 +91,7 @@ struct GjTlsSlot {
 };
 #endif
 
-// ---- 运行期线程数目标（env GJBIN_THREADS；<=0 = 硬件并发；未设置时与历史行为一致）----
+// ---- 运行期线程数目标（env MYRIAD_THREADS；<=0 = 硬件并发；未设置时与历史行为一致）----
 #include <thread>
 #include <cstdlib>
 inline int gjThreadTarget() {
@@ -100,7 +100,7 @@ inline int gjThreadTarget() {
         unsigned hc = std::thread::hardware_concurrency();
         if (hc == 0) hc = 1;
         long v = 0;
-        const char *e = std::getenv("GJBIN_THREADS");
+        const char *e = std::getenv("MYRIAD_THREADS");
         if (e && *e) v = std::strtol(e, nullptr, 10);
         if (v <= 0) v = (long)hc;
         if (v > (long)hc) v = (long)hc;
@@ -116,7 +116,7 @@ inline int gjThreadTarget() {
 // 十进制处理内核（base 10^9，实验性可选路径）
 // 说明：
 //   - 每个 limb 存 9 位十进制，低位在前；d[0] 是最低一位。
-//   - 命名空间 gjbin；只实现部分 BigInt 接口，不含 BigRat/BigFloat。
+//   - 命名空间 myriad；只实现部分 BigInt 接口，不含 BigRat/BigFloat。
 //   - 默认内核（GJ_DECIMAL_KERNEL=0）不编译本段代码。
 //   - 模块：整数运算、进位借位、取模、幂、数据封装。
 // ============================================================
@@ -168,13 +168,13 @@ inline int gjThreadTarget() {
 #endif
 
 static_assert(GJ_CAP_DIGITS > 0 && GJ_INPUT_CAP > 0 && GJ_RESULT_CAP > 0,
-              "GJDJF: caps must be positive");
+              "MYRIAD: caps must be positive");
  
 static_assert((long long)GJ_CAP * 9 >= (long long)GJ_CAP_DIGITS,
-              "GJDJF: GJ_CAP (limbs) is too small for GJ_CAP_DIGITS");
+              "MYRIAD: GJ_CAP (limbs) is too small for GJ_CAP_DIGITS");
  
 static_assert((long long)GJ_CAP * 9 <= (long long)GJ_CAP_DIGITS + 9,
-              "GJDJF: GJ_CAP (limbs) is inconsistent with GJ_CAP_DIGITS");
+              "MYRIAD: GJ_CAP (limbs) is inconsistent with GJ_CAP_DIGITS");
 
 #ifndef GJ_ENABLE_EXTENDED
 #define GJ_ENABLE_EXTENDED 1
@@ -224,7 +224,7 @@ int  gjcuda_enabled(void);
 }
 #endif
 
-namespace gjbin {
+namespace myriad {
 
 #ifndef GJ_OPEN_MEMBERS
 #define GJ_OPEN_MEMBERS 0
@@ -583,10 +583,10 @@ inline BigInt two()  { return BigInt(2); }
 #endif
 inline void checkCap(long long need, const char *what) {
     if (need < 0 || need > (long long)GJ_HARD_MAX_LIMBS)
-        throw std::overflow_error(std::string("GJDJF: size overflow (") + what + ")");
+        throw std::overflow_error(std::string("MYRIAD: size overflow (") + what + ")");
 #if !GJ_UNLIMITED_PRECISION
     if (need + 2 >= (long long)BigInt::CAP)
-        throw std::overflow_error(std::string("GJDJF: overflow (") + what + ")");
+        throw std::overflow_error(std::string("MYRIAD: overflow (") + what + ")");
 #endif
 }
 
@@ -596,7 +596,7 @@ inline void checkResult(long long needDigits, const char *what) {
     (void)needDigits; (void)what;
 #else
     if (needDigits > (long long)GJ_RESULT_CAP)
-        throw std::overflow_error(std::string("GJDJF: result exceeds ")
+        throw std::overflow_error(std::string("MYRIAD: result exceeds ")
                                   + std::to_string((long long)GJ_RESULT_CAP)
                                   + " digits (" + what + ")");
 #endif
@@ -668,8 +668,8 @@ inline BigInt::BigInt(const std::string &s) : len(1), neg(false) {
     if (!s.empty() && (s[0] == '-' || s[0] == '+')) { neg = (s[0] == '-'); p = 1; }
     for (int i = p; i < (int)s.size(); i++)
         if (s[i] < '0' || s[i] > '9')
-            throw std::invalid_argument(std::string("GJDJF: illegal char '") + s[i] + "'");
-    if (p >= (int)s.size()) throw std::invalid_argument("GJDJF: empty number");
+            throw std::invalid_argument(std::string("MYRIAD: illegal char '") + s[i] + "'");
+    if (p >= (int)s.size()) throw std::invalid_argument("MYRIAD: empty number");
     while (p < (int)s.size() && s[p] == '0') p++;
     int n = (int)s.size() - p;
     if (n <= 0) { len = 1; d[1] = 0; neg = false; return; }
@@ -2964,7 +2964,7 @@ inline BigInt mulCore(const BigInt &a, const BigInt &b, bool square) {
     {
         long double bound = (long double)mn * 1e18L;
         long double lim = (long double)P1 * (long double)P2 * (long double)P3;
-        if (bound >= lim) throw std::overflow_error("GJDJF: NTT coefficient overflow");
+        if (bound >= lim) throw std::overflow_error("MYRIAD: NTT coefficient overflow");
     }
 
 #if GJ_ENABLE_CUDA
@@ -3286,7 +3286,7 @@ inline BigInt mulSqr(const BigInt &a) {
 namespace GJ_ {
 
 inline void divmodSmall(const BigInt &a, u32 m, BigInt &q, u32 &rem) {
-    if (m == 0) throw std::runtime_error("GJDJF: division by zero");
+    if (m == 0) throw std::runtime_error("MYRIAD: division by zero");
     if (a.isZero()) { q = BigInt(); rem = 0; return; }
     BigInt r;
     ensure(BigInt::Priv::D(r), BigInt::Priv::L(a) + 2);
@@ -3691,7 +3691,7 @@ inline void divmodFast(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
 }  
 
 inline BigInt div(const BigInt &a, const BigInt &b) {
-    if (b.isZero()) throw std::runtime_error("GJDJF: division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (cmpAbs(a, b) < 0) return BigInt();
     BigInt q, r;
     if (!BigInt::Priv::N(a) && !BigInt::Priv::N(b)) {
@@ -3705,7 +3705,7 @@ inline BigInt div(const BigInt &a, const BigInt &b) {
 }
 
 inline BigInt mod(const BigInt &a, const BigInt &b) {
-    if (b.isZero()) throw std::runtime_error("GJDJF: division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (cmpAbs(a, b) < 0) return a;
     BigInt q, r;
     if (!BigInt::Priv::N(a) && !BigInt::Priv::N(b)) {
@@ -3719,7 +3719,7 @@ inline BigInt mod(const BigInt &a, const BigInt &b) {
 }
 
 inline std::pair<BigInt, BigInt> DivMod(const BigInt &a, const BigInt &b) {
-    if (b.isZero()) throw std::runtime_error("GJDJF: division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (cmpAbs(a, b) < 0) {
         BigInt q;
         return std::make_pair(q, a);
@@ -3785,7 +3785,7 @@ inline int bitLengthU64(u64 v) {
 
 inline BigInt pow(const BigInt &base, const BigInt &exp) {
     using namespace GJ_;
-    if (BigInt::Priv::N(exp)) throw std::runtime_error("GJDJF: negative exponent");
+    if (BigInt::Priv::N(exp)) throw std::runtime_error("MYRIAD: negative exponent");
     if (exp.isZero()) return one();
     if (base.isZero()) return BigInt();
     bool baseNeg = BigInt::Priv::N(base);
@@ -3802,10 +3802,10 @@ inline BigInt pow(const BigInt &base, const BigInt &exp) {
     long double maxExp = (long double)GJ_CAP_DIGITS / (lg > 0 ? lg : 1.0L);
     long long e = 0;
     if (!toLongLong(exp, 4000000000LL, e))
-        throw std::runtime_error("GJDJF: exponent too large");
+        throw std::runtime_error("MYRIAD: exponent too large");
 #if !GJ_UNLIMITED_PRECISION
     if ((long double)e > maxExp)
-        throw std::overflow_error("GJDJF: power result exceeds CAP digits");
+        throw std::overflow_error("MYRIAD: power result exceeds CAP digits");
 #else
     (void)maxExp;
 #endif
@@ -4475,8 +4475,8 @@ inline bool rawPowMod(const BigInt &base, const BigInt &exp, const BigInt &m, Bi
 
 inline BigInt powMod(BigInt base, BigInt exp, const BigInt &m) {
     using namespace GJ_;
-    if (m.isZero()) throw std::runtime_error("GJDJF: modulus is zero");
-    if (BigInt::Priv::N(exp)) throw std::runtime_error("GJDJF: negative exponent in powMod");
+    if (m.isZero()) throw std::runtime_error("MYRIAD: modulus is zero");
+    if (BigInt::Priv::N(exp)) throw std::runtime_error("MYRIAD: negative exponent in powMod");
     bool mneg = BigInt::Priv::N(m);
     BigInt mm = absVal(m);
     if (mm.isOne()) return BigInt();
@@ -4534,8 +4534,8 @@ inline BigInt PowMod(const BigInt &a, const BigInt &e, const BigInt &m) {
 }
 
 inline long long ModPow(long long a, long long e, long long m) {
-    if (m <= 0) throw std::invalid_argument("GJDJF: modulus must be positive");
-    if (e < 0)  throw std::invalid_argument("GJDJF: exponent must not be negative");
+    if (m <= 0) throw std::invalid_argument("MYRIAD: modulus must be positive");
+    if (e < 0)  throw std::invalid_argument("MYRIAD: exponent must not be negative");
     long long b = a % m;
     if (b < 0) b += m;
     return (long long)GJ_::powMod64((GJ_::u64)b, (GJ_::u64)e, (GJ_::u64)m);
@@ -5381,8 +5381,8 @@ inline BigInt facPrime(long long n) {
     return r;
 }
 inline BigInt Fac(long long n) {
-    if (n < 0) throw std::invalid_argument("GJDJF: factorial of negative number");
-    if (n > 4000000LL) throw std::runtime_error("GJDJF: factorial argument too large");
+    if (n < 0) throw std::invalid_argument("MYRIAD: factorial of negative number");
+    if (n > 4000000LL) throw std::runtime_error("MYRIAD: factorial argument too large");
     if (getenv("GJ_FACPRIME")) return facPrime(n);
     return prodRangeFast(1, n);
 }
@@ -5390,7 +5390,7 @@ inline BigInt Fac(long long n) {
 inline BigInt Fac(const BigInt &n) {
     long long v = 0;
     if (!GJ_::toLongLong(n, 4000000LL, v))
-        throw std::runtime_error("GJDJF: factorial argument too large");
+        throw std::runtime_error("MYRIAD: factorial argument too large");
     return Fac(v);
 }
 
@@ -5599,7 +5599,7 @@ inline BigInt mulHighShift(const BigInt &a, const BigInt &b, int drop, bool squa
 }
 inline BigInt Isqrt(const BigInt &n) {
     using namespace GJ_;
-    if (BigInt::Priv::N(n)) throw std::invalid_argument("GJDJF: sqrt of negative number");
+    if (BigInt::Priv::N(n)) throw std::invalid_argument("MYRIAD: sqrt of negative number");
     if (n.isZero()) return BigInt();
     const int m = BigInt::Priv::L(n);
     if (m <= 2) return isqrtClassic(n);
@@ -5753,7 +5753,7 @@ inline BigInt Isqrt(const BigInt &n) {
 }
 
 inline long long Isqrt(long long v) {
-    if (v < 0) throw std::invalid_argument("GJDJF: sqrt of negative number");
+    if (v < 0) throw std::invalid_argument("MYRIAD: sqrt of negative number");
     if (v == 0) return 0;
     long long x = (long long)std::sqrt((double)v);
     while (x > 0 && x > v / x) x--;
@@ -5788,7 +5788,7 @@ struct Rat {
 
 inline void Rat::set(const BigInt &n, const BigInt &d) {
     using namespace GJ_;
-    if (d.isZero()) throw std::runtime_error("GJDJF: Rat: zero denominator");
+    if (d.isZero()) throw std::runtime_error("MYRIAD: Rat: zero denominator");
     BigInt nn = absVal(n), dd = absVal(d);
     bool negv = (BigInt::Priv::N(n) != BigInt::Priv::N(d));
     if (nn.isZero()) { num = BigInt(); den = BigInt(1); return; }
@@ -5836,7 +5836,7 @@ inline Rat ratMul(const Rat &a, const Rat &b) {
 }
 inline Rat ratDiv(const Rat &a, const Rat &b) {
     using namespace GJ_;
-    if (b.num.isZero()) throw std::runtime_error("GJDJF: Rat: division by zero");
+    if (b.num.isZero()) throw std::runtime_error("MYRIAD: Rat: division by zero");
     return Rat(mul(a.num, b.den), mul(a.den, b.num));
 }
 inline int ratCmp(const Rat &a, const Rat &b) {
@@ -5848,7 +5848,7 @@ inline int ratCmp(const Rat &a, const Rat &b) {
 inline Rat ratNeg(const Rat &a) { using namespace GJ_; return Rat(sub(BigInt(), a.num), a.den); }
 inline Rat ratInv(const Rat &a) {
     using namespace GJ_;
-    if (a.num.isZero()) throw std::runtime_error("GJDJF: Rat: inverse of zero");
+    if (a.num.isZero()) throw std::runtime_error("MYRIAD: Rat: inverse of zero");
     return Rat(a.den, a.num);
 }
 inline Rat operator+(const Rat &a, const Rat &b) { return ratAdd(a, b); }
@@ -5951,7 +5951,7 @@ inline Dec decMul(const Dec &a, const Dec &b) {
 }
 inline Dec decDiv(const Dec &a, const Dec &b, int prec) {
     using namespace GJ_;
-    if (b.sig.isZero()) throw std::runtime_error("GJDJF: Dec: division by zero");
+    if (b.sig.isZero()) throw std::runtime_error("MYRIAD: Dec: division by zero");
     bool negv = (BigInt::Priv::N(a.sig) != BigInt::Priv::N(b.sig));
     BigInt N = shiftL10(absVal(a.sig), b.scale + prec);
     BigInt D = shiftL10(absVal(b.sig), a.scale);
@@ -5963,7 +5963,7 @@ inline Dec decDiv(const Dec &a, const Dec &b, int prec) {
 }
 inline Dec decSqrt(const Dec &a, int prec) {
     using namespace GJ_;
-    if (BigInt::Priv::N(a.sig)) throw std::runtime_error("GJDJF: Dec: sqrt of negative");
+    if (BigInt::Priv::N(a.sig)) throw std::runtime_error("MYRIAD: Dec: sqrt of negative");
     if (a.sig.isZero()) { Dec z; z.scale = 0; return z; }
     int p2 = prec;
     while (2 * p2 < a.scale) p2++;
@@ -6303,7 +6303,7 @@ inline std::string ToBase(BigInt n, int base) {
 
 inline BigInt FromBase(const std::string &s, int base) {
     using namespace GJ_;
-    if (base < 2 || base > 36) throw std::invalid_argument("GJDJF: base must be in 2..36");
+    if (base < 2 || base > 36) throw std::invalid_argument("MYRIAD: base must be in 2..36");
     bool neg = false; size_t i = 0;
     if (!s.empty() && (s[0] == '-' || s[0] == '+')) { neg = (s[0] == '-'); i = 1; }
     std::string t;
@@ -6313,13 +6313,13 @@ inline BigInt FromBase(const std::string &s, int base) {
         if (c >= '0' && c <= '9')      v = c - '0';
         else if (c >= 'a' && c <= 'z') v = c - 'a' + 10;
         else if (c >= 'A' && c <= 'Z') v = c - 'A' + 10;
-        else throw std::invalid_argument(std::string("GJDJF: illegal char '") + c + "'");
-        if (v >= base) throw std::invalid_argument("GJDJF: digit out of range for base");
+        else throw std::invalid_argument(std::string("MYRIAD: illegal char '") + c + "'");
+        if (v >= base) throw std::invalid_argument("MYRIAD: digit out of range for base");
         t += (char)('0' + v);
     }
     while (t.size() > 1 && t[0] == '0') t.erase(t.begin());
      
-    if (t.empty()) throw std::invalid_argument("GJDJF: empty number");
+    if (t.empty()) throw std::invalid_argument("MYRIAD: empty number");
     if (t == "0") return BigInt();
     if (base == 10) return BigInt(neg ? ("-" + t) : t);
     BigInt out;
@@ -6366,7 +6366,7 @@ inline BigInt ParseAuto(const std::string &s) {
         if (base) {
 #if GJ_ENABLE_EXTENDED
             std::string digits = s.substr(i + 2);
-            if (digits.empty()) throw std::invalid_argument("GJDJF: missing digits after base prefix");
+            if (digits.empty()) throw std::invalid_argument("MYRIAD: missing digits after base prefix");
             if (neg) digits.insert(digits.begin(), '-');
             return FromBase(digits, base);
 #endif
@@ -6488,11 +6488,11 @@ inline bool string_to_bool(const std::string &s) {
 inline BigInt double_to_bigint(double v) {
     if (!(v == v) || v == std::numeric_limits<double>::infinity()
                   || v == -std::numeric_limits<double>::infinity())
-        throw std::invalid_argument("GJDJF: cannot convert non-finite double");
+        throw std::invalid_argument("MYRIAD: cannot convert non-finite double");
     std::vector<char> buf(64);
     for (;;) {
         int n = std::snprintf(&buf[0], buf.size(), "%.0f", v);
-        if (n < 0) throw std::invalid_argument("GJDJF: cannot convert double");
+        if (n < 0) throw std::invalid_argument("MYRIAD: cannot convert double");
         if ((std::size_t)n < buf.size()) break;
         buf.resize((std::size_t)n + 1);           
     }
@@ -6501,11 +6501,11 @@ inline BigInt double_to_bigint(double v) {
 inline BigInt ldouble_to_bigint(long double v) {
     if (!(v == v) || v == std::numeric_limits<long double>::infinity()
                   || v == -std::numeric_limits<long double>::infinity())
-        throw std::invalid_argument("GJDJF: cannot convert non-finite long double");
+        throw std::invalid_argument("MYRIAD: cannot convert non-finite long double");
     std::vector<char> buf(64);
     for (;;) {
         int n = std::snprintf(&buf[0], buf.size(), "%.0Lf", v);
-        if (n < 0) throw std::invalid_argument("GJDJF: cannot convert long double");
+        if (n < 0) throw std::invalid_argument("MYRIAD: cannot convert long double");
         if ((std::size_t)n < buf.size()) break;
         buf.resize((std::size_t)n + 1);
     }
@@ -6695,7 +6695,7 @@ inline BigInt exprNeg(const BigInt &v) {
 }
 
 inline Rat ratMake(const BigInt &n0, const BigInt &d0) {
-    if (d0.isZero()) throw std::runtime_error("GJDJF Eval: division by zero");
+    if (d0.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     BigInt n = n0, d = d0;
     if (BigInt::Priv::N(d)) { n = exprNeg(n); d = exprNeg(d); }
     Rat r;
@@ -6730,7 +6730,7 @@ inline Rat ratMul(const Rat &a, const Rat &b) {
     return ratMake(mul(a.n, b.n), mul(a.d, b.d));
 }
 inline Rat ratDiv(const Rat &a, const Rat &b) {
-    if (b.n.isZero()) throw std::runtime_error("GJDJF Eval: division by zero");
+    if (b.n.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     if (a.n.isZero()) return Rat();
     return ratMake(mul(a.n, b.d), mul(a.d, b.n));
 }
@@ -6748,7 +6748,7 @@ inline Rat ratPow(const Rat &a, const BigInt &e) {
      
     if (a.d.isOne()) {
         if (a.n.isZero()) {
-            if (neg) throw std::runtime_error("GJDJF Eval: division by zero");
+            if (neg) throw std::runtime_error("MYRIAD Eval: division by zero");
             return ratFromInt(0);
         }
         if (a.n.isOne()) {                        
@@ -6758,10 +6758,10 @@ inline Rat ratPow(const Rat &a, const BigInt &e) {
     }
     long long k = 0;
     if (!GJ_::toLongLong(eabs, 1000000000LL, k))
-        throw std::runtime_error("GJDJF: exponent too large");
+        throw std::runtime_error("MYRIAD: exponent too large");
     Rat b = a;
     if (neg) {
-        if (a.n.isZero()) throw std::runtime_error("GJDJF Eval: division by zero");
+        if (a.n.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
         b = ratMake(a.d, a.n);
     }
     return ratMake(pow(b.n, BigInt(k)), pow(b.d, BigInt(k)));
@@ -6951,8 +6951,8 @@ inline Poly polyPow(const Poly &a, const BigInt &e) {
     }
     long long k = 0;
     if (!GJ_::toLongLong(e, 100000LL, k))
-        throw std::runtime_error("GJDJF Eval: 表达式指数太大");
-    if (k < 0) throw std::runtime_error("GJDJF Eval: 表达式不支持负指数");
+        throw std::runtime_error("MYRIAD Eval: 表达式指数太大");
+    if (k < 0) throw std::runtime_error("MYRIAD Eval: 表达式不支持负指数");
     Poly r = polyConst(ratFromInt(1));
     Poly base = a;
     while (k > 0) {
@@ -7028,7 +7028,7 @@ inline void skipWs(const std::string &s, std::size_t &i) {
         if (((unsigned char)s[k] & 0xC0) != 0x80) pos++;
     char buf[96];
     std::snprintf(buf, sizeof(buf), " (第 %d 个字符处)", (int)pos + 1);
-    throw std::runtime_error(std::string("GJDJF Eval: ") + msg + buf);
+    throw std::runtime_error(std::string("MYRIAD Eval: ") + msg + buf);
 }
 
  
@@ -7698,11 +7698,11 @@ inline BigInt Eval(const std::string &expr) {
     s = GJ_EXPR::topLevelCancel(s);
     if (s.empty()) return BigInt(0);
     if (GJ_EXPR::exprHasVar(s))
-        throw std::runtime_error("GJDJF Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
+        throw std::runtime_error("MYRIAD Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
     GJ_EXPR::Parser p(s);
     GJ_EXPR::Rat v = p.run();
     if (!GJ_EXPR::ratIsInt(v))
-        throw std::runtime_error("GJDJF Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
+        throw std::runtime_error("MYRIAD Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
     return v.n;
 }
 inline BigInt Eval(const char *expr) { return Eval(std::string(expr ? expr : "")); }
@@ -7738,7 +7738,7 @@ inline std::string EvalFrac(const std::string &expr) {
         s = GJ_EXPR::topLevelCancel(s);
         if (s.empty()) return std::string("0");
         if (GJ_EXPR::exprHasVar(s))
-            throw std::runtime_error("GJDJF Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
+            throw std::runtime_error("MYRIAD Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
         GJ_EXPR::Parser p(s);
         return GJ_EXPR::ratFormatExact(p.run());
     } catch (const std::exception &ex) {
@@ -8424,53 +8424,53 @@ inline const char *requestedBackend() {
 // ------------------------------------------------------------
 //  CUDA / GPU 并行：按 limb 存，默认不启用
 // ------------------------------------------------------------
-// GJBIN_ENABLE_CUDA : 置 1 才把 GPU 接口编译进头文件；此时必须把
-//                    dashu_bin_cuda.cu 一起编译（或链接其 obj），
-//                    否则链接时会报找不到 gjbin_cuda_* 符号。
+// MYRIAD_ENABLE_CUDA : 置 1 才把 GPU 接口编译进头文件；此时必须把
+//                    myriad_cuda.cu 一起编译（或链接其 obj），
+//                    否则链接时会报找不到 myriad_cuda_* 符号。
 //                    置 0（默认）时头文件完全不依赖 CUDA 后端。
-// 运行时开关 gjbin_cuda_g_enabled 默认 0（关闭）：
+// 运行时开关 myriad_cuda_g_enabled 默认 0（关闭）：
 //                    普通运算（* / sqr / powMod ...）不会走 GPU 自动分流。
-//                    需要时用 gjbin::Gpu::Enable()（或 SetEnabled(true)）
+//                    需要时用 myriad::Gpu::Enable()（或 SetEnabled(true)）
 //                    手动打开；Disable() 则实时切回 CPU。
-// GJBIN_CUDA_MIN_LIMBS : 自动分流的最小长度（NTT 变换长度 n，u32 字，2 的幂），
+// MYRIAD_CUDA_MIN_LIMBS : 自动分流的最小长度（NTT 变换长度 n，u32 字，2 的幂），
 //                    默认 16384（约 5 万位十进制）。本机 RTX 5060 实测
 //                    （含完整 H2D + kernel + D2H + 主机 CRT）：
 //                    2 万位 GPU 0.154 ms / 单核 GMP 0.115 ms（不赢）；
 //                    5 万位 0.165 / 0.419 ms；10 万位 0.197 / 0.899 ms；
 //                    20 万位 0.483 / 3.037 ms（基线 DLL）。批量吞吐目前
 //                    仍弱于公开多槽位实现，详见 docs/BENCHMARKS.md。
-// GJBIN_CUDA_BATCH_MAX : 批量接口默认分批大小上限。
+// MYRIAD_CUDA_BATCH_MAX : 批量接口默认分批大小上限。
 // ------------------------------------------------------------
-#ifndef GJBIN_ENABLE_CUDA
-#define GJBIN_ENABLE_CUDA 0
+#ifndef MYRIAD_ENABLE_CUDA
+#define MYRIAD_ENABLE_CUDA 0
 #endif
-#ifndef GJBIN_CUDA_MIN_LIMBS
-#define GJBIN_CUDA_MIN_LIMBS 16384
+#ifndef MYRIAD_CUDA_MIN_LIMBS
+#define MYRIAD_CUDA_MIN_LIMBS 16384
 #endif
-#ifndef GJBIN_CUDA_BATCH_MAX
-#define GJBIN_CUDA_BATCH_MAX 32
+#ifndef MYRIAD_CUDA_BATCH_MAX
+#define MYRIAD_CUDA_BATCH_MAX 32
 #endif
 
-#if GJBIN_ENABLE_CUDA
+#if MYRIAD_ENABLE_CUDA
 extern "C" {
-int  gjbin_cuda_probe(void);
-int  gjbin_cuda_info(char *name, int nameLen, int *smCount, long long *memMB,
+int  myriad_cuda_probe(void);
+int  myriad_cuda_info(char *name, int nameLen, int *smCount, long long *memMB,
                      int *ccMajor, int *ccMinor, int *maxThreadsPerSM);
-int  gjbin_cuda_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
+int  myriad_cuda_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
                     uint64_t *out, int *outLen, int square);
-int  gjbin_cuda_mul_direct(const uint64_t *a, int la, const uint64_t *b, int lb,
+int  myriad_cuda_mul_direct(const uint64_t *a, int la, const uint64_t *b, int lb,
                            uint64_t *out, int *outLen, int square);
-int  gjbin_cuda_batch_mul(const uint64_t *A, const int *la, const uint64_t *B, const int *lb,
+int  myriad_cuda_batch_mul(const uint64_t *A, const int *la, const uint64_t *B, const int *lb,
                           int jobs, int lda, int ldb, int n, int square,
                           uint64_t *out, int ldo, int *outLens);
-int  gjbin_cuda_last_error(void);
-void gjbin_cuda_release(void);
-void gjbin_cuda_release_all(void);
-int  gjbin_cuda_env_info(int *isMig, int *isMps, int *poolMax, int *coopAttr);
-int  gjbin_cuda_pool_info(int *created, int *idle, int *maxCtx, long long *acquires);
-extern int gjbin_cuda_g_enabled;
-int  gjbin_cuda_set_enabled(int on);
-int  gjbin_cuda_enabled(void);
+int  myriad_cuda_last_error(void);
+void myriad_cuda_release(void);
+void myriad_cuda_release_all(void);
+int  myriad_cuda_env_info(int *isMig, int *isMps, int *poolMax, int *coopAttr);
+int  myriad_cuda_pool_info(int *created, int *idle, int *maxCtx, long long *acquires);
+extern int myriad_cuda_g_enabled;
+int  myriad_cuda_set_enabled(int on);
+int  myriad_cuda_enabled(void);
 }
 #endif
 
@@ -8479,14 +8479,14 @@ int  gjbin_cuda_enabled(void);
 #endif
 
 // GJ-ASM v0.1 opt-in bridge (see asm/gj_asm.h): when defined, the low-level
-// gjbin_* wrappers below route through the unified SysV-ABI GJ-ASM library
+// myriad_* wrappers below route through the unified SysV-ABI GJ-ASM library
 // (link asm/gj_asm_x86_64.S on x86-64, or use its scalar backend elsewhere).
 // Undefined by default: r9 behaviour and single-header builds are unchanged.
 #if defined(GJ_BIN_USE_GJ_ASM)
 #include "asm/gj_asm.h"
 #endif
 
-namespace gjbin {
+namespace myriad {
 
 typedef uint64_t u64;
 typedef uint32_t u32;
@@ -8495,33 +8495,33 @@ typedef int64_t i64;
 typedef __int128 i128;
 #if GJ_WIN64_GNU_ASM
 extern "C" {
-u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-u64 gjbin_mul_1(u64 *r, const u64 *a, size_t n, u64 c);
+u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+u64 myriad_mul_1(u64 *r, const u64 *a, size_t n, u64 c);
 }
 #endif
 
 extern "C" {
-u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
-u64 gjbin_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
+u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+u64 myriad_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
+u64 myriad_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
 }
 #if defined(GJ_BIN_USE_GJ_ASM)
-extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+extern "C" u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return ::gjasm::add_n(r, a, b, n);
 }
-extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return ::gjasm::sub_n(r, a, b, n);
 }
-extern "C" u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin) {
+extern "C" u64 myriad_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin) {
     return ::gjasm::add_nc(r, a, b, n, cin);
 }
-extern "C" u64 gjbin_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin) {
+extern "C" u64 myriad_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin) {
     return ::gjasm::sub_nc(r, a, b, n, bin);
 }
 #elif !GJ_WIN64_GNU_ASM
-extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+extern "C" u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     u64 c = 0;
     for (size_t i = 0; i < n; i++) {
         u128 t = (u128)a[i] + b[i] + c;
@@ -8529,7 +8529,7 @@ extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     }
     return c;
 }
-extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     u64 br = 0;
     for (size_t i = 0; i < n; i++) {
         u64 av = a[i], bv = b[i];
@@ -8539,7 +8539,7 @@ extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     }
     return br;
 }
-extern "C" u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin) {
+extern "C" u64 myriad_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin) {
     u64 c = cin & 1u;
     for (size_t i = 0; i < n; i++) {
         u128 t = (u128)a[i] + b[i] + c;
@@ -8547,7 +8547,7 @@ extern "C" u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ci
     }
     return c;
 }
-extern "C" u64 gjbin_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin) {
+extern "C" u64 myriad_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin) {
     u64 br = bin & 1u;
     for (size_t i = 0; i < n; i++) {
         u64 av = a[i], bv = b[i];
@@ -8580,7 +8580,7 @@ inline bool gj_fastMulAsm() { return gjcpu::hasBmi2() && gjcpu::hasAdx(); }
 inline bool gj_fastMulAsm() { return false; }
 #endif
 
-extern "C" u64 gjbin_addmul1u(u64 *r, const u64 *a, size_t n, u64 b) {
+extern "C" u64 myriad_addmul1u(u64 *r, const u64 *a, size_t n, u64 b) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     return ::gjasm::addmul_1(r, a, n, b);
 #else
@@ -8597,7 +8597,7 @@ extern "C" u64 gjbin_addmul1u(u64 *r, const u64 *a, size_t n, u64 b) {
 #endif
 }
 
-extern "C" u64 gjbin_submul1u(u64 *un, const u64 *v, size_t n, u64 q) {
+extern "C" u64 myriad_submul1u(u64 *un, const u64 *v, size_t n, u64 q) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     // n+1-limb form: subtract q*v from un[0..n], return 0/1 final borrow.
     return ::gjasm::submul1u(un, v, n, q);
@@ -8628,7 +8628,7 @@ extern "C" u64 gjbin_submul1u(u64 *un, const u64 *v, size_t n, u64 q) {
 #endif
 }
 
-extern "C" u64 gjbin_submul_ret(u64 *un, const u64 *v, size_t n, u64 q) {
+extern "C" u64 myriad_submul_ret(u64 *un, const u64 *v, size_t n, u64 q) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     return ::gjasm::submul_1(un, v, n, q);
 #else
@@ -8652,7 +8652,7 @@ extern "C" u64 gjbin_submul_ret(u64 *un, const u64 *v, size_t n, u64 q) {
 #endif
 }
 
-extern "C" u64 gjbin_mul_1(u64 *r, const u64 *a, size_t n, u64 c) {
+extern "C" u64 myriad_mul_1(u64 *r, const u64 *a, size_t n, u64 c) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     return ::gjasm::mul_1(r, a, n, c);
 #else
@@ -8669,7 +8669,7 @@ extern "C" u64 gjbin_mul_1(u64 *r, const u64 *a, size_t n, u64 c) {
 #endif
 }
 
-extern "C" void gjbin_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb) {
+extern "C" void myriad_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     if (na == 0 || nb == 0) {
         if (na + nb) std::memset(r, 0, (na + nb) * sizeof(u64));
@@ -8706,7 +8706,7 @@ extern "C" void gjbin_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b
 #endif
 }
 
-extern "C" void gjbin_kara_finish(u64 *p1, size_t p1len, const u64 *high, size_t highLen, u64 *out, size_t outLen) {
+extern "C" void myriad_kara_finish(u64 *p1, size_t p1len, const u64 *high, size_t highLen, u64 *out, size_t outLen) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     ::gjasm::kara_finish(p1, p1len, high, highLen, out, outLen);
     return;
@@ -8744,7 +8744,7 @@ extern "C" void gjbin_kara_finish(u64 *p1, size_t p1len, const u64 *high, size_t
 #endif
 }
 
-extern "C" u64 gjbin_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb) {
+extern "C" u64 myriad_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     return ::gjasm::lin_sub(r, a, b, n, ca, cb);
 #else
@@ -8770,7 +8770,7 @@ extern "C" u64 gjbin_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 c
 #endif
 }
 
-extern "C" void gjbin_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb) {
+extern "C" void myriad_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb) {
 #if defined(GJ_BIN_USE_GJ_ASM)
     ::gjasm::lin_add(r, a, b, n, ca, cb);
     return;
@@ -8800,7 +8800,7 @@ extern "C" void gjbin_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 
 #endif
 }
 
-extern "C" int gjbin_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n,
+extern "C" int myriad_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n,
                                 u64 a00, u64 a01, u64 a10, u64 a11) {
     if (n == 0) { ox[0] = 0; oy[0] = 0; return 1; }
 #if defined(GJ_BIN_USE_GJ_ASM)
@@ -8824,7 +8824,7 @@ extern "C" int gjbin_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, si
 #endif
 }
 
-extern "C" int gjbin_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n,
+extern "C" int myriad_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n,
                                     u64 a00, u64 a01, u64 a10, u64 a11) {
     if (n == 0) { ox[0] = 0; oy[0] = 0; return 1; }
 #if defined(GJ_BIN_USE_GJ_ASM)
@@ -8858,20 +8858,20 @@ extern "C" int gjbin_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y
 // 所有 SIMD 核以 __attribute__((target(...))) 单独编译，基线代码不抬 ISA。
 // 返回值 ~0ULL 表示块内出现进位/借位传播候选，分派器回退到下一层（安全）。
 // ============================================================
-static const size_t GJBIN_SSE2_MIN = 64;        // 实测 SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用
-static const size_t GJBIN_AVX2_MIN = 1024;      // 实测 n<=512 与标量往返，n>=1024 起稳定胜出
-static const size_t GJBIN_AVX512_MIN = 256;     // 未在真实 AVX512 机实测（待验），保守阈值
-static const size_t GJBIN_XOR_SSE2_MIN = 32;
-static const size_t GJBIN_XOR_AVX1_MIN = 32;
-static const size_t GJBIN_XOR_AVX2_MIN = 64;
-static const size_t GJBIN_XOR_AVX512_MIN = 64;
-static const size_t GJBIN_SHIFT_SSE2_MIN = 64;
-static const size_t GJBIN_SHIFT_AVX2_MIN = 1024;
-static const size_t GJBIN_SHIFT_AVX512_MIN = 256;
+static const size_t MYRIAD_SSE2_MIN = 64;        // 实测 SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用
+static const size_t MYRIAD_AVX2_MIN = 1024;      // 实测 n<=512 与标量往返，n>=1024 起稳定胜出
+static const size_t MYRIAD_AVX512_MIN = 256;     // 未在真实 AVX512 机实测（待验），保守阈值
+static const size_t MYRIAD_XOR_SSE2_MIN = 32;
+static const size_t MYRIAD_XOR_AVX1_MIN = 32;
+static const size_t MYRIAD_XOR_AVX2_MIN = 64;
+static const size_t MYRIAD_XOR_AVX512_MIN = 64;
+static const size_t MYRIAD_SHIFT_SSE2_MIN = 64;
+static const size_t MYRIAD_SHIFT_AVX2_MIN = 1024;
+static const size_t MYRIAD_SHIFT_AVX512_MIN = 256;
 
-static inline u64 gjbin_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
-    return gjbin_add_n(r, a, b, n);
+    return myriad_add_n(r, a, b, n);
 #else
     u64 c = 0;
     for (size_t i = 0; i < n; i++) {
@@ -8881,9 +8881,9 @@ static inline u64 gjbin_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t 
     return c;
 #endif
 }
-static inline u64 gjbin_scalar_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_scalar_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
-    return gjbin_sub_n(r, a, b, n);
+    return myriad_sub_n(r, a, b, n);
 #else
     u64 br = 0;
     for (size_t i = 0; i < n; i++) {
@@ -8895,15 +8895,15 @@ static inline u64 gjbin_scalar_sub_n(u64 *r, const u64 *a, const u64 *b, size_t 
     return br;
 #endif
 }
-static inline void gjbin_scalar_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static inline void myriad_scalar_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     for (size_t i = 0; i < n; i++) dst[i] = a[i] ^ b[i];
 }
-static inline void gjbin_scalar_shl_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+static inline void myriad_scalar_shl_bits(u64 *dst, const u64 *src, size_t n, int bs) {
     dst[0] = src[0] << bs;
     for (size_t i = 1; i < n; i++) dst[i] = (src[i] << bs) | (src[i - 1] >> (64 - bs));
     dst[n] = src[n - 1] >> (64 - bs);
 }
-static inline void gjbin_scalar_shr_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+static inline void myriad_scalar_shr_bits(u64 *dst, const u64 *src, size_t n, int bs) {
     for (size_t i = 0; i + 1 < n; i++) dst[i] = (src[i] >> bs) | (src[i + 1] << (64 - bs));
     dst[n - 1] = src[n - 1] >> bs;
 }
@@ -8934,7 +8934,7 @@ static __m128i gj_sse2_eq64(__m128i x, __m128i y) {
                                       _mm_shuffle_epi32(y, _MM_SHUFFLE(2, 3, 0, 1)))));
 }
 __attribute__((target("sse2"), noinline, unused))
-static u64 gjbin_add_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_add_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m128i ones = _mm_set1_epi64x(-1);
     __m128i pacc = _mm_setzero_si128();
     size_t i = 0;
@@ -8959,7 +8959,7 @@ static u64 gjbin_add_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return cin;
 }
 __attribute__((target("sse2"), noinline, unused))
-static u64 gjbin_sub_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_sub_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m128i zero = _mm_setzero_si128();
     __m128i pacc = _mm_setzero_si128();
     size_t i = 0;
@@ -8986,7 +8986,7 @@ static u64 gjbin_sub_n_sse2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return bin;
 }
 __attribute__((target("sse2"), noinline, unused))
-static void gjbin_xor_sse2_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static void myriad_xor_sse2_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     size_t i = 0;
     for (; i + 2 <= n; i += 2) {
         __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(a + i));
@@ -9007,7 +9007,7 @@ alignas(32) static const u64 GJ_CV32[32][4] = {
     {0, 0, 1, 1}, {1, 0, 1, 1}, {0, 1, 1, 1}, {1, 1, 1, 1},
 };
 __attribute__((target("avx2"), noinline, unused))
-static u64 gjbin_add_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_add_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m256i sign = _mm256_set1_epi64x((long long)0x8000000000000000ULL);
     const __m256i ones = _mm256_set1_epi64x(-1);
     __m256i pacc = _mm256_setzero_si256();
@@ -9033,7 +9033,7 @@ static u64 gjbin_add_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return cin;
 }
 __attribute__((target("avx2"), noinline, unused))
-static u64 gjbin_sub_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_sub_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m256i sign = _mm256_set1_epi64x((long long)0x8000000000000000ULL);
     const __m256i zero = _mm256_setzero_si256();
     __m256i pacc = _mm256_setzero_si256();
@@ -9061,7 +9061,7 @@ static u64 gjbin_sub_n_avx2_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     return bin;
 }
 __attribute__((target("avx"), noinline, unused))
-static void gjbin_xor_avx1_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static void myriad_xor_avx1_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         __m256 x = _mm256_loadu_ps((const float *)(const void *)(a + i));
@@ -9072,7 +9072,7 @@ static void gjbin_xor_avx1_core(u64 *dst, const u64 *a, const u64 *b, size_t n) 
     for (; i < n; i++) dst[i] = a[i] ^ b[i];
 }
 __attribute__((target("avx2"), noinline, unused))
-static void gjbin_xor_avx2_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static void myriad_xor_avx2_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(a + i));
@@ -9082,7 +9082,7 @@ static void gjbin_xor_avx2_core(u64 *dst, const u64 *a, const u64 *b, size_t n) 
     for (; i < n; i++) dst[i] = a[i] ^ b[i];
 }
 __attribute__((target("avx512f"), noinline, unused))
-static void gjbin_xor_avx512_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static void myriad_xor_avx512_core(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         __m512i x = _mm512_loadu_si512((const void *)(a + i));
@@ -9092,7 +9092,7 @@ static void gjbin_xor_avx512_core(u64 *dst, const u64 *a, const u64 *b, size_t n
     for (; i < n; i++) dst[i] = a[i] ^ b[i];
 }
 __attribute__((target("avx512f"), noinline, unused))
-static u64 gjbin_add_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_add_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m512i ones = _mm512_set1_epi64(-1);
     const __m512i addOne = _mm512_set1_epi64(1);
     __mmask8 pacc = 0;
@@ -9117,7 +9117,7 @@ static u64 gjbin_add_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n)
     return cin;
 }
 __attribute__((target("avx512f"), noinline, unused))
-static u64 gjbin_sub_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static u64 myriad_sub_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n) {
     const __m512i one = _mm512_set1_epi64(1);
     __mmask8 pacc = 0;
     size_t i = 0;
@@ -9143,7 +9143,7 @@ static u64 gjbin_sub_n_avx512_core(u64 *r, const u64 *a, const u64 *b, size_t n)
     return bin;
 }
 __attribute__((target("avx2"), noinline, unused))
-static void gjbin_shl_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs) {
+static void myriad_shl_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs) {
     __m256i vbs = _mm256_set1_epi64x((long long)bs);
     __m256i vrb = _mm256_set1_epi64x((long long)(64 - bs));
     dst[0] = src[0] << bs;
@@ -9158,7 +9158,7 @@ static void gjbin_shl_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs)
     dst[n] = src[n - 1] >> (64 - bs);
 }
 __attribute__((target("avx2"), noinline, unused))
-static void gjbin_shr_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs) {
+static void myriad_shr_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs) {
     __m256i vbs = _mm256_set1_epi64x((long long)bs);
     __m256i vrb = _mm256_set1_epi64x((long long)(64 - bs));
     size_t i = 0;
@@ -9172,7 +9172,7 @@ static void gjbin_shr_bits_avx2_core(u64 *dst, const u64 *src, size_t n, int bs)
     dst[n - 1] = src[n - 1] >> bs;
 }
 __attribute__((target("avx512f"), noinline, unused))
-static void gjbin_shl_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int bs) {
+static void myriad_shl_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int bs) {
     __m512i vbs = _mm512_set1_epi64((long long)bs);
     __m512i vrb = _mm512_set1_epi64((long long)(64 - bs));
     dst[0] = src[0] << bs;
@@ -9187,7 +9187,7 @@ static void gjbin_shl_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int b
     dst[n] = src[n - 1] >> (64 - bs);
 }
 __attribute__((target("avx512f"), noinline, unused))
-static void gjbin_shr_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int bs) {
+static void myriad_shr_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int bs) {
     __m512i vbs = _mm512_set1_epi64((long long)bs);
     __m512i vrb = _mm512_set1_epi64((long long)(64 - bs));
     size_t i = 0;
@@ -9202,54 +9202,54 @@ static void gjbin_shr_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int b
 }
 #endif // x86_64 SIMD
 
-typedef u64 (*GjBinAddSubFn)(u64 *, const u64 *, const u64 *, size_t);
-typedef void (*GjBinXorFn)(u64 *, const u64 *, const u64 *, size_t);
-typedef void (*GjBinShiftFn)(u64 *, const u64 *, size_t, int);
-struct GjBinAddSubDesc { int backend; const char *name; size_t minLimbs; GjBinAddSubFn fn; };
-struct GjBinXorDesc { int backend; const char *name; size_t minLimbs; GjBinXorFn fn; };
-struct GjBinShiftDesc { int backend; const char *name; size_t minLimbs; GjBinShiftFn fn; };
+typedef u64 (*MyriadBinAddSubFn)(u64 *, const u64 *, const u64 *, size_t);
+typedef void (*MyriadBinXorFn)(u64 *, const u64 *, const u64 *, size_t);
+typedef void (*MyriadBinShiftFn)(u64 *, const u64 *, size_t, int);
+struct MyriadBinAddSubDesc { int backend; const char *name; size_t minLimbs; MyriadBinAddSubFn fn; };
+struct MyriadBinXorDesc { int backend; const char *name; size_t minLimbs; MyriadBinXorFn fn; };
+struct MyriadBinShiftDesc { int backend; const char *name; size_t minLimbs; MyriadBinShiftFn fn; };
 
-static const GjBinAddSubDesc GJ_ADD_TABLE[] = {
+static const MyriadBinAddSubDesc GJ_ADD_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", GJBIN_AVX512_MIN, gjbin_add_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   GJBIN_AVX2_MIN,   gjbin_add_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   GJBIN_SSE2_MIN,   gjbin_add_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_add_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_add_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_add_n_sse2_core},
 #endif
-    {gjcpu::BE_SCALAR, "scalar", 0,                gjbin_scalar_add_n},
+    {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_add_n},
 };
-static const GjBinAddSubDesc GJ_SUB_TABLE[] = {
+static const MyriadBinAddSubDesc GJ_SUB_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", GJBIN_AVX512_MIN, gjbin_sub_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   GJBIN_AVX2_MIN,   gjbin_sub_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   GJBIN_SSE2_MIN,   gjbin_sub_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_sub_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_sub_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_sub_n_sse2_core},
 #endif
-    {gjcpu::BE_SCALAR, "scalar", 0,                gjbin_scalar_sub_n},
+    {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_sub_n},
 };
-static const GjBinXorDesc GJ_XOR_TABLE[] = {
+static const MyriadBinXorDesc GJ_XOR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", GJBIN_XOR_AVX512_MIN, gjbin_xor_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   GJBIN_XOR_AVX2_MIN,   gjbin_xor_avx2_core},
-    {gjcpu::BE_AVX1,   "avx1",   GJBIN_XOR_AVX1_MIN,   gjbin_xor_avx1_core},
-    {gjcpu::BE_SSE2,   "sse2",   GJBIN_XOR_SSE2_MIN,   gjbin_xor_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", MYRIAD_XOR_AVX512_MIN, myriad_xor_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_XOR_AVX2_MIN,   myriad_xor_avx2_core},
+    {gjcpu::BE_AVX1,   "avx1",   MYRIAD_XOR_AVX1_MIN,   myriad_xor_avx1_core},
+    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_XOR_SSE2_MIN,   myriad_xor_sse2_core},
 #endif
-    {gjcpu::BE_SCALAR, "scalar", 0,                    gjbin_scalar_xor_bits},
+    {gjcpu::BE_SCALAR, "scalar", 0,                    myriad_scalar_xor_bits},
 };
-static const GjBinShiftDesc GJ_SHL_TABLE[] = {
+static const MyriadBinShiftDesc GJ_SHL_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", GJBIN_SHIFT_AVX512_MIN, gjbin_shl_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   GJBIN_SHIFT_AVX2_MIN,   gjbin_shl_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shl_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shl_bits_avx2_core},
 #endif
-    {gjcpu::BE_SCALAR, "scalar", 0,                      gjbin_scalar_shl_bits},
+    {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shl_bits},
 };
-static const GjBinShiftDesc GJ_SHR_TABLE[] = {
+static const MyriadBinShiftDesc GJ_SHR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", GJBIN_SHIFT_AVX512_MIN, gjbin_shr_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   GJBIN_SHIFT_AVX2_MIN,   gjbin_shr_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shr_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shr_bits_avx2_core},
 #endif
-    {gjcpu::BE_SCALAR, "scalar", 0,                      gjbin_scalar_shr_bits},
+    {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shr_bits},
 };
 
-static inline u64 gjbin_small_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_small_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     switch (n) {
     case 0: return 0;
     case 1: { u128 z = (u128)a[0] + b[0]; r[0] = (u64)z; return (u64)(z >> 64); }
@@ -9265,7 +9265,7 @@ static inline u64 gjbin_small_add_n(u64 *r, const u64 *a, const u64 *b, size_t n
     default: { u64 c = 0; for (size_t i = 0; i < n; i++) { u128 z = (u128)a[i] + b[i] + c; r[i] = (u64)z; c = (u64)(z >> 64); } return c; }
     }
 }
-static inline u64 gjbin_small_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_small_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
     switch (n) {
     case 0: return 0;
     case 1: { u64 av = a[0], bv = b[0]; r[0] = av - bv; return (u64)(av < bv); }
@@ -9284,71 +9284,71 @@ static inline u64 gjbin_small_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n
     default: { u64 br = 0; for (size_t i = 0; i < n; i++) { u64 av = a[i], bv = b[i]; u64 t = av - bv, b1 = (av < bv); u64 t2 = t - br, b2 = (t < br); r[i] = t2; br = b1 | b2; } return br; }
     }
 }
-static inline u64 gjbin_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
     // Win64 小 limb 走宿主内联快路径，避开 extern 汇编调用边界；n>=8 仍由 extern asm 胜出。
-    if (n <= 4) return gjbin_small_add_n(r, a, b, n);
-    return gjbin_add_n(r, a, b, n);
+    if (n <= 4) return myriad_small_add_n(r, a, b, n);
+    return myriad_add_n(r, a, b, n);
 #else
-    if (n <= GJBIN_SSE2_MIN) return gjbin_scalar_add_n(r, a, b, n);
+    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_add_n(r, a, b, n);
     // SIMD 核在进位传播回退时会先写 r 再重算；r 与输入完全重合时直接走标量，避免重算读到已改写的输入。
-    if (r == a || r == b) return gjbin_scalar_add_n(r, a, b, n);
+    if (r == a || r == b) return myriad_scalar_add_n(r, a, b, n);
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_ADD_TABLE) / sizeof(GJ_ADD_TABLE[0]); k++) {
-        const GjBinAddSubDesc &e = GJ_ADD_TABLE[k];
+        const MyriadBinAddSubDesc &e = GJ_ADD_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
         u64 c = e.fn(r, a, b, n);
         if (c != ~0ULL) return c;
     }
-    return gjbin_scalar_add_n(r, a, b, n);
+    return myriad_scalar_add_n(r, a, b, n);
 #endif
 }
-static inline u64 gjbin_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
+static inline u64 myriad_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
-    if (n <= 4) return gjbin_small_sub_n(r, a, b, n);
-    return gjbin_sub_n(r, a, b, n);
+    if (n <= 4) return myriad_small_sub_n(r, a, b, n);
+    return myriad_sub_n(r, a, b, n);
 #else
-    if (n <= GJBIN_SSE2_MIN) return gjbin_scalar_sub_n(r, a, b, n);
+    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_sub_n(r, a, b, n);
     // 同上：SIMD 核回退前可能已写 r，输出与输入完全同址时直接走标量。
-    if (r == a || r == b) return gjbin_scalar_sub_n(r, a, b, n);
+    if (r == a || r == b) return myriad_scalar_sub_n(r, a, b, n);
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SUB_TABLE) / sizeof(GJ_SUB_TABLE[0]); k++) {
-        const GjBinAddSubDesc &e = GJ_SUB_TABLE[k];
+        const MyriadBinAddSubDesc &e = GJ_SUB_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
         u64 c = e.fn(r, a, b, n);
         if (c != ~0ULL) return c;
     }
-    return gjbin_scalar_sub_n(r, a, b, n);
+    return myriad_scalar_sub_n(r, a, b, n);
 #endif
 }
-static inline void gjbin_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t n) {
+static inline void myriad_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t n) {
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_XOR_TABLE) / sizeof(GJ_XOR_TABLE[0]); k++) {
-        const GjBinXorDesc &e = GJ_XOR_TABLE[k];
+        const MyriadBinXorDesc &e = GJ_XOR_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
         e.fn(dst, a, b, n); return;
     }
-    gjbin_scalar_xor_bits(dst, a, b, n);
+    myriad_scalar_xor_bits(dst, a, b, n);
 }
-static inline void gjbin_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+static inline void myriad_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
     if (bs == 0) { for (size_t i = 0; i <= n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHL_TABLE) / sizeof(GJ_SHL_TABLE[0]); k++) {
-        const GjBinShiftDesc &e = GJ_SHL_TABLE[k];
+        const MyriadBinShiftDesc &e = GJ_SHL_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
         e.fn(dst, src, n, bs); return;
     }
-    gjbin_scalar_shl_bits(dst, src, n, bs);
+    myriad_scalar_shl_bits(dst, src, n, bs);
 }
-static inline void gjbin_shr_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+static inline void myriad_shr_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
     if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHR_TABLE) / sizeof(GJ_SHR_TABLE[0]); k++) {
-        const GjBinShiftDesc &e = GJ_SHR_TABLE[k];
+        const MyriadBinShiftDesc &e = GJ_SHR_TABLE[k];
         if (e.backend != be || n < e.minLimbs) continue;
         e.fn(dst, src, n, bs); return;
     }
-    gjbin_scalar_shr_bits(dst, src, n, bs);
+    myriad_scalar_shr_bits(dst, src, n, bs);
 }
 #endif
 
@@ -9520,7 +9520,7 @@ public:
     explicit BigInt(const std::string &s) : neg(false) {
         size_t i = 0;
         if (!s.empty() && (s[0] == '-' || s[0] == '+')) { neg = (s[0] == '-'); i = 1; }
-        if (i >= s.size()) throw std::invalid_argument("GJBIN: empty number");
+        if (i >= s.size()) throw std::invalid_argument("MYRIAD: empty number");
         if (i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
             i += 2;
             // direct nibble -> limb packing, O(n)
@@ -9544,7 +9544,7 @@ public:
                     u64 limb = 0;
                     for (size_t t = 0; t < cnt; t++) {
                         unsigned v = ht.v[(unsigned char)s[p - 1 - t]];
-                        if (v > 15) throw std::invalid_argument("GJBIN: bad hex");
+                        if (v > 15) throw std::invalid_argument("MYRIAD: bad hex");
                         limb |= (u64)v << (t * 4);
                     }
                     d[li++] = limb;
@@ -9557,7 +9557,7 @@ public:
         }
         for (size_t k = i; k < s.size(); k++) {
             char c = s[k];
-            if (c < '0' || c > '9') throw std::invalid_argument("GJBIN: bad decimal");
+            if (c < '0' || c > '9') throw std::invalid_argument("MYRIAD: bad decimal");
         }
         {   // 19 decimal digits per chunk: 10^19 < 2^64
             const u64 DECCH = 10000000000000000000ULL;
@@ -9702,7 +9702,7 @@ public:
         if (na == nb) {
             if (na == 0) { neg = false; return; }
 #if GJ_WIN64_GNU_ASM
-            u64 carry = gjbin_add_n_fast(d.data(), d.data(), b.d.data(), na);
+            u64 carry = myriad_add_n_fast(d.data(), d.data(), b.d.data(), na);
 #else
             u64 carry = 0;
             for (size_t i = 0; i < na; i++) {
@@ -9716,7 +9716,7 @@ public:
             if (d.size() < m) d.resize(m, 0);
             u64 carry = 0;
 #if GJ_WIN64_GNU_ASM
-            if (n) carry = gjbin_add_n_fast(d.data(), d.data(), b.d.data(), n);
+            if (n) carry = myriad_add_n_fast(d.data(), d.data(), b.d.data(), n);
 #else
             for (size_t i = 0; i < n; i++) {
                 u128 cur = (u128)d[i] + b.d[i] + carry;
@@ -9808,8 +9808,8 @@ inline BigInt absVal(const BigInt &a) { BigInt r = a; r.neg = false; return r; }
 inline BigInt negate(const BigInt &a) { BigInt r = a; if (!r.isZero()) r.neg = !r.neg; return r; }
 
 #if GJ_WIN64_GNU_ASM
-extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+extern "C" u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 #endif
 
 __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigInt &b) {
@@ -9819,7 +9819,7 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
         if (na == 0) return r;
         r.d.resize(na + 1); r.d[na] = 0;
 #if GJ_WIN64_GNU_ASM
-        u64 carry = gjbin_add_n_fast(r.d.data(), a.d.data(), b.d.data(), na);
+        u64 carry = myriad_add_n_fast(r.d.data(), a.d.data(), b.d.data(), na);
 #else
         u64 carry = 0;
         for (size_t i = 0; i < na; i++) {
@@ -9834,7 +9834,7 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
     r.d.resize(m + 1); r.d[m] = 0;
     u64 carry = 0;
 #if GJ_WIN64_GNU_ASM
-    if (n) carry = gjbin_add_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
+    if (n) carry = myriad_add_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
     else carry = 0;
     const GjVec &lg = (na >= nb) ? a.d : b.d;
     if (m > n) std::memcpy(r.d.data() + n, lg.data() + n, (m - n) * sizeof(u64));
@@ -9863,7 +9863,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
         if (na == 0) return r;
         r.d.resize(na);
 #if GJ_WIN64_GNU_ASM
-        gjbin_sub_n_fast(r.d.data(), a.d.data(), b.d.data(), na);
+        myriad_sub_n_fast(r.d.data(), a.d.data(), b.d.data(), na);
 #else
         u64 borrow = 0;
         for (size_t i = 0; i < na; i++) {
@@ -9880,7 +9880,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
     size_t n = na < nb ? na : nb;
     u64 borrow = 0;
 #if GJ_WIN64_GNU_ASM
-    if (n) borrow = gjbin_sub_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
+    if (n) borrow = myriad_sub_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
     else borrow = 0;
     if (na > n) std::memcpy(r.d.data() + n, a.d.data() + n, (na - n) * sizeof(u64));
 #else
@@ -9936,7 +9936,7 @@ inline BigInt mulSmall(const BigInt &a, u64 m) {
     size_t n = a.d.size();
     BigInt r;
     r.d.resize(n + 1);
-    u64 carry = gjbin_mul_1(r.d.data(), a.d.data(), n, m);
+    u64 carry = myriad_mul_1(r.d.data(), a.d.data(), n, m);
     r.d[n] = carry;
     if (!carry) r.d.resize(n);
     r.neg = a.neg;
@@ -9953,7 +9953,7 @@ inline BigInt shlBits(const BigInt &a, size_t s) {
         if (oldn) std::memcpy(r.d.data() + ws, a.d.data(), oldn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (oldn >= GJBIN_SSE2_MIN) gjbin_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
+        if (oldn >= MYRIAD_SSE2_MIN) myriad_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
         else
 #endif
         {
@@ -9983,7 +9983,7 @@ inline BigInt shrBits(const BigInt &a, size_t s) {
         if (newn) std::memcpy(r.d.data(), a.d.data() + ws, newn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (newn >= GJBIN_SSE2_MIN) gjbin_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
+        if (newn >= MYRIAD_SSE2_MIN) myriad_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
         else
 #endif
         {
@@ -10008,36 +10008,36 @@ inline BigInt shrBits(const BigInt &a, size_t s) {
 //  需要 BMI2 + ADX (i5-12600KF 等 Haswell 之后 CPU 支持)
 // ------------------------------------------------------------
 #if GJ_WIN64_GNU_ASM
-extern "C" u64 gjbin_addmul1u(u64 *r, const u64 *a, size_t n, u64 b);
-extern "C" u64 gjbin_submul1u(u64 *un, const u64 *v, size_t n, u64 q);
-extern "C" u64 gjbin_submul_ret(u64 *un, const u64 *v, size_t n, u64 q);
-extern "C" void gjbin_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_kara_finish(u64 *p1, size_t p1len, const u64 *high, size_t highLen, u64 *out, size_t outLen);
-extern "C" void gjbin_mul_basecase_sq5(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq6(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq7(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq8(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq9(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq10(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq11(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq12(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq13(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq14(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq25(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq26(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq27(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_sq28(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_g1(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_g2(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_g3(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_g4(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
-extern "C" void gjbin_mul_basecase_g5(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" u64 myriad_addmul1u(u64 *r, const u64 *a, size_t n, u64 b);
+extern "C" u64 myriad_submul1u(u64 *un, const u64 *v, size_t n, u64 q);
+extern "C" u64 myriad_submul_ret(u64 *un, const u64 *v, size_t n, u64 q);
+extern "C" void myriad_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_kara_finish(u64 *p1, size_t p1len, const u64 *high, size_t highLen, u64 *out, size_t outLen);
+extern "C" void myriad_mul_basecase_sq5(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq6(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq7(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq8(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq9(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq10(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq11(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq12(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq13(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq14(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq25(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq26(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq27(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_sq28(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_g1(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_g2(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_g3(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_g4(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
+extern "C" void myriad_mul_basecase_g5(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
 
 #if GJ_WIN64_GNU_ASM
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// u64 gjbin_addmul1u(u64 *r, const u64 *a, size_t n, u64 b)\n"
+// u64 myriad_addmul1u(u64 *r, const u64 *a, size_t n, u64 b)\n"
 // Win64: rcx=r, rdx=a, r8=n, r9=b -> rax=carry ; r[0..n) += a[0..n)*b\n"
 ".weak gjasm_addmul1u\n"
 "gjasm_addmul1u:\n"
@@ -10269,9 +10269,9 @@ __asm__(
 ".long .Ladd1_tc5-.Ladd1_tab\n"
 ".long .Ladd1_tc6-.Ladd1_tab\n"
 ".long .Ladd1_tc7-.Ladd1_tab\n"
-".globl gjbin_mul_basecase_g1\n"
-".weak gjbin_mul_basecase_g1\n"
-"gjbin_mul_basecase_g1:\n"
+".globl myriad_mul_basecase_g1\n"
+".weak myriad_mul_basecase_g1\n"
+"myriad_mul_basecase_g1:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -10568,9 +10568,9 @@ __asm__(
 ".long .Lg1_tc5-.Lg1_tab\n"
 ".long .Lg1_tc6-.Lg1_tab\n"
 ".long .Lg1_tc7-.Lg1_tab\n"
-".globl gjbin_mul_basecase_g2\n"
-".weak gjbin_mul_basecase_g2\n"
-"gjbin_mul_basecase_g2:\n"
+".globl myriad_mul_basecase_g2\n"
+".weak myriad_mul_basecase_g2\n"
+"myriad_mul_basecase_g2:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -10899,9 +10899,9 @@ __asm__(
 ".long .Lg2_tc5-.Lg2_tab\n"
 ".long .Lg2_tc6-.Lg2_tab\n"
 ".long .Lg2_tc7-.Lg2_tab\n"
-".globl gjbin_mul_basecase_g3\n"
-".weak gjbin_mul_basecase_g3\n"
-"gjbin_mul_basecase_g3:\n"
+".globl myriad_mul_basecase_g3\n"
+".weak myriad_mul_basecase_g3\n"
+"myriad_mul_basecase_g3:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -11262,9 +11262,9 @@ __asm__(
 ".long .Lg3_tc5-.Lg3_tab\n"
 ".long .Lg3_tc6-.Lg3_tab\n"
 ".long .Lg3_tc7-.Lg3_tab\n"
-".globl gjbin_mul_basecase_g4\n"
-".weak gjbin_mul_basecase_g4\n"
-"gjbin_mul_basecase_g4:\n"
+".globl myriad_mul_basecase_g4\n"
+".weak myriad_mul_basecase_g4\n"
+"myriad_mul_basecase_g4:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -11657,9 +11657,9 @@ __asm__(
 ".long .Lg4_tc5-.Lg4_tab\n"
 ".long .Lg4_tc6-.Lg4_tab\n"
 ".long .Lg4_tc7-.Lg4_tab\n"
-".globl gjbin_mul_basecase_g5\n"
-".weak gjbin_mul_basecase_g5\n"
-"gjbin_mul_basecase_g5:\n"
+".globl myriad_mul_basecase_g5\n"
+".weak myriad_mul_basecase_g5\n"
+"myriad_mul_basecase_g5:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -12084,9 +12084,9 @@ __asm__(
 ".long .Lg5_tc5-.Lg5_tab\n"
 ".long .Lg5_tc6-.Lg5_tab\n"
 ".long .Lg5_tc7-.Lg5_tab\n"
-".globl gjbin_mul_basecase_sq5\n"
-".weak gjbin_mul_basecase_sq5\n"
-"gjbin_mul_basecase_sq5:\n"
+".globl myriad_mul_basecase_sq5\n"
+".weak myriad_mul_basecase_sq5\n"
+"myriad_mul_basecase_sq5:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12168,9 +12168,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq6\n"
-".weak gjbin_mul_basecase_sq6\n"
-"gjbin_mul_basecase_sq6:\n"
+".globl myriad_mul_basecase_sq6\n"
+".weak myriad_mul_basecase_sq6\n"
+"myriad_mul_basecase_sq6:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12260,9 +12260,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq7\n"
-".weak gjbin_mul_basecase_sq7\n"
-"gjbin_mul_basecase_sq7:\n"
+".globl myriad_mul_basecase_sq7\n"
+".weak myriad_mul_basecase_sq7\n"
+"myriad_mul_basecase_sq7:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12359,9 +12359,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq8\n"
-".weak gjbin_mul_basecase_sq8\n"
-"gjbin_mul_basecase_sq8:\n"
+".globl myriad_mul_basecase_sq8\n"
+".weak myriad_mul_basecase_sq8\n"
+"myriad_mul_basecase_sq8:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12466,9 +12466,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq9\n"
-".weak gjbin_mul_basecase_sq9\n"
-"gjbin_mul_basecase_sq9:\n"
+".globl myriad_mul_basecase_sq9\n"
+".weak myriad_mul_basecase_sq9\n"
+"myriad_mul_basecase_sq9:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12580,9 +12580,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq10\n"
-".weak gjbin_mul_basecase_sq10\n"
-"gjbin_mul_basecase_sq10:\n"
+".globl myriad_mul_basecase_sq10\n"
+".weak myriad_mul_basecase_sq10\n"
+"myriad_mul_basecase_sq10:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12702,9 +12702,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq11\n"
-".weak gjbin_mul_basecase_sq11\n"
-"gjbin_mul_basecase_sq11:\n"
+".globl myriad_mul_basecase_sq11\n"
+".weak myriad_mul_basecase_sq11\n"
+"myriad_mul_basecase_sq11:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12831,9 +12831,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq12\n"
-".weak gjbin_mul_basecase_sq12\n"
-"gjbin_mul_basecase_sq12:\n"
+".globl myriad_mul_basecase_sq12\n"
+".weak myriad_mul_basecase_sq12\n"
+"myriad_mul_basecase_sq12:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -12968,9 +12968,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq13\n"
-".weak gjbin_mul_basecase_sq13\n"
-"gjbin_mul_basecase_sq13:\n"
+".globl myriad_mul_basecase_sq13\n"
+".weak myriad_mul_basecase_sq13\n"
+"myriad_mul_basecase_sq13:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -13112,9 +13112,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq14\n"
-".weak gjbin_mul_basecase_sq14\n"
-"gjbin_mul_basecase_sq14:\n"
+".globl myriad_mul_basecase_sq14\n"
+".weak myriad_mul_basecase_sq14\n"
+"myriad_mul_basecase_sq14:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -13264,9 +13264,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq25\n"
-".weak gjbin_mul_basecase_sq25\n"
-"gjbin_mul_basecase_sq25:\n"
+".globl myriad_mul_basecase_sq25\n"
+".weak myriad_mul_basecase_sq25\n"
+"myriad_mul_basecase_sq25:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -13498,9 +13498,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq26\n"
-".weak gjbin_mul_basecase_sq26\n"
-"gjbin_mul_basecase_sq26:\n"
+".globl myriad_mul_basecase_sq26\n"
+".weak myriad_mul_basecase_sq26\n"
+"myriad_mul_basecase_sq26:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -13740,9 +13740,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq27\n"
-".weak gjbin_mul_basecase_sq27\n"
-"gjbin_mul_basecase_sq27:\n"
+".globl myriad_mul_basecase_sq27\n"
+".weak myriad_mul_basecase_sq27\n"
+"myriad_mul_basecase_sq27:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -13989,9 +13989,9 @@ __asm__(
 "pop r12\n"
 "pop rdi\n"
 "ret\n"
-".globl gjbin_mul_basecase_sq28\n"
-".weak gjbin_mul_basecase_sq28\n"
-"gjbin_mul_basecase_sq28:\n"
+".globl myriad_mul_basecase_sq28\n"
+".weak myriad_mul_basecase_sq28\n"
+"myriad_mul_basecase_sq28:\n"
 "push rdi\n"
 "push r12\n"
 "push r13\n"
@@ -14368,9 +14368,9 @@ __asm__(
 "pop rbp\n"
 "pop rbx\n"
 "ret\n"
-".globl gjbin_kara_a26\n"
-".weak gjbin_kara_a26\n"
-"gjbin_kara_a26:\n"
+".globl myriad_kara_a26\n"
+".weak myriad_kara_a26\n"
+"myriad_kara_a26:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -14474,19 +14474,19 @@ __asm__(
 "mov r8, 13\n"
 "lea r9, [rdi]\n"
 "mov qword ptr [rsp+32], 13\n"
-"call gjbin_mul_basecase_sq13\n"
+"call myriad_mul_basecase_sq13\n"
 "lea rcx, [rbx+208]\n"
 "lea rdx, [rsi+104]\n"
 "mov r8, 13\n"
 "lea r9, [rdi+104]\n"
 "mov qword ptr [rsp+32], 13\n"
-"call gjbin_mul_basecase_sq13\n"
+"call myriad_mul_basecase_sq13\n"
 "lea rcx, [rbp]\n"
 "lea rdx, [rbp+224]\n"
 "mov r8, 13\n"
 "lea r9, [rbp+336]\n"
 "mov qword ptr [rsp+32], 13\n"
-"call gjbin_mul_basecase_sq13\n"
+"call myriad_mul_basecase_sq13\n"
 "mov qword ptr [rbp+208], 0\n"
 "mov qword ptr [rbp+216], 0\n"
 "mov rax, qword ptr [rbp+328]\n"
@@ -14887,9 +14887,9 @@ __asm__(
 "pop rbp\n"
 "pop rbx\n"
 "ret\n"
-".globl gjbin_kara_a52\n"
-".weak gjbin_kara_a52\n"
-"gjbin_kara_a52:\n"
+".globl myriad_kara_a52\n"
+".weak myriad_kara_a52\n"
+"myriad_kara_a52:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -15070,17 +15070,17 @@ __asm__(
 "lea rdx, [rdi]\n"
 "lea r8, [rbx]\n"
 "lea r9, [rbp+864]\n"
-"call gjbin_kara_a26\n"
+"call myriad_kara_a26\n"
 "lea rcx, [rsi+208]\n"
 "lea rdx, [rdi+208]\n"
 "lea r8, [rbx+416]\n"
 "lea r9, [rbp+864]\n"
-"call gjbin_kara_a26\n"
+"call myriad_kara_a26\n"
 "lea rcx, [rbp+432]\n"
 "lea rdx, [rbp+648]\n"
 "lea r8, [rbp]\n"
 "lea r9, [rbp+864]\n"
-"call gjbin_kara_a26\n"
+"call myriad_kara_a26\n"
 "mov qword ptr [rbp+416], 0\n"
 "mov qword ptr [rbp+424], 0\n"
 "mov rax, qword ptr [rbp+640]\n"
@@ -15826,7 +15826,7 @@ __asm__(
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// void gjbin_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb)\n"
+// void myriad_mul_basecase(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb)\n"
 // Win64: rcx=r, rdx=a, r8=na, r9=b, [rsp+40]=nb\n"
 ".weak gjasm_mul_basecase\n"
 "gjasm_mul_basecase:\n"
@@ -16145,18 +16145,18 @@ __asm__(
 #endif
 // 加法汇编内核: r[0..n) = a[0..n) + b[0..n) + cin，返回进位 (0/1)
 // Win64: rcx=r, rdx=a, r8=b, r9=n, [rsp+40]=cin
-extern "C" u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
-extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+extern "C" u64 myriad_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
+extern "C" u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 // 减法汇编内核: r[0..n) = a[0..n) - b[0..n) - bin，返回借位 (0/1)
-extern "C" u64 gjbin_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
-extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
+extern "C" u64 myriad_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
+extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 
 #if GJ_WIN64_GNU_ASM && !defined(GJ_BIN_USE_GJ_ASM)
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
 // 四个操作数自动展开成 8 limb/块，避免 call；lea/dec/jnz 不破坏 CF。
-".weak gjbin_add_nc\n""gjbin_add_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_add_nc_norem\n""test r9, r9\n""jz .Lgjbin_add_nc_remonly\n""bt r10, 0\n"".Lgjbin_add_nc_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_nc_rem\n""jmp .Lgjbin_add_nc_grp\n"".Lgjbin_add_nc_remonly:\n""bt r10, 0\n"".Lgjbin_add_nc_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_nc_rem2\n""jmp .Lgjbin_add_nc_done\n"".Lgjbin_add_nc_norem:\n""test r9, r9\n""jz .Lgjbin_add_nc_zero\n""bt r10, 0\n"".Lgjbin_add_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_add_nc_grp\n""jmp .Lgjbin_add_nc_done\n"".Lgjbin_add_nc_zero:\n""bt r10, 0\n"".Lgjbin_add_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_add_n\n""gjbin_add_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_add_n_norem\n""test r9, r9\n""jz .Lgjbin_add_n_remonly\n""bt r10, 0\n"".Lgjbin_add_n_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_n_rem\n""jmp .Lgjbin_add_n_grp\n"".Lgjbin_add_n_remonly:\n""bt r10, 0\n"".Lgjbin_add_n_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_n_rem2\n""jmp .Lgjbin_add_n_done\n"".Lgjbin_add_n_norem:\n""test r9, r9\n""jz .Lgjbin_add_n_zero\n""bt r10, 0\n"".Lgjbin_add_n_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_add_n_grp\n""jmp .Lgjbin_add_n_done\n"".Lgjbin_add_n_zero:\n""bt r10, 0\n"".Lgjbin_add_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_sub_nc\n""gjbin_sub_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_sub_nc_norem\n""test r9, r9\n""jz .Lgjbin_sub_nc_remonly\n""bt r10, 0\n"".Lgjbin_sub_nc_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_nc_rem\n""jmp .Lgjbin_sub_nc_grp\n"".Lgjbin_sub_nc_remonly:\n""bt r10, 0\n"".Lgjbin_sub_nc_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_nc_rem2\n""jmp .Lgjbin_sub_nc_done\n"".Lgjbin_sub_nc_norem:\n""test r9, r9\n""jz .Lgjbin_sub_nc_zero\n""bt r10, 0\n"".Lgjbin_sub_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_sub_nc_grp\n""jmp .Lgjbin_sub_nc_done\n"".Lgjbin_sub_nc_zero:\n""bt r10, 0\n"".Lgjbin_sub_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_sub_n\n""gjbin_sub_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_sub_n_norem\n""test r9, r9\n""jz .Lgjbin_sub_n_remonly\n""bt r10, 0\n"".Lgjbin_sub_n_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_n_rem\n""jmp .Lgjbin_sub_n_grp\n"".Lgjbin_sub_n_remonly:\n""bt r10, 0\n"".Lgjbin_sub_n_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_n_rem2\n""jmp .Lgjbin_sub_n_done\n"".Lgjbin_sub_n_norem:\n""test r9, r9\n""jz .Lgjbin_sub_n_zero\n""bt r10, 0\n"".Lgjbin_sub_n_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_sub_n_grp\n""jmp .Lgjbin_sub_n_done\n"".Lgjbin_sub_n_zero:\n""bt r10, 0\n"".Lgjbin_sub_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".att_syntax prefix\n");
+".weak myriad_add_nc\n""myriad_add_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_add_nc_norem\n""test r9, r9\n""jz .Lmyriad_add_nc_remonly\n""bt r10, 0\n"".Lmyriad_add_nc_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_nc_rem\n""jmp .Lmyriad_add_nc_grp\n"".Lmyriad_add_nc_remonly:\n""bt r10, 0\n"".Lmyriad_add_nc_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_nc_rem2\n""jmp .Lmyriad_add_nc_done\n"".Lmyriad_add_nc_norem:\n""test r9, r9\n""jz .Lmyriad_add_nc_zero\n""bt r10, 0\n"".Lmyriad_add_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_add_nc_grp\n""jmp .Lmyriad_add_nc_done\n"".Lmyriad_add_nc_zero:\n""bt r10, 0\n"".Lmyriad_add_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_add_n\n""myriad_add_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_add_n_norem\n""test r9, r9\n""jz .Lmyriad_add_n_remonly\n""bt r10, 0\n"".Lmyriad_add_n_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_n_rem\n""jmp .Lmyriad_add_n_grp\n"".Lmyriad_add_n_remonly:\n""bt r10, 0\n"".Lmyriad_add_n_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_n_rem2\n""jmp .Lmyriad_add_n_done\n"".Lmyriad_add_n_norem:\n""test r9, r9\n""jz .Lmyriad_add_n_zero\n""bt r10, 0\n"".Lmyriad_add_n_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_add_n_grp\n""jmp .Lmyriad_add_n_done\n"".Lmyriad_add_n_zero:\n""bt r10, 0\n"".Lmyriad_add_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_sub_nc\n""myriad_sub_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_sub_nc_norem\n""test r9, r9\n""jz .Lmyriad_sub_nc_remonly\n""bt r10, 0\n"".Lmyriad_sub_nc_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_nc_rem\n""jmp .Lmyriad_sub_nc_grp\n"".Lmyriad_sub_nc_remonly:\n""bt r10, 0\n"".Lmyriad_sub_nc_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_nc_rem2\n""jmp .Lmyriad_sub_nc_done\n"".Lmyriad_sub_nc_norem:\n""test r9, r9\n""jz .Lmyriad_sub_nc_zero\n""bt r10, 0\n"".Lmyriad_sub_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_sub_nc_grp\n""jmp .Lmyriad_sub_nc_done\n"".Lmyriad_sub_nc_zero:\n""bt r10, 0\n"".Lmyriad_sub_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_sub_n\n""myriad_sub_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_sub_n_norem\n""test r9, r9\n""jz .Lmyriad_sub_n_remonly\n""bt r10, 0\n"".Lmyriad_sub_n_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_n_rem\n""jmp .Lmyriad_sub_n_grp\n"".Lmyriad_sub_n_remonly:\n""bt r10, 0\n"".Lmyriad_sub_n_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_n_rem2\n""jmp .Lmyriad_sub_n_done\n"".Lmyriad_sub_n_norem:\n""test r9, r9\n""jz .Lmyriad_sub_n_zero\n""bt r10, 0\n"".Lmyriad_sub_n_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_sub_n_grp\n""jmp .Lmyriad_sub_n_done\n"".Lmyriad_sub_n_zero:\n""bt r10, 0\n"".Lmyriad_sub_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".att_syntax prefix\n");
 #endif
 #if GJ_WIN64_GNU_ASM
 __asm__(
@@ -16273,7 +16273,7 @@ __asm__(
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// u64 gjbin_submul1u(u64 *un, const u64 *v, size_t n, u64 q)
+// u64 myriad_submul1u(u64 *un, const u64 *v, size_t n, u64 q)
 // Win64: rcx=un, rdx=v, r8=n, r9=q; un[0..n+1) -= q*v[0..n)，返回最终借位
 ".weak gjasm_submul1u\n""gjasm_submul1u:\n"
 "push rbx\n""push rsi\n""push rdi\n"
@@ -16348,7 +16348,7 @@ __asm__(
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// u64 gjbin_submul_ret(u64 *un, const u64 *v, size_t n, u64 q)
+// u64 myriad_submul_ret(u64 *un, const u64 *v, size_t n, u64 q)
 // un[0..n) -= q*v[0..n)，并相应把 un[n] 减去借位/高位（返回 un[n]）
 ".weak gjasm_submul_ret\n"
 "gjasm_submul_ret:\n"
@@ -16464,12 +16464,12 @@ __asm__(
 #endif
 // r17 narrow fixed-size kernels (Win64 x64, BMI2/ADX fast path).
 #if GJ_WIN64_GNU_ASM
-extern "C" void gjbin_mul_eq1u(u64 *r, const u64 *a, const u64 *b);
-extern "C" void gjbin_mul_eq2u(u64 *r, const u64 *a, const u64 *b);
-extern "C" void gjbin_sqr1u(u64 *r, const u64 *a);
-extern "C" void gjbin_sqr2u(u64 *r, const u64 *a);
-extern "C" void gjbin_sqr3u(u64 *r, const u64 *a);
-extern "C" void gjbin_sqr4u(u64 *r, const u64 *a);
+extern "C" void myriad_mul_eq1u(u64 *r, const u64 *a, const u64 *b);
+extern "C" void myriad_mul_eq2u(u64 *r, const u64 *a, const u64 *b);
+extern "C" void myriad_sqr1u(u64 *r, const u64 *a);
+extern "C" void myriad_sqr2u(u64 *r, const u64 *a);
+extern "C" void myriad_sqr3u(u64 *r, const u64 *a);
+extern "C" void myriad_sqr4u(u64 *r, const u64 *a);
 #endif
 
 inline void mulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
@@ -16484,31 +16484,31 @@ inline void mulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
         if (nb >= 8 && nb <= 48 && na >= 128 && na > nb) { gjasm_mul_unbal(r, b, nb, a, na); return; }
         if (na == nb) {
             switch (nb) {
-                case 1: gjbin_mul_eq1u(r, a, b); return;
-                case 2: gjbin_mul_eq2u(r, a, b); return;
-                case 5: gjbin_mul_basecase_sq5(r, a, na, b, nb); return;
-                case 6: gjbin_mul_basecase_sq6(r, a, na, b, nb); return;
-                case 7: gjbin_mul_basecase_sq7(r, a, na, b, nb); return;
-                case 8: gjbin_mul_basecase_sq8(r, a, na, b, nb); return;
-                case 9: gjbin_mul_basecase_sq9(r, a, na, b, nb); return;
-                case 10: gjbin_mul_basecase_sq10(r, a, na, b, nb); return;
-                case 11: gjbin_mul_basecase_sq11(r, a, na, b, nb); return;
-                case 12: gjbin_mul_basecase_sq12(r, a, na, b, nb); return;
-                case 13: gjbin_mul_basecase_sq13(r, a, na, b, nb); return;
-                case 14: gjbin_mul_basecase_sq14(r, a, na, b, nb); return;
-                case 25: gjbin_mul_basecase_sq25(r, a, na, b, nb); return;
-                case 26: gjbin_mul_basecase_sq26(r, a, na, b, nb); return;
-                case 27: gjbin_mul_basecase_sq27(r, a, na, b, nb); return;
-                case 28: gjbin_mul_basecase_sq28(r, a, na, b, nb); return;
+                case 1: myriad_mul_eq1u(r, a, b); return;
+                case 2: myriad_mul_eq2u(r, a, b); return;
+                case 5: myriad_mul_basecase_sq5(r, a, na, b, nb); return;
+                case 6: myriad_mul_basecase_sq6(r, a, na, b, nb); return;
+                case 7: myriad_mul_basecase_sq7(r, a, na, b, nb); return;
+                case 8: myriad_mul_basecase_sq8(r, a, na, b, nb); return;
+                case 9: myriad_mul_basecase_sq9(r, a, na, b, nb); return;
+                case 10: myriad_mul_basecase_sq10(r, a, na, b, nb); return;
+                case 11: myriad_mul_basecase_sq11(r, a, na, b, nb); return;
+                case 12: myriad_mul_basecase_sq12(r, a, na, b, nb); return;
+                case 13: myriad_mul_basecase_sq13(r, a, na, b, nb); return;
+                case 14: myriad_mul_basecase_sq14(r, a, na, b, nb); return;
+                case 25: myriad_mul_basecase_sq25(r, a, na, b, nb); return;
+                case 26: myriad_mul_basecase_sq26(r, a, na, b, nb); return;
+                case 27: myriad_mul_basecase_sq27(r, a, na, b, nb); return;
+                case 28: myriad_mul_basecase_sq28(r, a, na, b, nb); return;
             }
         }
         if (nb >= 8 && nb < 48) {
             switch (nb >> 3) {
-                case 1: gjbin_mul_basecase_g1(r, a, na, b, nb); return;
-                case 2: gjbin_mul_basecase_g2(r, a, na, b, nb); return;
-                case 3: gjbin_mul_basecase_g3(r, a, na, b, nb); return;
-                case 4: gjbin_mul_basecase_g4(r, a, na, b, nb); return;
-                case 5: gjbin_mul_basecase_g5(r, a, na, b, nb); return;
+                case 1: myriad_mul_basecase_g1(r, a, na, b, nb); return;
+                case 2: myriad_mul_basecase_g2(r, a, na, b, nb); return;
+                case 3: myriad_mul_basecase_g3(r, a, na, b, nb); return;
+                case 4: myriad_mul_basecase_g4(r, a, na, b, nb); return;
+                case 5: myriad_mul_basecase_g5(r, a, na, b, nb); return;
             }
         }
         gjasm_mul_basecase(r, a, na, b, nb);
@@ -16541,25 +16541,25 @@ inline void mulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-".globl gjbin_sqr1u\n"
-".weak gjbin_sqr1u\n"
-"gjbin_sqr1u:\n"
+".globl myriad_sqr1u\n"
+".weak myriad_sqr1u\n"
+"myriad_sqr1u:\n"
 "mov rax, qword ptr [rdx]\n"
 "mul qword ptr [rdx]\n"
 "mov qword ptr [rcx], rax\n"
 "mov qword ptr [rcx+8], rdx\n"
 "ret\n"
-".globl gjbin_mul_eq1u\n"
-".weak gjbin_mul_eq1u\n"
-"gjbin_mul_eq1u:\n"
+".globl myriad_mul_eq1u\n"
+".weak myriad_mul_eq1u\n"
+"myriad_mul_eq1u:\n"
 "mov rax, qword ptr [rdx]\n"
 "mul qword ptr [r8]\n"
 "mov qword ptr [rcx], rax\n"
 "mov qword ptr [rcx+8], rdx\n"
 "ret\n"
-".globl gjbin_sqr2u\n"
-".weak gjbin_sqr2u\n"
-"gjbin_sqr2u:\n"
+".globl myriad_sqr2u\n"
+".weak myriad_sqr2u\n"
+"myriad_sqr2u:\n"
 "mov r10, rcx\n"
 "mov r11, rdx\n"
 "pxor xmm0, xmm0\n"
@@ -16602,9 +16602,9 @@ __asm__(
 "add qword ptr [r10+16], rax\n"
 "adc qword ptr [r10+24], rdx\n"
 "ret\n"
-".globl gjbin_mul_eq2u\n"
-".weak gjbin_mul_eq2u\n"
-"gjbin_mul_eq2u:\n"
+".globl myriad_mul_eq2u\n"
+".weak myriad_mul_eq2u\n"
+"myriad_mul_eq2u:\n"
 "mov r10, rcx\n"
 "mov r11, rdx\n"
 "pxor xmm0, xmm0\n"
@@ -16631,9 +16631,9 @@ __asm__(
 "add qword ptr [r10+16], rax\n"
 "adc qword ptr [r10+24], rdx\n"
 "ret\n"
-".globl gjbin_sqr3u\n"
-".weak gjbin_sqr3u\n"
-"gjbin_sqr3u:\n"
+".globl myriad_sqr3u\n"
+".weak myriad_sqr3u\n"
+"myriad_sqr3u:\n"
 "mov r10, rcx\n"
 "mov r11, rdx\n"
 "pxor xmm0, xmm0\n"
@@ -16708,9 +16708,9 @@ __asm__(
 "add qword ptr [r10+32], rax\n"
 "adc qword ptr [r10+40], rdx\n"
 "ret\n"
-".globl gjbin_sqr4u\n"
-".weak gjbin_sqr4u\n"
-"gjbin_sqr4u:\n"
+".globl myriad_sqr4u\n"
+".weak myriad_sqr4u\n"
+"myriad_sqr4u:\n"
 "mov r10, rcx\n"
 "mov r11, rdx\n"
 "pxor xmm0, xmm0\n"
@@ -16837,10 +16837,10 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 #if GJ_WIN64_GNU_ASM
     if (n > 0 && n <= 4 && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
         switch (n) {
-            case 1: gjbin_sqr1u(r, a); return;
-            case 2: gjbin_sqr2u(r, a); return;
-            case 3: gjbin_sqr3u(r, a); return;
-            case 4: gjbin_sqr4u(r, a); return;
+            case 1: myriad_sqr1u(r, a); return;
+            case 2: myriad_sqr2u(r, a); return;
+            case 3: myriad_sqr3u(r, a); return;
+            case 4: myriad_sqr4u(r, a); return;
         }
     }
     if (((n >= 5 && n <= 14) || (n >= 25 && n <= 28)) && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
@@ -16849,7 +16849,7 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
     }
     std::memset(r, 0, 2 * n * sizeof(u64));
     for (size_t i = 0; i + 1 < n; i++) {
-        u64 c = gjbin_addmul1u(r + 2 * i + 1, a + i + 1, n - i - 1, a[i]);
+        u64 c = myriad_addmul1u(r + 2 * i + 1, a + i + 1, n - i - 1, a[i]);
         size_t k = n + i;
         u128 cur = (u128)r[k] + c; r[k] = (u64)cur; c = (u64)(cur >> 64);
         while (c) {
@@ -16884,63 +16884,63 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 //  Karatsuba (中等规模) + NTT 三模卷积 (大规模)
 //  limb 为 2^64 进制数；NTT 时拆成 32 位字，3 模数 CRT 还原
 // ------------------------------------------------------------
-#ifndef GJBIN_TOOM_THRESH
-#define GJBIN_TOOM_THRESH 384
+#ifndef MYRIAD_TOOM_THRESH
+#define MYRIAD_TOOM_THRESH 384
 #endif
-#ifndef GJBIN_TOOM4_THRESH
+#ifndef MYRIAD_TOOM4_THRESH
 // Toom-4 correctness is verified, but 7-way split (two waves on 5 fast executors)
 // measured slower than Toom-3 on the target machine; opt in by overriding.
-#define GJBIN_TOOM4_THRESH 1000000000
+#define MYRIAD_TOOM4_THRESH 1000000000
 #endif
-#ifndef GJBIN_TOOM_MUL_THRESH
-#define GJBIN_TOOM_MUL_THRESH 560
+#ifndef MYRIAD_TOOM_MUL_THRESH
+#define MYRIAD_TOOM_MUL_THRESH 560
 #endif
-#ifndef GJBIN_KARA_THRESH
-#define GJBIN_KARA_THRESH 48
+#ifndef MYRIAD_KARA_THRESH
+#define MYRIAD_KARA_THRESH 48
 #endif
-#ifndef GJBIN_KPAR_MIN
-#define GJBIN_KPAR_MIN 112
+#ifndef MYRIAD_KPAR_MIN
+#define MYRIAD_KPAR_MIN 112
 #endif
-#ifndef GJBIN_KPAR_MAX
-#define GJBIN_KPAR_MAX 220
+#ifndef MYRIAD_KPAR_MAX
+#define MYRIAD_KPAR_MAX 220
 #endif
 // Build-time hard switch: when set to 1 no worker threads are created and all
 // parallel dispatch helpers take their serial path. Unlike tuning PAR_MIN,
 // this also covers unbalanced chunked multiplication and allocation shapes.
-#ifndef GJBIN_DISABLE_PAR
-#define GJBIN_DISABLE_PAR 0
+#ifndef MYRIAD_DISABLE_PAR
+#define MYRIAD_DISABLE_PAR 0
 #endif
 
-#ifndef GJBIN_SQR_KARA_THRESH
-#define GJBIN_SQR_KARA_THRESH 56
+#ifndef MYRIAD_SQR_KARA_THRESH
+#define MYRIAD_SQR_KARA_THRESH 56
 #endif
-#ifndef GJBIN_NTT_THRESH
+#ifndef MYRIAD_NTT_THRESH
 // Microbench (2026-12-24): NTT loses to Toom/Karatsuba below ~2048 limbs
 // (e.g. 1024-balance 114us vs 92us without NTT); AVX2 FFT takes over at 2048+.
 // Routing [1024,2048) to NTT slowed both standalone mul and GCD matrix products.
-#define GJBIN_NTT_THRESH 2048
+#define MYRIAD_NTT_THRESH 2048
 #endif   // NTT 阈值：达到该规模由代价模型决定是否走 NTT
 
 // AVX2 double-FFT multiplication (17-bit digits, radix-4 DIF/DIT, half-size real inverse).
 // Guarded at runtime by gjcpu::hasAvx2() and by the calibrated cost model in gjfft::fftWins().
-#ifndef GJBIN_FFT_THRESH
-// Single-thread crossover measured on i5-12600KF (pinned CPU, GJBIN_DISABLE_PAR=1):
+#ifndef MYRIAD_FFT_THRESH
+// Single-thread crossover measured on i5-12600KF (pinned CPU, MYRIAD_DISABLE_PAR=1):
 // in the N=8192 band FFT beats Toom/Kara from ~1000 limbs up; below ~900 Toom wins.
 // The cost model in gjfft::fftWins() still decides per size against measured FFT cost.
-#define GJBIN_FFT_THRESH 960
+#define MYRIAD_FFT_THRESH 960
 #endif
-#ifndef GJBIN_FFT_MAX_N
+#ifndef MYRIAD_FFT_MAX_N
 // 17-bit digits stay exact up to N=262144 (all-ones worst case coefficient
 // < 2^51, verified against GMP); beyond that fall back to NTT/Toom.
-#define GJBIN_FFT_MAX_N 262144
+#define MYRIAD_FFT_MAX_N 262144
 #endif
-#ifndef GJBIN_DISABLE_FFT_AVX2
-#define GJBIN_DISABLE_FFT_AVX2 0
+#ifndef MYRIAD_DISABLE_FFT_AVX2
+#define MYRIAD_DISABLE_FFT_AVX2 0
 #endif
-#if !GJBIN_DISABLE_FFT_AVX2 && (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-#define GJBIN_HAVE_FFT_AVX2 1
+#if !MYRIAD_DISABLE_FFT_AVX2 && (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
+#define MYRIAD_HAVE_FFT_AVX2 1
 #else
-#define GJBIN_HAVE_FFT_AVX2 0
+#define MYRIAD_HAVE_FFT_AVX2 0
 #endif
 
 // 递归分派需要：当规模超过单次 NTT 的模数长度上限时，Toom/Karatsuba 的子树
@@ -16955,7 +16955,7 @@ namespace gjmul {
 // 运行期节点判定：当前子问题是否直接用 NTT。若长度超出模数支持的 3*2^21，
 // nttWins 会返回 false，调用方继续按 Toom/Karatsuba 拆分，直到子树落入范围。
 inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square) {
-    if (na < GJBIN_NTT_THRESH || nb < GJBIN_NTT_THRESH) return false;
+    if (na < MYRIAD_NTT_THRESH || nb < MYRIAD_NTT_THRESH) return false;
     if (!gjntt::nttWins(na, nb, square)) return false;
     gjntt::nttMulRaw(a, na, b, nb, r, square);
     return true;
@@ -16965,7 +16965,7 @@ inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r,
 inline void addInto(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #if GJ_WIN64_GNU_ASM
     if (sn) {
-        u64 carry = gjbin_add_n(dst, dst, src, sn);
+        u64 carry = myriad_add_n(dst, dst, src, sn);
         size_t i = sn;
         while (carry && i < dn) {
             u64 s = dst[i] + 1;
@@ -16997,7 +16997,7 @@ inline void addInto(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 inline void subFrom(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #if GJ_WIN64_GNU_ASM
     if (sn) {
-        u64 borrow = gjbin_sub_n(dst, dst, src, sn);
+        u64 borrow = myriad_sub_n(dst, dst, src, sn);
         size_t i = sn;
         while (borrow && i < dn) {
             u64 t = dst[i] - 1;
@@ -17027,7 +17027,7 @@ inline void subFrom(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 
 inline void sumHalvesP(const u64 *x, size_t h, size_t t, u64 *out) {
 #if GJ_WIN64_GNU_ASM
-    u64 carry = gjbin_add_n(out, x, x + h, h);
+    u64 carry = myriad_add_n(out, x, x + h, h);
     if (t > h) {
         u64 v = x[2 * h];
         u64 s = v + carry;
@@ -17052,7 +17052,7 @@ inline void sumHalvesP(const u64 *x, size_t h, size_t t, u64 *out) {
 // 内存布局：每层占用 2h + 2t + (2m+2) + 2m (约 4n + m)，递归深度 log2 => 约 8*min(na,nb)+256 limb
 inline void karaEqParImpl(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc);
 #if !GJ_WIN64_GNU_ASM
-extern "C" void gjbin_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
+extern "C" void myriad_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
     (void)sc;
     std::memset(r, 0, 52 * sizeof(u64));
     for (size_t i = 0; i < 26; i++) {
@@ -17065,7 +17065,7 @@ extern "C" void gjbin_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
         while (carry && k < 52) { u128 cur = (u128)r[k] + carry; r[k] = (u64)cur; carry = (u64)(cur >> 64); k++; }
     }
 }
-extern "C" void gjbin_kara_a52(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
+extern "C" void myriad_kara_a52(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
     (void)sc;
     std::memset(r, 0, 104 * sizeof(u64));
     for (size_t i = 0; i < 52; i++) {
@@ -17079,18 +17079,18 @@ extern "C" void gjbin_kara_a52(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
     }
 }
 #endif
-extern "C" void gjbin_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc);
-extern "C" void gjbin_kara_a52(const u64 *a, const u64 *b, u64 *r, u64 *sc);
+extern "C" void myriad_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc);
+extern "C" void myriad_kara_a52(const u64 *a, const u64 *b, u64 *r, u64 *sc);
 inline size_t mulKaraNeed(size_t na, size_t nb);
 inline size_t sqrKaraNeed(size_t n);
 inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
     if (gjcpu::hasBmi2() && gjcpu::hasAdx()) {
-        if (n == 26) { gjbin_kara_a26(a, b, r, sc); return; }
-        if (n == 52) { gjbin_kara_a52(a, b, r, sc); return; }
+        if (n == 26) { myriad_kara_a26(a, b, r, sc); return; }
+        if (n == 52) { myriad_kara_a52(a, b, r, sc); return; }
     }
-    if (!GJBIN_DISABLE_PAR && n >= GJBIN_KPAR_MIN && n <= GJBIN_KPAR_MAX) { karaEqParImpl(a, b, n, r, sc); return; }
-    if (n <= GJBIN_KARA_THRESH) { mulRaw(a, n, b, n, r); return; }
-    if (n >= GJBIN_NTT_THRESH && tryNttNode(a, n, b, n, r, false)) return;
+    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { karaEqParImpl(a, b, n, r, sc); return; }
+    if (n <= MYRIAD_KARA_THRESH) { mulRaw(a, n, b, n, r); return; }
+    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, b, n, r, false)) return;
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     // 算出的两个子积 p0/p2，低位直接写 r[0..2h)，高位直接写 r[2h..2n)
@@ -17112,7 +17112,7 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
         if (ca & cb) { u64 one = 1; addInto(p1 + 2 * t, 2, &one, 1); }
     }
     subFrom(p1, p1len, r, 2 * h);
-    gjbin_kara_finish(p1, p1len, r + 2 * h, 2 * t, r + h, 2 * n - h);
+    myriad_kara_finish(p1, p1len, r + 2 * h, 2 * t, r + h, 2 * n - h);
 }
 
 
@@ -17124,7 +17124,7 @@ inline int tvCmpMag(const u64 *x, const u64 *y, size_t L) {
 }
 inline void tvAddMag(u64 *o, const u64 *x, const u64 *y, size_t L) {
 #if GJ_WIN64_GNU_ASM
-    if (L) gjbin_add_n(o, x, y, L);
+    if (L) myriad_add_n(o, x, y, L);
 #else
     u64 c = 0;
     for (size_t i = 0; i < L; i++) {
@@ -17137,7 +17137,7 @@ inline void tvAddMag(u64 *o, const u64 *x, const u64 *y, size_t L) {
 }
 inline void tvSubMag(u64 *o, const u64 *x, const u64 *y, size_t L) { // |x|>=|y|
 #if GJ_WIN64_GNU_ASM
-    if (L) gjbin_sub_n(o, x, y, L);
+    if (L) myriad_sub_n(o, x, y, L);
 #else
     u64 b = 0;
     for (size_t i = 0; i < L; i++) {
@@ -17161,7 +17161,7 @@ inline TVal tvSub(TVal x, TVal y, u64 *out, size_t L) {
     if (x.neg != y.neg) { tvAddMag(out, x.p, y.p, L); return {out, L, x.neg}; }
 #if GJ_WIN64_GNU_ASM
     if (!x.neg) {
-        u64 borrow = gjbin_sub_n(out, x.p, y.p, L);
+        u64 borrow = myriad_sub_n(out, x.p, y.p, L);
         if (!borrow) return {out, L, false};
         u64 carry = 1;
         for (size_t i = 0; i < L; i++) {
@@ -17228,7 +17228,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
     size_t len0 = na < t ? na : t;
     auto addPart = [&](size_t off, size_t len) {
         if (!len) return;
-        u64 carry = gjbin_add_n(out, out, a + off, len);
+        u64 carry = myriad_add_n(out, out, a + off, len);
         size_t k = len;
         while (carry && k < EL) {
             u64 v = out[k], s = v + 1;
@@ -17280,7 +17280,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
         }
         if (cmp == 0) return;
         if (cmp > 0) {
-            u64 br = lim1 ? gjbin_sub_n(out, out, p1, lim1) : 0;
+            u64 br = lim1 ? myriad_sub_n(out, out, p1, lim1) : 0;
             size_t k = lim1;
             while (br && k < EL) {
                 u64 v = out[k]; out[k] = v - 1; br = (v == 0); k++;
@@ -17289,7 +17289,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
         }
         std::memset(tmp1, 0, EL * sizeof(u64));
         if (lim1) std::memcpy(tmp1, p1, lim1 * sizeof(u64));
-        gjbin_sub_n(out, tmp1, out, EL);
+        myriad_sub_n(out, tmp1, out, EL);
         neg = true;
         return;
     }
@@ -17335,22 +17335,22 @@ inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u6
     i128 ps = pm1neg ? -1 : 1;
     // u1 = (P1 - ps*P2)/2, w2 = (P1 + ps*P2)/2 - P0 - P4
     if (ps > 0) {
-        u64 br = gjbin_sub_n(u1, P[1], P[2], W); (void)br;
-        gjbin_add_n(w2, P[1], P[2], W);
+        u64 br = myriad_sub_n(u1, P[1], P[2], W); (void)br;
+        myriad_add_n(w2, P[1], P[2], W);
     } else {
-        gjbin_add_n(u1, P[1], P[2], W);
-        u64 br = gjbin_sub_n(w2, P[1], P[2], W); (void)br;
+        myriad_add_n(u1, P[1], P[2], W);
+        u64 br = myriad_sub_n(w2, P[1], P[2], W); (void)br;
     }
     tvDiv2(TVal{u1, W, false}, u1, W);
     tvDiv2(TVal{w2, W, false}, w2, W);
-    gjbin_sub_n(w2, w2, P[0], W);
-    gjbin_sub_n(w2, w2, P[4], W);
+    myriad_sub_n(w2, w2, P[0], W);
+    myriad_sub_n(w2, w2, P[4], W);
     // u2 = (P2 - P0 - 16 P4 - 4 w2)/2
     tvShl(TVal{P[4], W, false}, 4, c3, W);
-    gjbin_add_n(c3, c3, P[0], W);
+    myriad_add_n(c3, c3, P[0], W);
     tvShl(TVal{w2, W, false}, 2, c1, W);
-    gjbin_add_n(c3, c3, c1, W);
-    gjbin_sub_n(u2, P[3], c3, W);
+    myriad_add_n(c3, c3, c1, W);
+    myriad_sub_n(u2, P[3], c3, W);
     tvDiv2(TVal{u2, W, false}, u2, W);
     // c3 = (u2 - u1)/3 (fused subtraction + exact division by 3, low -> high)
     {
@@ -17369,7 +17369,7 @@ inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u6
             carry = (u64)(q >= T1[carry]) + (u64)(q >= T2[carry]);
         }
     }
-    gjbin_sub_n(c1, u1, c3, W);
+    myriad_sub_n(c1, u1, c3, W);
     // Assemble result (clamp the top coefficient to rlen).
     size_t p0n = W < rlen ? W : rlen;
     std::memcpy(r, P[0], p0n * sizeof(u64));
@@ -17386,11 +17386,11 @@ inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u6
 }
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc);
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc);
-#ifndef GJBIN_PAR_MIN
-#define GJBIN_PAR_MIN 200
+#ifndef MYRIAD_PAR_MIN
+#define MYRIAD_PAR_MIN 200
 #endif
-#ifndef GJBIN_PAR_MAX
-#define GJBIN_PAR_MAX 1500
+#ifndef MYRIAD_PAR_MAX
+#define MYRIAD_PAR_MAX 1500
 #endif
 struct ParJob {
     void (*fn)(int, void *);
@@ -17468,7 +17468,7 @@ struct SpinPool {
     SpinPool() : busy(false), fastErr(nullptr), fastErrFlag(0), slotGen(0), nw(0), cpuCnt(0) {
         fast.state.store(0, std::memory_order_relaxed); fast.fn = nullptr; fast.ctx = nullptr;
         for (int i = 0; i < MAXW; i++) done[i].v.store(0);
-        if (GJBIN_DISABLE_PAR) return;
+        if (MYRIAD_DISABLE_PAR) return;
         int target = gjThreadTarget();
         nw = (target <= 1) ? 0 : target - 1;
         if (nw > MAXW) nw = MAXW;
@@ -17640,7 +17640,7 @@ inline void toom3SqrTask(int i, void *vp) {
     sqrKaraA(c->ea[i], c->EL, c->P[i], c->cs[i]);
 }
 inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
-    if (!GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -17702,7 +17702,7 @@ inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     toomInterp(P, pm1neg, W, t, 2 * n, r, save);
 }
 inline void toom3SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (!GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -17988,7 +17988,7 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
     size_t C = mulKaraNeed(EL, EL) + 16;
     bool negA[7], negB[7], Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, negA);
@@ -18021,7 +18021,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
     size_t C = sqrKaraNeed(EL) + 16;
     bool Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, Pneg);
@@ -18042,7 +18042,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
 
 inline bool toom3UnequalEligible(size_t na, size_t nb) {
     if (na >= nb) return false;
-    if (na < GJBIN_TOOM_MUL_THRESH) return false;
+    if (na < MYRIAD_TOOM_MUL_THRESH) return false;
     if (nb <= na + (na >> 2)) return false;
     if (nb > 2 * na) return false;
     return true;
@@ -18052,7 +18052,7 @@ inline size_t toom3UnequalNeed(size_t na, size_t nb) {
     size_t EL = t + 2;
     size_t W = 2 * EL + 4;
     size_t child = mulKaraNeed(EL, EL) + 16;
-    bool par = !GJBIN_DISABLE_PAR && nb >= GJBIN_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
     return 13 * W + 12 * EL + (par ? 5 * child : child) + 64;
 }
 struct Toom3UneqCtx {
@@ -18075,7 +18075,7 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !GJBIN_DISABLE_PAR && nb >= GJBIN_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
     size_t C = mulKaraNeed(EL, EL) + 16;
     static const int pts[5] = {0, 1, -1, 2, 4};
     bool pm1neg = false;
@@ -18101,9 +18101,9 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
 static inline bool toom3EqWins(size_t n);
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= GJBIN_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
-    if (na >= GJBIN_NTT_THRESH && tryNttNode(a, na, b, nb, r, false)) return;
-    if (na == nb && na >= GJBIN_TOOM4_THRESH) { toom4MulA(a, na, b, r, sc); return; }
+    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
+    if (na >= MYRIAD_NTT_THRESH && tryNttNode(a, na, b, nb, r, false)) return;
+    if (na == nb && na >= MYRIAD_TOOM4_THRESH) { toom4MulA(a, na, b, r, sc); return; }
     if (na == nb && toom3EqWins(na)) { toom3MulA(a, na, b, r, sc); return; }
     if (na == nb) { karaEqA(a, b, na, r, sc); return; }
     if (toom3UnequalEligible(na, nb)) { toom3MulUnequalA(a, na, b, nb, r, sc); return; }
@@ -18147,11 +18147,11 @@ inline void sqrKaraParImpl(const u64 *a, size_t n, u64 *r, u64 *sc) {
     addInto(r + h, 2 * n - h, p1, 2 * m);
 }
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (n <= GJBIN_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
-    if (n >= GJBIN_NTT_THRESH && tryNttNode(a, n, a, n, r, true)) return;
-    if (n >= GJBIN_TOOM4_THRESH) { toom4SqrA(a, n, r, sc); return; }
-    if (!GJBIN_DISABLE_PAR && n >= GJBIN_KPAR_MIN && n <= GJBIN_KPAR_MAX) { sqrKaraParImpl(a, n, r, sc); return; }
-    if (n >= GJBIN_TOOM_THRESH) { toom3SqrA(a, n, r, sc); return; }
+    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
+    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, a, n, r, true)) return;
+    if (n >= MYRIAD_TOOM4_THRESH) { toom4SqrA(a, n, r, sc); return; }
+    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { sqrKaraParImpl(a, n, r, sc); return; }
+    if (n >= MYRIAD_TOOM_THRESH) { toom3SqrA(a, n, r, sc); return; }
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     u64 *p1 = sc;
@@ -18178,38 +18178,38 @@ inline GjVec &karaScratch() {
 // <=32-limb Karatsuba leaves); 430..530 loses because those children then
 // land on slower ~40-limb leaves.  Larger sizes use the normal threshold.
 static inline bool toom3EqWins(size_t n) {
-    if (n >= GJBIN_TOOM_MUL_THRESH) return true;
+    if (n >= MYRIAD_TOOM_MUL_THRESH) return true;
     if (n >= 150 && n <= 190) return true;
     if (n >= 300 && n <= 380) return true;
-    if (n >= 450 && n < GJBIN_TOOM_MUL_THRESH) return true;
+    if (n >= 450 && n < MYRIAD_TOOM_MUL_THRESH) return true;
     return false;
 }
 
 inline size_t mulKaraNeed(size_t na, size_t nb) {
     if (na > nb) std::swap(na, nb);
-    if (na <= GJBIN_KARA_THRESH) return 0;
+    if (na <= MYRIAD_KARA_THRESH) return 0;
     if (na == nb) {
-        if (na >= GJBIN_TOOM4_THRESH) {
-            bool par = !GJBIN_DISABLE_PAR && na >= GJBIN_PAR_MIN && na <= GJBIN_PAR_MAX;
+        if (na >= MYRIAD_TOOM4_THRESH) {
+            bool par = !MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX;
             return toom4Need(na, false, par);
         }
         if (toom3EqWins(na)) {
             size_t t = (na + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-            if (!GJBIN_DISABLE_PAR && na >= GJBIN_PAR_MIN && na <= GJBIN_PAR_MAX) {
+            if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX) {
                 size_t C = mulKaraNeed(EL, EL) + 16;
                 return 13 * W + 12 * EL + 5 * C + 64;
             }
             return 13 * W + 4 * EL + mulKaraNeed(EL, EL) + 64;
         }
         size_t h = na >> 1, t = na - h, m = t + 1;
-        if (!GJBIN_DISABLE_PAR && na >= GJBIN_KPAR_MIN && na <= GJBIN_KPAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_KPAR_MIN && na <= MYRIAD_KPAR_MAX) {
             size_t m2 = na - h + 1;
             return (2 * m2 + 2) + 2 * m2 + 3 * (mulKaraNeed(m2, m2) + 16) + 64;
         }
         size_t cm = 0;
-        if (h > GJBIN_KARA_THRESH) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
-        if (t > GJBIN_KARA_THRESH) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
-        if (m > GJBIN_KARA_THRESH) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
+        if (h > MYRIAD_KARA_THRESH) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
+        if (t > MYRIAD_KARA_THRESH) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
+        if (m > MYRIAD_KARA_THRESH) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
         return (2 * m + 2) + 2 * m + cm + 64;
     }
     if (toom3UnequalEligible(na, nb)) return toom3UnequalNeed(na, nb);
@@ -18222,18 +18222,18 @@ inline size_t mulKaraNeed(size_t na, size_t nb) {
     return need;
 }
 inline size_t sqrKaraNeed(size_t n) {
-    if (n <= GJBIN_SQR_KARA_THRESH) return 0;
-    if (n >= GJBIN_TOOM4_THRESH) {
-        bool par = !GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX;
+    if (n <= MYRIAD_SQR_KARA_THRESH) return 0;
+    if (n >= MYRIAD_TOOM4_THRESH) {
+        bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
         return toom4Need(n, true, par);
     }
-    if (!GJBIN_DISABLE_PAR && n >= GJBIN_KPAR_MIN && n <= GJBIN_KPAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) {
         size_t h = n >> 1, t = n - h, m = t + 1;
         return (2 * m + 2) + m + 3 * (sqrKaraNeed(m) + 16) + 64;
     }
-    if (n >= GJBIN_TOOM_THRESH) {
+    if (n >= MYRIAD_TOOM_THRESH) {
         size_t t = (n + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-        if (!GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
             size_t C = sqrKaraNeed(EL) + 16;
             return 13 * W + 7 * EL + 5 * C + 64;
         }
@@ -18285,7 +18285,7 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
 }
 inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= GJBIN_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
+    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
     // 拆分后若小内核 130x131，则各块直接走该更小的等长 Karatsuba 路径。
     // 块长不等，分别用 memset/addInto 合并递归。
     if (nb > na && nb <= na + (na >> 2)) {
@@ -18309,7 +18309,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
         toom3MulUnequalA(a, na, b, nb, r, sc.data());
         return;
     }
-    if (!GJBIN_DISABLE_PAR && na >= 256 && nb > na + (na >> 2)) {
+    if (!MYRIAD_DISABLE_PAR && na >= 256 && nb > na + (na >> 2)) {
         size_t k = (nb + na - 1) / na;
         if (k >= 2 && k <= 32) { mulKaraChunksPar(a, na, b, nb, r); return; }
     }
@@ -18321,7 +18321,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
 
 // 平方的 Karatsuba 版 (arena, 递归缓冲复用)
 inline void sqrKara(const u64 *a, size_t n, u64 *r) {
-    if (n <= GJBIN_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
+    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
     size_t need = sqrKaraNeed(n);
     GjVec &sc = karaScratch();
     if (sc.size() < need) sc.resize(need, 0);
@@ -18908,7 +18908,7 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     ctx.A = &A; ctx.B = &B; ctx.square = square; ctx.n = n;
     ctx.mixed = mixed; ctx.m = m;
     ctx.C[0] = &C1; ctx.C[1] = &C2; ctx.C[2] = &C3;
-    bool usePar = !GJBIN_DISABLE_PAR && (na + nb >= (size_t)GJBIN_PAR_MIN);
+    bool usePar = !MYRIAD_DISABLE_PAR && (na + nb >= (size_t)MYRIAD_PAR_MIN);
     if (usePar) gjmul::spinPool().run(3, nttConvTask, &ctx);
     else { nttConvTask(0, &ctx); nttConvTask(1, &ctx); nttConvTask(2, &ctx); }
     X.resize(need);
@@ -18973,7 +18973,7 @@ inline double nttCostUs(size_t na, size_t nb, bool square) {
     int cnt = (square ? 6 : 9) * (mixed ? 3 : 1);
     double trans = 7.3e-4 * (double)L * (double)lg * (double)cnt;
     double recon = 0.0075 * (double)need;
-#if GJBIN_DISABLE_PAR
+#if MYRIAD_DISABLE_PAR
     const double parScale = 1.0;
 #else
     // 默认 MT：3 个模数并行 + CRT/进位 3 段并行，实测相对单线程约 0.58..0.71；
@@ -19099,7 +19099,7 @@ __asm__(
 );
 #endif
 
-#if GJBIN_HAVE_FFT_AVX2 && GJ_WIN64_GNU_ASM
+#if MYRIAD_HAVE_FFT_AVX2 && GJ_WIN64_GNU_ASM
 __asm__(
 "# Hand-written Win64 AVX2 kernels for the FFT packing / pointwise / unpacking\n"
 "# loops in fftMulRaw / fftSqrRaw.\n"
@@ -19523,7 +19523,7 @@ __asm__(
 );
 #endif
 
-#if GJBIN_HAVE_FFT_AVX2
+#if MYRIAD_HAVE_FFT_AVX2
 namespace gjfft {
 
 // Split 64-bit limbs into b-bit digits. The largest convolution coefficient is
@@ -19544,7 +19544,7 @@ static inline int fftChooseBits(size_t na, size_t nb) {
         size_t need = da + db - 1;
         size_t n = 1;
         while (n < need) n <<= 1;
-        if (n > (size_t)GJBIN_FFT_MAX_N) continue;
+        if (n > (size_t)MYRIAD_FFT_MAX_N) continue;
         u64 maxCoeff = (((u64)1 << b) - 1) * (((u64)1 << b) - 1) * (u64)(da < db ? da : db);
         u64 kMaxCoeff = (n >= (size_t)262144) ? ((u64)1 << 48) : ((u64)1 << 49);
         if (maxCoeff > kMaxCoeff) continue;
@@ -19661,7 +19661,7 @@ static void fftParTaskFn(int idx, void *vp) {
 template<class F>
 static inline void fftParForIf(bool enable, int total, const F &f) {
     if (total <= 0) return;
-#if GJBIN_DISABLE_PAR
+#if MYRIAD_DISABLE_PAR
     (void)enable;
     f(0, total);
 #else
@@ -20115,7 +20115,7 @@ static void limbsToChunks(const u64 *d, size_t n, std::vector<double> &out, int 
     if (n == 0) { out.clear(); return; }
     size_t cnt = (n * 64 + (size_t)bits - 1) / (size_t)bits;
     out.resize(cnt);
-#if !GJBIN_DISABLE_PAR
+#if !MYRIAD_DISABLE_PAR
     // At N=262144 (15-bit digits, ~72k..111k chunks) convert independent
     // lcm(64,bits)-aligned limb blocks in parallel.  Every full block emits an
     // exact whole number of chunks, so the packed bit stream never crosses a
@@ -20176,7 +20176,7 @@ static void limbsToPlane(const u64 *d, size_t n, std::vector<double> &out, int b
     size_t cnt = (n * 64 + (size_t)bits - 1) / (size_t)bits;
     out.resize(N);
     (void)cnt;
-#if !GJBIN_DISABLE_PAR
+#if !MYRIAD_DISABLE_PAR
     if (cnt >= 48000) {
         const int blockLimbs = (bits == 15) ? 15 : (bits == 16) ? 1 : (bits == 17) ? 17 : (bits == 18) ? 9 : 0;
         if (blockLimbs > 0) {
@@ -20260,7 +20260,7 @@ static void chunksToLimbs(const long long *c, size_t cnt, std::vector<u64> &out,
     if (cnt == 0) { out.clear(); return; }
     size_t maxL = (cnt * (size_t)bits + 63) / 64;
     out.resize(maxL);
-#if !GJBIN_DISABLE_PAR
+#if !MYRIAD_DISABLE_PAR
     // Convolution coefficients c[i] are up to ~2^49, so adjacent chunks carry
     // into each other; a per-limb decode is NOT valid.  Split into
     // lcm(64,bits)-bit blocks instead: each block's low blockLimbs limbs are
@@ -20362,7 +20362,7 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
     }
 }
 
-// Single-thread calibrated cost model (i5-12600KF, pinned CPU, GJBIN_DISABLE_PAR=1):
+// Single-thread calibrated cost model (i5-12600KF, pinned CPU, MYRIAD_DISABLE_PAR=1):
 // General FFT ~160us at N=16384, ~320us at N=32768, ~760us at N=65536,
 // ~2300us at N=131072, ~5600us at N=262144; square FFT has its own table
 // below (it uses an M-point forward instead of an N-point forward).
@@ -20371,23 +20371,23 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
 // 32768, making FFT faster than Toom there.
 static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
-    if (lo < GJBIN_FFT_THRESH) return false;
+    if (lo < MYRIAD_FFT_THRESH) return false;
     int bits = fftChooseBits(na, nb);
     size_t da = (na * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t need = da + db - 1;
     size_t n = 1;
     while (n < need) n <<= 1;
-    if (n < 8192 || n > (size_t)GJBIN_FFT_MAX_N) return false;
+    if (n < 8192 || n > (size_t)MYRIAD_FFT_MAX_N) return false;
     // Square FFT is not a fixed fraction of the general FFT cost: fftSqrRaw does
     // one M-point forward + one M-point inverse (no N-point forward), so its
     // fixed packing/unpacking share changes with N.  This table is measured
-    // directly for fftSqrRaw (i5-12600KF, pinned CPU, GJBIN_DISABLE_PAR=1,
+    // directly for fftSqrRaw (i5-12600KF, pinned CPU, MYRIAD_DISABLE_PAR=1,
     // medians, N=8192/16384 -> 40/80us; larger-N bands kept conservative)
     // instead of scaling the general-FFT table by an arbitrary constant.
     double fftUs;
     if (square) {
-        // Measured on i5-12600KF (pinned CPU11, GJBIN_DISABLE_PAR=1), cycles/3.7GHz:
+        // Measured on i5-12600KF (pinned CPU11, MYRIAD_DISABLE_PAR=1), cycles/3.7GHz:
         // M-point forward + M-point inverse. N=8192 ~38-42us, N=16384 ~79-80us.
         if (n <= 8192) fftUs = 40.0;
         else if (n <= 16384) fftUs = 80.0;
@@ -20417,7 +20417,7 @@ static bool fftMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb,
     size_t need = da + db - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)GJBIN_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
     if (outCap < na + nb) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -20506,7 +20506,7 @@ static bool fftSqrRaw(const u64 *a, size_t na, u64 *out, size_t outCap) {
     size_t need = 2 * da - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)GJBIN_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
     if (outCap < na + na) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -20603,7 +20603,7 @@ static bool fftSqrRaw(const u64 *a, size_t na, u64 *out, size_t outCap) {
 } // namespace gjfft
 #endif
 
-#if GJBIN_ENABLE_CUDA
+#if MYRIAD_ENABLE_CUDA
 namespace gpu_detail {
 
 struct CudaState { int probed, usable, fails, seenOn; CudaState() : probed(0), usable(0), fails(0), seenOn(0) {} };
@@ -20617,7 +20617,7 @@ inline bool deviceOk() {
     CudaState &s = state();
     if (!s.probed) {
         s.probed = 1;
-        s.usable = (gjbin_cuda_probe() == 0) ? 1 : 0;
+        s.usable = (myriad_cuda_probe() == 0) ? 1 : 0;
     }
     return s.usable != 0;
 }
@@ -20625,7 +20625,7 @@ inline bool deviceOk() {
 // 自动探测开关，类似"运行时 Enable"，与设备无关
 inline bool usable() {
     CudaState &s = state();
-    if (!gjbin_cuda_enabled()) {
+    if (!myriad_cuda_enabled()) {
         s.seenOn = 0; s.probed = 0; s.usable = 0; s.fails = 0;
         return false;
     }
@@ -20646,7 +20646,7 @@ inline int transformLen(size_t na, size_t nb) {
 inline bool autoWants(size_t na, size_t nb) {
     if (!usable()) return false;
     int n = transformLen(na, nb);
-    return n >= (int)GJBIN_CUDA_MIN_LIMBS && n <= (1 << 21);
+    return n >= (int)MYRIAD_CUDA_MIN_LIMBS && n <= (1 << 21);
 }
 
 // 若 GPU 第一次乘法就 direct=true 时，可能快速关闭；Gpu::Mul 显式调用时覆盖
@@ -20659,8 +20659,8 @@ inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, 
     GjVec od((size_t)need + 4, 0);
     int outLen = 0;
     int rc = direct
-        ? gjbin_cuda_mul_direct(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0)
-        : gjbin_cuda_mul(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0);
+        ? myriad_cuda_mul_direct(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0)
+        : myriad_cuda_mul(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0);
     CudaState &st = state();
     if (rc != 0 || outLen < 0 || outLen > need) {
         if (++st.fails >= 3) st.usable = 0;      // 连续失败 3 次就熄灭，全部回退 CPU
@@ -20683,14 +20683,14 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
     bool same = (&a == &b);
     // 不同对象但数值相等时同样走平方专用路径；mulAbs 只算绝对值，符号无关。
     if (!same && na == nb && std::memcmp(a.d.data(), b.d.data(), na * sizeof(u64)) == 0) same = true;
-#if GJBIN_ENABLE_CUDA
+#if MYRIAD_ENABLE_CUDA
     if (gpu_detail::autoWants(na, nb)) {
         BigInt gr;
         if (gpu_detail::callMul(a, b, same, false, gr)) return gr;
     }
 #endif
     BigInt r;
-#if GJBIN_HAVE_FFT_AVX2
+#if MYRIAD_HAVE_FFT_AVX2
     if (gjcpu::hasAvx2() && gjfft::fftWins(na, nb, same)) {
         r.d.resize(na + nb);
         if (same ? gjfft::fftSqrRaw(a.d.data(), na, r.d.data(), na + nb)
@@ -20701,19 +20701,19 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
         r.d.clear();
     }
 #endif
-    if (same && lo < GJBIN_KARA_THRESH) {
+    if (same && lo < MYRIAD_KARA_THRESH) {
         r.d.resize(na + nb);
         sqrRaw(a.d.data(), na, r.d.data());
-    } else if (same && lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
         r.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, r.d.data(), true);
     } else {
         r.d.assign(na + nb, 0);
         if (same) {
             gjmul::sqrKara(a.d.data(), na, r.d.data());
-        } else if (lo < GJBIN_KARA_THRESH) {
+        } else if (lo < MYRIAD_KARA_THRESH) {
             mulRaw(a.d.data(), na, b.d.data(), nb, r.d.data());
-        } else if (lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, false)) {
+        } else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false)) {
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, r.d.data(), false);
         } else {
             gjmul::mulKara(a.d.data(), na, b.d.data(), nb, r.d.data());
@@ -20779,7 +20779,7 @@ inline void mulSmallTo(BigInt &out, const BigInt &a, u64 m) {
     size_t n = a.d.size();
     out.neg = a.neg;
     out.d.resize(n + 1);
-    u64 carry = gjbin_mul_1(out.d.data(), a.d.data(), n, m);
+    u64 carry = myriad_mul_1(out.d.data(), a.d.data(), n, m);
     out.d[n] = carry;
     if (!carry) out.d.resize(n);
 }
@@ -20898,7 +20898,7 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
         return;
     }
     bool same = (&a == &b);
-#if GJBIN_HAVE_FFT_AVX2
+#if MYRIAD_HAVE_FFT_AVX2
     if (gjcpu::hasAvx2() && gjfft::fftWins(na, nb, same)) {
         out.d.resize(na + nb);
         if (same ? gjfft::fftSqrRaw(a.d.data(), na, out.d.data(), na + nb)
@@ -20910,17 +20910,17 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
         out.d.clear();
     }
 #endif
-    if (same && lo < GJBIN_KARA_THRESH) {
+    if (same && lo < MYRIAD_KARA_THRESH) {
         out.d.resize(na + nb);
         sqrRaw(a.d.data(), na, out.d.data());
-    } else if (same && lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
         out.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, out.d.data(), true);
     } else {
         out.d.assign(na + nb, 0);
         if (same) gjmul::sqrKara(a.d.data(), na, out.d.data());
-        else if (lo < GJBIN_KARA_THRESH) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
-        else if (lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        else if (lo < MYRIAD_KARA_THRESH) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
+        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, out.d.data(), false);
         else gjmul::mulKara(a.d.data(), na, b.d.data(), nb, out.d.data());
     }
@@ -20935,26 +20935,26 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
 // 4-limb block reduction by a single-limb divisor (precomputed reciprocal blocks).
 // Struct layout is part of the assembly ABI: D, s, inv, C1..C5.
 struct GjMod4Cps { u64 D, s, inv, C1, C2, C3, C4, C5, C6, C7, C8, C9, d; };
-extern "C" u64 gjbin_mod_1s_4p(const u64 *ap, size_t n, const GjMod4Cps *c);
-extern "C" u64 gjbin_mod_1s_8p(const u64 *ap, size_t n, const GjMod4Cps *c);
+extern "C" u64 myriad_mod_1s_4p(const u64 *ap, size_t n, const GjMod4Cps *c);
+extern "C" u64 myriad_mod_1s_8p(const u64 *ap, size_t n, const GjMod4Cps *c);
 #if !GJ_WIN64_GNU_ASM
-extern "C" u64 gjbin_mod_1s_4p(const u64 *ap, size_t n, const GjMod4Cps *c) {
+extern "C" u64 myriad_mod_1s_4p(const u64 *ap, size_t n, const GjMod4Cps *c) {
     u64 d = c->D >> c->s;
     if (!d) return 0;
     u128 r = 0;
     for (size_t i = n; i-- > 0;) r = ((r << 64) | (u128)ap[i]) % d;
     return (u64)r;
 }
-extern "C" u64 gjbin_mod_1s_8p(const u64 *ap, size_t n, const GjMod4Cps *c) {
-    return gjbin_mod_1s_4p(ap, n, c);
+extern "C" u64 myriad_mod_1s_8p(const u64 *ap, size_t n, const GjMod4Cps *c) {
+    return myriad_mod_1s_4p(ap, n, c);
 }
 #endif
 #if GJ_WIN64_GNU_ASM
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-".weak gjbin_mod_1s_4p\n"
-"gjbin_mod_1s_4p:\n"
+".weak myriad_mod_1s_4p\n"
+"myriad_mod_1s_4p:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -21091,8 +21091,8 @@ __asm__(
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-".weak gjbin_mod_1s_8p\n"
-"gjbin_mod_1s_8p:\n"
+".weak myriad_mod_1s_8p\n"
+"myriad_mod_1s_8p:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -21221,7 +21221,7 @@ __asm__(
 ".att_syntax prefix\n");
 #endif
 
-inline GjMod4Cps gjbin_mod4_makeCps(u64 d) {
+inline GjMod4Cps myriad_mod4_makeCps(u64 d) {
     GjMod4Cps c;
     c.d = d;
     c.s = (u64)__builtin_clzll(d);
@@ -21248,26 +21248,26 @@ inline GjMod4Cps gjbin_mod4_makeCps(u64 d) {
     return c;
 }
 
-inline const GjMod4Cps &gjbin_mod_cps_cached(u64 m) {
+inline const GjMod4Cps &myriad_mod_cps_cached(u64 m) {
     struct ModCpsTls { u64 m = 0; GjMod4Cps cps; };
     static GjTlsSlot<ModCpsTls> slot;
     ModCpsTls &c = slot.get();
     if (c.m != m) {
-        c.cps = gjbin_mod4_makeCps(m);
+        c.cps = myriad_mod4_makeCps(m);
         c.m = m;
     }
     return c.cps;
 }
 
-inline u64 gjbin_mod_vec_small(const u64 *a, size_t n, u64 m) {
+inline u64 myriad_mod_vec_small(const u64 *a, size_t n, u64 m) {
     if (m == 1 || n == 0) return 0;
     if (n >= 8 && m <= ((1ULL << 60) - 1ULL)) {
-        const GjMod4Cps &c = gjbin_mod_cps_cached(m);
-        return gjbin_mod_1s_8p(a, n, &c);
+        const GjMod4Cps &c = myriad_mod_cps_cached(m);
+        return myriad_mod_1s_8p(a, n, &c);
     }
     if (n >= 16 && m <= 0x3fffffffffffffffULL) {
-        const GjMod4Cps &c = gjbin_mod_cps_cached(m);
-        return gjbin_mod_1s_4p(a, n, &c);
+        const GjMod4Cps &c = myriad_mod_cps_cached(m);
+        return myriad_mod_1s_4p(a, n, &c);
     }
     u128 r = 0;
     for (size_t i = n; i-- > 0;) {
@@ -21276,13 +21276,13 @@ inline u64 gjbin_mod_vec_small(const u64 *a, size_t n, u64 m) {
     return (u64)r;
 }
 
-inline u64 gjbin_inv64_odd(u64 d) {
+inline u64 myriad_inv64_odd(u64 d) {
     u64 x = d;
     for (int i = 0; i < 6; ++i) x *= 2 - d * x;
     return x;
 }
 
-inline void gjbin_mont_div_odd_vec(const u64 *a, size_t n, u64 d, u64 inv, u64 rem, u64 *q) {
+inline void myriad_mont_div_odd_vec(const u64 *a, size_t n, u64 d, u64 inv, u64 rem, u64 *q) {
     u64 hinv = (u64)(((u128)d * inv) >> 64);
     u64 invH = (u64)(0 - (u128)hinv * inv);
     u64 carry = rem;
@@ -21321,7 +21321,7 @@ inline void gjbin_mont_div_odd_vec(const u64 *a, size_t n, u64 d, u64 inv, u64 r
 
 // Single-limb division by odd m>1: one top-down pass with preinverse
 // (v = floor(B^2/(m<<s)) - B), quotient n limbs, remainder rem.
-inline void gjbin_divrem1_odd(u64 *q, const u64 *a, size_t n, u64 m, u64 &rem) {
+inline void myriad_divrem1_odd(u64 *q, const u64 *a, size_t n, u64 m, u64 &rem) {
     if (n == 0) { rem = 0; return; }
     unsigned s = (unsigned)__builtin_clzll(m);
     u64 d = m << s;
@@ -21345,13 +21345,13 @@ inline void gjbin_divrem1_odd(u64 *q, const u64 *a, size_t n, u64 m, u64 &rem) {
 }
 
 inline void divmodSmall(const BigInt &a, u64 m, BigInt &q, u64 &rem) {
-    if (m == 0) throw std::runtime_error("GJBIN: division by zero");
+    if (m == 0) throw std::runtime_error("MYRIAD: division by zero");
     size_t n = a.d.size();
     if (n == 0) { q.d.clear(); q.neg = false; rem = 0; return; }
     if (m == 1) { q = a; q.neg = false; rem = 0; return; }
     if (m & 1ULL) {
         q.d.assign(n, 0);
-        gjbin_divrem1_odd(q.d.data(), a.d.data(), n, m, rem);
+        myriad_divrem1_odd(q.d.data(), a.d.data(), n, m, rem);
         q.neg = false; q.norm();
         return;
     }
@@ -21381,19 +21381,19 @@ inline void divmodSmall(const BigInt &a, u64 m, BigInt &q, u64 &rem) {
     if (nn == 0) { q.d.clear(); q.neg = false; rem = low; return; }
     u64 r = 0;
     q.d.assign(nn, 0);
-    gjbin_divrem1_odd(q.d.data(), tmp.data(), nn, mo, r);
+    myriad_divrem1_odd(q.d.data(), tmp.data(), nn, mo, r);
     q.neg = false; q.norm();
     rem = (r << t) | low;
 }
 
 inline u64 modSmall(const BigInt &a, u64 m) {
-    if (m == 0) throw std::runtime_error("GJBIN: division by zero");
-    return gjbin_mod_vec_small(a.d.data(), a.d.size(), m);
+    if (m == 0) throw std::runtime_error("MYRIAD: division by zero");
+    return myriad_mod_vec_small(a.d.data(), a.d.size(), m);
 }
 
 // Binary long division (simple & exact)
 inline void divmodAbsBinary(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
-    if (b.isZero()) throw std::runtime_error("GJBIN: division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (cmpAbs(a, b) < 0) { q = BigInt(); r = absVal(a); return; }
     size_t shift = a.bitLength() - b.bitLength();
     r = absVal(a);
@@ -21413,7 +21413,7 @@ inline void divmodAbsBinary(const BigInt &a, const BigInt &b, BigInt &q, BigInt 
 
 // Knuth D
 inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
-    if (b.isZero()) throw std::runtime_error("GJBIN: division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (cmpAbs(a, b) < 0) { q = BigInt(); r = absVal(a); return; }
     if (b.d.size() == 1) {
         u64 rem = 0;
@@ -21519,8 +21519,8 @@ inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &
 }
 
 
-#ifndef GJBIN_DIV_DC_MIN
-#define GJBIN_DIV_DC_MIN 48
+#ifndef MYRIAD_DIV_DC_MIN
+#define MYRIAD_DIV_DC_MIN 48
 #endif
 // ------------------------------------------------------------
 //  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb 实现
@@ -21545,7 +21545,7 @@ inline GjVec vAddG(const GjVec &a, const GjVec &b) {
     GjVec r(n + 1, 0);
     u64 c = 0;
 #if GJ_WIN64_GNU_ASM
-    if (m) c = gjbin_add_n(r.data(), px->data(), py->data(), m);
+    if (m) c = myriad_add_n(r.data(), px->data(), py->data(), m);
     if (n > m) std::memcpy(r.data() + m, px->data() + m, (n - m) * sizeof(u64));
 #else
     for (size_t i = 0; i < m; i++) { u64 s = px->at(i) + py->at(i); u64 c1=(s<px->at(i)); u64 s2=s+c; c=(s2<s)?1:(c1|(s2<s?1:0)); r[i]=s2; }
@@ -21564,7 +21564,7 @@ inline GjVec vSubG(const GjVec &a, const GjVec &b) {
     GjVec r(n, 0);
     u64 borrow = 0;
 #if GJ_WIN64_GNU_ASM
-    if (m) borrow = gjbin_sub_n(r.data(), a.data(), b.data(), m);
+    if (m) borrow = myriad_sub_n(r.data(), a.data(), b.data(), m);
     if (n > m) std::memcpy(r.data() + m, a.data() + m, (n - m) * sizeof(u64));
 #else
     for (size_t i = 0; i < m; i++) {
@@ -21604,13 +21604,13 @@ inline GjVec vMulG(const GjVec &a, const GjVec &b) {
     size_t na = a.size(), nb = b.size();
     GjVec r(na + nb, 0);
     size_t lo = na < nb ? na : nb;
-#if GJBIN_HAVE_FFT_AVX2
+#if MYRIAD_HAVE_FFT_AVX2
     if (gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false)) {
         if (gjfft::fftMulRaw(a.data(), na, b.data(), nb, r.data(), na + nb)) { trimG(r); return r; }
     }
 #endif
-    if (lo < GJBIN_KARA_THRESH) mulRaw(a.data(), na, b.data(), nb, r.data());
-    else if (lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, false))
+    if (lo < MYRIAD_KARA_THRESH) mulRaw(a.data(), na, b.data(), nb, r.data());
+    else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
         gjntt::nttMulRaw(a.data(), na, b.data(), nb, r.data(), false);
     else gjmul::mulKara(a.data(), na, b.data(), nb, r.data());
     trimG(r);
@@ -21689,10 +21689,10 @@ inline void knuthRawG(const GjVec &a, const GjVec &b,
         }
         u64 qh = (u64)qhat;
 #if GJ_WIN64_GNU_ASM
-        u64 borrow = gjbin_submul1u(un.data() + j, vn.data(), n, qh);
+        u64 borrow = myriad_submul1u(un.data() + j, vn.data(), n, qh);
         if (borrow) {
             qh--;
-            u64 c = gjbin_add_n(un.data() + j, un.data() + j, vn.data(), n);
+            u64 c = myriad_add_n(un.data() + j, un.data() + j, vn.data(), n);
             un[j + n] += c;
         }
 #else
@@ -21727,10 +21727,10 @@ inline void knuthRawG(const GjVec &a, const GjVec &b,
     trimG(r);
 }
 
-#ifndef GJBIN_BZ_BASE
-#define GJBIN_BZ_BASE 131
+#ifndef MYRIAD_BZ_BASE
+#define MYRIAD_BZ_BASE 131
 #endif
-static const size_t BZ_BASE = GJBIN_BZ_BASE;
+static const size_t BZ_BASE = MYRIAD_BZ_BASE;
 
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R);
@@ -21797,7 +21797,7 @@ struct BzV { u64 *p; size_t n; };
 struct BzA {
     u64 *base; size_t used, cap;
     u64 *alloc(size_t n) {
-        if (used + n > cap) throw std::runtime_error("GJBIN: BZ arena overflow");
+        if (used + n > cap) throw std::runtime_error("MYRIAD: BZ arena overflow");
         u64 *r = base + used; used += n; return r;
     }
 };
@@ -21839,7 +21839,7 @@ inline BzV bzAdd(BzV a, BzV b, BzA &ar) {
     u64 *p = ar.alloc(n + 1);
     u64 c = 0;
 #if GJ_WIN64_GNU_ASM
-    if (m) c = gjbin_add_n(p, a.p, b.p, m);
+    if (m) c = myriad_add_n(p, a.p, b.p, m);
     if (n > m) std::memcpy(p + m, a.p + m, (n - m) * sizeof(u64));
 #else
     for (size_t i = 0; i < m; i++) {
@@ -21859,7 +21859,7 @@ inline BzV bzSub(BzV a, BzV b, BzA &ar) { // 要求 a >= b
     u64 *p = ar.alloc(n);
     u64 br = 0;
 #if GJ_WIN64_GNU_ASM
-    if (m) br = gjbin_sub_n(p, a.p, b.p, m);
+    if (m) br = myriad_sub_n(p, a.p, b.p, m);
     if (n > m) std::memcpy(p + m, a.p + m, (n - m) * sizeof(u64));
 #else
     for (size_t i = 0; i < m; i++) {
@@ -21880,13 +21880,13 @@ inline BzV bzMul(BzV a, BzV b, BzA &ar) {
     u64 *p = ar.alloc(na + nb);
     size_t lo = na < nb ? na : nb;
     bool done = false;
-#if GJBIN_HAVE_FFT_AVX2
-    if (lo >= GJBIN_KARA_THRESH && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
+#if MYRIAD_HAVE_FFT_AVX2
+    if (lo >= MYRIAD_KARA_THRESH && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
         done = gjfft::fftMulRaw(a.p, na, b.p, nb, p, na + nb);
 #endif
     if (!done) {
-        if (lo < GJBIN_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
-        else if (lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        if (lo < MYRIAD_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
+        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.p, na, b.p, nb, p, false);
         else gjmul::mulKara(a.p, na, b.p, nb, p);
     }
@@ -21960,7 +21960,7 @@ inline void bzSbpi1Leaf(BzV A, BzV B, BzV &Q, BzV &R, BzA &ar) {
             u64 x = un[nn - dn + i], y = B.p[i];
             if (x != y) { c = (x > y) ? 1 : -1; break; }
         }
-        if (c >= 0) { qh = 1; gjbin_sub_n(un + m, un + m, B.p, dn); }
+        if (c >= 0) { qh = 1; myriad_sub_n(un + m, un + m, B.p, dn); }
     }
     qp[m] = (u64)qh;
     size_t dn2 = dn - 2;
@@ -21972,18 +21972,18 @@ inline void bzSbpi1Leaf(BzV A, BzV B, BzV &Q, BzV &R, BzA &ar) {
         np--;
         if (n1 == d1 && np[1] == d0) {
             u64 q = ~0ULL;
-            (void)gjbin_submul_ret(np - dn2, B.p, dn, q);
+            (void)myriad_submul_ret(np - dn2, B.p, dn, q);
             n1 = np[1];
             qp[it - 1] = q;
         } else {
             u64 q, n0;
             gjdiv_udiv3by2(q, n1, n0, n1, np[1], np[0], d1, d0, dinv);
-            u64 cy = gjbin_submul_ret(np - dn2, B.p, dn2, q);
+            u64 cy = myriad_submul_ret(np - dn2, B.p, dn2, q);
             u64 cy1 = (n0 < cy); n0 -= cy;
             cy = (n1 < cy1); n1 -= cy1;
             np[0] = n0;
             if (cy) {
-                u64 c = gjbin_add_n(np - dn2, np - dn2, B.p, dn2 + 1);
+                u64 c = myriad_add_n(np - dn2, np - dn2, B.p, dn2 + 1);
                 n1 += d1 + c;
                 q--;
             }
@@ -22026,10 +22026,10 @@ inline void bzKnuth(BzV A, BzV B, BzV &Q, BzV &R, BzA &ar) {
         }
         u64 qh = (u64)qhat;
 #if GJ_WIN64_GNU_ASM
-        u64 borrow = gjbin_submul1u(un + j, vn, n, qh);
+        u64 borrow = myriad_submul1u(un + j, vn, n, qh);
         if (borrow) {
             qh--;
-            u64 c = gjbin_add_n(un + j, un + j, vn, n);
+            u64 c = myriad_add_n(un + j, un + j, vn, n);
             un[j + n] += c;
         }
 #else
@@ -22122,13 +22122,13 @@ inline void bzDiv2n1n(BzV A, BzV B, size_t n, BzV &Q, BzV &R, BzA &ar) {
 // ---- 专用近似商除法 (GMP dcpi1_divappr_q 思路): 递归只算上半个精确商 ----
 inline u64 bzSubPad(u64 *dst, const u64 *src, size_t n, size_t sn) {
     u64 br = 0;
-    if (sn) { if (sn > n) sn = n; br = gjbin_sub_n(dst, dst, src, sn); }
+    if (sn) { if (sn > n) sn = n; br = myriad_sub_n(dst, dst, src, sn); }
     size_t i = sn;
     while (br && i < n) { u64 v = dst[i]; dst[i] = v - 1; br = (v == 0) ? 1 : 0; i++; }
     return br;
 }
 inline u64 bzAddFull(u64 *dst, const u64 *src, size_t n) {
-    return n ? gjbin_add_n(dst, dst, src, n) : 0;
+    return n ? myriad_add_n(dst, dst, src, n) : 0;
 }
 inline u64 bzDecLimbs(u64 *p, size_t n) {
     for (size_t i = 0; i < n; i++) { if (p[i]) { p[i]--; return 0; } p[i] = ~0ULL; }
@@ -22142,7 +22142,7 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
         u64 qh = 0;
         int c = 0;
         for (size_t i = n; i-- > 0;) { u64 x = np[n + i], y = dp[i]; if (x != y) { c = (x > y) ? 1 : -1; break; } }
-        if (c >= 0) { qh = 1; gjbin_sub_n(np + n, np + n, dp, n); }
+        if (c >= 0) { qh = 1; myriad_sub_n(np + n, np + n, dp, n); }
         size_t dlen = n - 2;
         const u64 *dptr = dp;
         u64 d1 = dp[n - 1], d0 = dp[n - 2];
@@ -22155,18 +22155,18 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
             npp--;
             if (n1 == d1 && npp[1] == d0) {
                 u64 q = ~0ULL;
-                gjbin_submul_ret(npp - dlen, dptr, dlen + 2, q);
+                myriad_submul_ret(npp - dlen, dptr, dlen + 2, q);
                 n1 = npp[1];
                 *--qpp = q;
             } else {
                 u64 q, n0;
                 gjdiv_udiv3by2(q, n1, n0, n1, npp[1], npp[0], d1, d0, dinv);
-                u64 cy = gjbin_submul_ret(npp - dlen, dptr, dlen, q);
+                u64 cy = myriad_submul_ret(npp - dlen, dptr, dlen, q);
                 u64 cy1 = (n0 < cy); n0 -= cy;
                 cy = (n1 < cy1); n1 -= cy1;
                 npp[0] = n0;
                 if (cy) {
-                    u64 cc = gjbin_add_n(npp - dlen, npp - dlen, dptr, dlen + 1);
+                    u64 cc = myriad_add_n(npp - dlen, npp - dlen, dptr, dlen + 1);
                     n1 += d1 + cc;
                     q--;
                 }
@@ -22178,11 +22178,11 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
             npp--;
             if (n1 >= (d1 & flag)) {
                 u64 q = ~0ULL;
-                u64 cy = gjbin_submul_ret(npp - dlen, dptr, dlen + 2, q);
+                u64 cy = myriad_submul_ret(npp - dlen, dptr, dlen + 2, q);
                 if (n1 != cy) {
                     if (n1 < (cy & flag)) {
                         q--;
-                        gjbin_add_n(npp - dlen, npp - dlen, dptr, dlen + 2);
+                        myriad_add_n(npp - dlen, npp - dlen, dptr, dlen + 2);
                     } else flag = 0;
                 }
                 n1 = npp[1];
@@ -22190,12 +22190,12 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
             } else {
                 u64 q, n0;
                 gjdiv_udiv3by2(q, n1, n0, n1, npp[1], npp[0], d1, d0, dinv);
-                u64 cy = gjbin_submul_ret(npp - dlen, dptr, dlen, q);
+                u64 cy = myriad_submul_ret(npp - dlen, dptr, dlen, q);
                 u64 cy1 = (n0 < cy); n0 -= cy;
                 cy = (n1 < cy1); n1 -= cy1;
                 npp[0] = n0;
                 if (cy) {
-                    u64 cc = gjbin_add_n(npp - dlen, npp - dlen, dptr, dlen + 1);
+                    u64 cc = myriad_add_n(npp - dlen, npp - dlen, dptr, dlen + 1);
                     n1 += d1 + cc;
                     q--;
                 }
@@ -22206,7 +22206,7 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
         npp--;
         if (n1 >= (d1 & flag)) {
             u64 q = ~0ULL;
-            u64 cy = gjbin_submul_ret(npp, dptr, 2, q);
+            u64 cy = myriad_submul_ret(npp, dptr, 2, q);
             if (n1 != cy) {
                 if (n1 < (cy & flag)) {
                     q--;
@@ -22339,7 +22339,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
             ci = full - 1;
         } else {
             Rhold.assign(aN.begin() + off, aN.begin() + off + n);
-            if (cmpTop > 0) gjbin_sub_n(Rhold.data(), Rhold.data(), bN.data(), n);
+            if (cmpTop > 0) myriad_sub_n(Rhold.data(), Rhold.data(), bN.data(), n);
             else Rhold.clear();
             while (!Rhold.empty() && Rhold.back() == 0) Rhold.pop_back();
             if (wantQ) Qp[off] = 1;
@@ -22376,7 +22376,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
 // 调用: a, b 均为 trimmed 正数; 输出 q、r (trimmed)
 inline void divmodVecG(const GjVec &a, const GjVec &b,
                        GjVec &q, GjVec &r) {
-    if (b.empty()) throw std::runtime_error("GJBIN: division by zero");
+    if (b.empty()) throw std::runtime_error("MYRIAD: division by zero");
     if (vCmpG(a, b) < 0) { q.clear(); r = a; trimG(r); return; }
     unsigned s = (unsigned)clz64(b.back());
     GjVec bNtmp;
@@ -22404,7 +22404,7 @@ inline void divmodVecG(const GjVec &a, const GjVec &b,
     bzDivmodStream(aN, bN, s, &q, r, true);
 }
 inline void modVecExactG(const GjVec &a, const GjVec &b, GjVec &r) {
-    if (b.empty()) throw std::runtime_error("GJBIN: division by zero");
+    if (b.empty()) throw std::runtime_error("MYRIAD: division by zero");
     if (vCmpG(a, b) < 0) { r = a; trimG(r); return; }
     unsigned s = (unsigned)clz64(b.back());
     GjVec bNtmp;
@@ -22436,7 +22436,7 @@ inline void modVecExactG(const GjVec &a, const GjVec &b, GjVec &r) {
 inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &Q, BzV &R) {
     while (na && A[na - 1] == 0) na--;
     while (nb && B[nb - 1] == 0) nb--;
-    if (!nb) throw std::runtime_error("GJBIN: division by zero");
+    if (!nb) throw std::runtime_error("MYRIAD: division by zero");
     bool lt = (na < nb);
     if (na == nb) {
         int c = 0;
@@ -22488,7 +22488,7 @@ inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &
 } // namespace gjdiv
 
 inline void divmodAbs(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
-    if (b.d.empty()) throw std::runtime_error("GJBIN: division by zero");
+    if (b.d.empty()) throw std::runtime_error("MYRIAD: division by zero");
     if (b.d.size() >= 3 && b.d.size() <= gjdiv::BZ_BASE && a.d.size() >= b.d.size()) {
         gjdiv::BzV Qb, Rb;
         gjdiv::divmodRawBzG(a.d.data(), a.d.size(), b.d.data(), b.d.size(), Qb, Rb);
@@ -22498,7 +22498,7 @@ inline void divmodAbs(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
         q.norm(); r.norm();
         return;
     }
-    if (b.d.size() >= GJBIN_DIV_DC_MIN && a.d.size() >= b.d.size()) {
+    if (b.d.size() >= MYRIAD_DIV_DC_MIN && a.d.size() >= b.d.size()) {
         gjdiv::divmodVecG(a.d, b.d, q.d, r.d);
         q.neg = false; r.neg = false;
         q.norm(); r.norm();
@@ -22587,15 +22587,15 @@ inline const BigInt &powChunks(size_t n) {
     return tmp;
 }
 inline void decRunPair(const std::function<void(int)> &f);
-#ifndef GJBIN_PARSE_PAR_MIN_K
-#define GJBIN_PARSE_PAR_MIN_K 10
+#ifndef MYRIAD_PARSE_PAR_MIN_K
+#define MYRIAD_PARSE_PAR_MIN_K 10
 #endif
 // 递归缓存: ch 为 2^k 个 19 位块 (块高位在前, 最低块索引 0)
 inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
-#ifndef GJBIN_PARSE_LEAF
-#define GJBIN_PARSE_LEAF 6
+#ifndef MYRIAD_PARSE_LEAF
+#define MYRIAD_PARSE_LEAF 6
 #endif
-    if (k <= GJBIN_PARSE_LEAF) {
+    if (k <= MYRIAD_PARSE_LEAF) {
         BigInt r;
         size_t n = (size_t)1 << k;
         for (size_t i = n; i-- > 0;) {
@@ -22606,7 +22606,7 @@ inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     }
     size_t half = (size_t)1 << (k - 1);
     bool usePar = false;
-    if (allowPar && k >= GJBIN_PARSE_PAR_MIN_K) {
+    if (allowPar && k >= MYRIAD_PARSE_PAR_MIN_K) {
         size_t ext = 0;
         for (size_t i = (half << 1); i-- > half;) {
             if (ch[i]) { ext = i - half + 1; break; }
@@ -22730,7 +22730,7 @@ public:
         std::shared_ptr<Impl> sp = impl;
         th = std::thread([sp]() {
 #ifdef _WIN32
-#if defined(GJBIN_DEC_WORKER_PIN) && GJBIN_DEC_WORKER_PIN
+#if defined(MYRIAD_DEC_WORKER_PIN) && MYRIAD_DEC_WORKER_PIN
             uint64_t targetMask = decPickWorkerMask();
             if (targetMask) {
                 uint64_t bit = targetMask & (~targetMask + 1);
@@ -22762,17 +22762,17 @@ inline void decRunPair(const std::function<void(int)> &f) {
     slot.get().run(f);
 }
 inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = false) {
-#ifndef GJBIN_DEC_LEAF
-#define GJBIN_DEC_LEAF 20
+#ifndef MYRIAD_DEC_LEAF
+#define MYRIAD_DEC_LEAF 20
 #endif
-#ifndef GJBIN_DEC_PAR_MIN
-#define GJBIN_DEC_PAR_MIN 160
+#ifndef MYRIAD_DEC_PAR_MIN
+#define MYRIAD_DEC_PAR_MIN 160
 #endif
     if (x.d.empty()) {
         out.insert(out.end(), chunks, 0);
         return;
     }
-    if (chunks <= 3 || x.d.size() <= GJBIN_DEC_LEAF) {
+    if (chunks <= 3 || x.d.size() <= MYRIAD_DEC_LEAF) {
         GjVec cur(x.d.begin(), x.d.end());
         size_t got = 0;
         while (got < chunks && !cur.empty()) {
@@ -22796,7 +22796,7 @@ inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = fals
     }
     BigInt q, r;
     divmodAbs(x, pw, q, r);
-    if (allowPar && r.d.size() >= GJBIN_DEC_PAR_MIN && q.d.size() >= GJBIN_DEC_PAR_MIN &&
+    if (allowPar && r.d.size() >= MYRIAD_DEC_PAR_MIN && q.d.size() >= MYRIAD_DEC_PAR_MIN &&
         r.d.size() <= 2 * q.d.size() && q.d.size() <= 2 * r.d.size()) {
         GjVec oR, oQ;
         oR.reserve(lowN); oQ.reserve(highN);
@@ -22925,7 +22925,7 @@ inline BigInt gcd(const BigInt &a, const BigInt &b) {
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// u64 gjbin_lin_sub(u64* r, const u64* a, const u64* b, size_t n, u64 ca, u64 cb)
+// u64 myriad_lin_sub(u64* r, const u64* a, const u64* b, size_t n, u64 ca, u64 cb)
 // r[0..n) = low_n(a*ca - b*cb); returns signed top (a*ca-b*cb) >> (64*n) mod 2^64
 ".weak gjasm_lin_sub\n"
 "gjasm_lin_sub:\n"
@@ -22984,13 +22984,13 @@ __asm__(
 );
 #endif
 
-extern "C" u64 gjbin_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
+extern "C" u64 myriad_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
 
 #if GJ_WIN64_GNU_ASM
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// void gjbin_lin_add(u64* r, const u64* a, const u64* b, size_t n, u64 ca, u64 cb)
+// void myriad_lin_add(u64* r, const u64* a, const u64* b, size_t n, u64 ca, u64 cb)
 // r[0..n+2) = a*ca + b*cb (exact n-limb products sum)
 ".weak gjasm_lin_add\n"
 "gjasm_lin_add:\n"
@@ -23046,7 +23046,7 @@ __asm__(
 );
 #endif
 
-extern "C" void gjbin_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
+extern "C" void myriad_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
 
 namespace leh {
 
@@ -23084,7 +23084,7 @@ inline void magMul(GjVec &out, const GjVec &in, u64 c) {
     if (c == 0 || in.empty()) { out.clear(); return; }
     out.resize(in.size() + 1);
 #if GJ_WIN64_GNU_ASM
-    u64 carry = gjbin_mul_1(out.data(), in.data(), in.size(), c);
+    u64 carry = myriad_mul_1(out.data(), in.data(), in.size(), c);
 #else
     u64 carry = 0;
     for (size_t i = 0; i < in.size(); i++) {
@@ -23102,7 +23102,7 @@ inline void magAdd(GjVec &out, const GjVec &in) {
     size_t n = in.size();
     u64 carry = 0;
 #if GJ_WIN64_GNU_ASM
-    if (n) carry = gjbin_add_n(out.data(), out.data(), in.data(), n);
+    if (n) carry = myriad_add_n(out.data(), out.data(), in.data(), n);
 #else
     for (size_t i = 0; i < n; i++) {
         u64 s = out[i] + in[i];
@@ -23124,7 +23124,7 @@ inline bool magSub(GjVec &out, const GjVec &in) {
     if (n > out.size()) { trimV(out); return true; }
     u64 borrow = 0;
 #if GJ_WIN64_GNU_ASM
-    if (n) borrow = gjbin_sub_n(out.data(), out.data(), in.data(), n);
+    if (n) borrow = myriad_sub_n(out.data(), out.data(), in.data(), n);
 #else
     for (size_t i = 0; i < n; i++) {
         u64 t = out[i];
@@ -23218,10 +23218,10 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
 #if GJ_WIN64_GNU_ASM
     if (s1 == s2) {
         out.a.resize(np + 1);
-        u64 carry = gjbin_mul_1(out.a.data(), x.a.data(), np, a1);
+        u64 carry = myriad_mul_1(out.a.data(), x.a.data(), np, a1);
         out.a[np] = carry;
         if (out.a.size() < nq + 1) out.a.resize(nq + 1, 0);
-        u64 c = gjbin_addmul1u(out.a.data(), y.a.data(), nq, a2);
+        u64 c = myriad_addmul1u(out.a.data(), y.a.data(), nq, a2);
         size_t k = nq;
         u128 sm = (u128)out.a[k] + c; out.a[k] = (u64)sm; c = (u64)(sm >> 64);
         k++;
@@ -23240,10 +23240,10 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
     else     { pv = &y.a; pm = a2; nv = &x.a; nm = a1; }
     size_t npp = pv->size(), nn = nv->size();
     out.a.resize(npp + 1);
-    u64 carry = gjbin_mul_1(out.a.data(), pv->data(), npp, pm);
+    u64 carry = myriad_mul_1(out.a.data(), pv->data(), npp, pm);
     out.a[npp] = carry;
     if (out.a.size() < nn + 1) out.a.resize(nn + 1, 0);
-    u64 br = gjbin_submul_ret(out.a.data(), nv->data(), nn, nm);
+    u64 br = myriad_submul_ret(out.a.data(), nv->data(), nn, nm);
     u64 v0 = out.a[nn];
     out.a[nn] = v0 - br;
     bool borrow = (v0 < br);
@@ -23438,10 +23438,10 @@ inline void magMul128(GjVec &out, const GjVec &in, u128 m) {
     out.assign(n + (m1 ? 2 : 1), 0);
 #if GJ_WIN64_GNU_ASM
     u64 carry = 0;
-    if (m0) carry = gjbin_mul_1(out.data(), in.data(), n, m0);
+    if (m0) carry = myriad_mul_1(out.data(), in.data(), n, m0);
     out[n] = carry;
     if (m1) {
-        u64 c = gjbin_addmul1u(out.data() + 1, in.data(), n, m1);
+        u64 c = myriad_addmul1u(out.data() + 1, in.data(), n, m1);
         out[n + 1] = c;
     }
 #else
@@ -23538,14 +23538,14 @@ inline void fMul128Raw(FB<CAP> &out, const u64 *in, size_t n, u128 m) {
     if (m == 0 || n == 0) { out.n = 0; out.neg = false; return; }
     u64 m0 = (u64)m, m1 = (u64)(m >> 64);
     if (m0) {
-        u64 cy = gjbin_mul_1(out.d, in, n, m0);
+        u64 cy = myriad_mul_1(out.d, in, n, m0);
         out.d[n] = cy; out.n = n + (cy != 0);
     } else {
         for (size_t i = 0; i <= n; i++) out.d[i] = 0;
         out.n = n;
     }
     if (m1) {
-        u64 c = gjbin_addmul1u(out.d + 1, in, n, m1);
+        u64 c = myriad_addmul1u(out.d + 1, in, n, m1);
         out.d[n + 1] = c; out.n = n + 1 + (c != 0);
         while (out.n && out.d[out.n - 1] == 0) out.n--;
     }
@@ -23620,11 +23620,11 @@ inline void fCombine(FB<CAP> &out, const FB<CAP> &x, i64 c1, const FB<CAP> &y, i
     bool p2 = a2 != 0 && y.n != 0;
     if (!p1 && !p2) { out.n = 0; out.neg = false; return; }
     if (!p1) {
-        u64 cy = gjbin_mul_1(out.d, y.d, y.n, a2); out.d[y.n] = cy;
+        u64 cy = myriad_mul_1(out.d, y.d, y.n, a2); out.d[y.n] = cy;
         out.n = y.n + (cy != 0); out.neg = ((c2 < 0) ^ y.neg) && out.n; fTrim(out); return;
     }
     if (!p2) {
-        u64 cy = gjbin_mul_1(out.d, x.d, x.n, a1); out.d[x.n] = cy;
+        u64 cy = myriad_mul_1(out.d, x.d, x.n, a1); out.d[x.n] = cy;
         out.n = x.n + (cy != 0); out.neg = ((c1 < 0) ^ x.neg) && out.n; fTrim(out); return;
     }
     bool s1 = (c1 < 0) ^ x.neg, s2 = (c2 < 0) ^ y.neg;
@@ -23635,15 +23635,15 @@ inline void fCombine(FB<CAP> &out, const FB<CAP> &x, i64 c1, const FB<CAP> &y, i
         if (false && ndiff <= 1 && nmax + 2 <= CAP) {
             if (np < nmax) { const_cast<FB<CAP>*>(&x)->d[np] = 0; }
             if (nq < nmax) { const_cast<FB<CAP>*>(&y)->d[nq] = 0; }
-            gjbin_lin_add(out.d, x.d, y.d, nmax, a1, a2);
+            myriad_lin_add(out.d, x.d, y.d, nmax, a1, a2);
             out.n = nmax + 2; out.neg = s1; fTrim(out); return;
         }
-        u64 cy = gjbin_mul_1(out.d, x.d, np, a1);
+        u64 cy = myriad_mul_1(out.d, x.d, np, a1);
         out.d[np] = cy;
         size_t L = np + 1;
         for (size_t i = L; i < nq + 1; i++) out.d[i] = 0;
         if (L < nq + 1) L = nq + 1;
-        u64 c = gjbin_addmul1u(out.d, y.d, nq, a2);
+        u64 c = myriad_addmul1u(out.d, y.d, nq, a2);
         size_t k = nq;
         while (c) {
             u128 z = (u128)out.d[k] + c; out.d[k] = (u64)z; c = (u64)(z >> 64); k++;
@@ -23661,7 +23661,7 @@ inline void fCombine(FB<CAP> &out, const FB<CAP> &x, i64 c1, const FB<CAP> &y, i
     if (false && ndiff <= 1 && nmax + 2 <= CAP) {
         if (npp < nmax) { const_cast<FB<CAP>*>(pv)->d[npp] = 0; }
         if (nn < nmax)  { const_cast<FB<CAP>*>(nv)->d[nn] = 0; }
-        u64 hi = gjbin_lin_sub(out.d, pv->d, nv->d, nmax, pm, nm);
+        u64 hi = myriad_lin_sub(out.d, pv->d, nv->d, nmax, pm, nm);
         if ((i64)hi >= 0) {
             out.n = nmax;
             if (hi) { out.d[out.n++] = hi; }
@@ -23676,12 +23676,12 @@ inline void fCombine(FB<CAP> &out, const FB<CAP> &x, i64 c1, const FB<CAP> &y, i
         }
         return;
     }
-    u64 cy = gjbin_mul_1(out.d, pv->d, npp, pm);
+    u64 cy = myriad_mul_1(out.d, pv->d, npp, pm);
     out.d[npp] = cy;
     size_t L = npp + 1;
     for (size_t i = L; i < nn + 1; i++) out.d[i] = 0;
     if (L < nn + 1) L = nn + 1;
-    u64 br = gjbin_submul_ret(out.d, nv->d, nn, nm);
+    u64 br = myriad_submul_ret(out.d, nv->d, nn, nm);
     u64 v0 = out.d[nn]; out.d[nn] = v0 - br;
     bool borrow = (v0 < br);
     size_t k = nn + 1;
@@ -23697,15 +23697,15 @@ template<size_t CAP>
 inline void fSubMulPos(FB<CAP> &out, const FB<CAP> &x, u64 cx, const FB<CAP> &y, u64 cy) {
     if (cy == 0 || y.n == 0) {
         if (cx == 0 || x.n == 0) { out.n = 0; out.neg = false; return; }
-        u64 c = gjbin_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
+        u64 c = myriad_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
         out.n = x.n + (c != 0); out.neg = false; fTrim(out); return;
     }
     size_t np = x.n, nq = y.n;
-    u64 cyy = gjbin_mul_1(out.d, x.d, np, cx); out.d[np] = cyy;
+    u64 cyy = myriad_mul_1(out.d, x.d, np, cx); out.d[np] = cyy;
     size_t L = np + 1;
     for (size_t i = L; i < nq + 1; i++) out.d[i] = 0;
     if (L < nq + 1) L = nq + 1;
-    u64 br = gjbin_submul_ret(out.d, y.d, nq, cy);
+    u64 br = myriad_submul_ret(out.d, y.d, nq, cy);
     u64 v0 = out.d[nq]; out.d[nq] = v0 - br;
     bool borrow = (v0 < br);
     size_t k = nq + 1;
@@ -23743,7 +23743,7 @@ inline void fUToFB(FB<CAP> &o, const FU<CAP> &v) {
     o.n = v.n; o.neg = false;
 }
 
-extern "C" int gjbin_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+extern "C" int myriad_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
 #if GJ_WIN64_GNU_ASM
 __asm__(
 ".text\n"
@@ -23755,23 +23755,23 @@ __asm__(
 "mov rdi, rcx\n""mov rsi, rdx\n"
 "mov r10, qword ptr [rsp+112]\n""mov r11, qword ptr [rsp+120]\n""mov r12, qword ptr [rsp+128]\n"
 "mov rcx, qword ptr [rsp+104]\n""xor r14d, r14d\n""xor r15d, r15d\n"
-".Lgjbin_l2_loop:\n"
+".Lmyriad_l2_loop:\n"
 "mov rdx, r10\n""mulx rbx, rax, qword ptr [r8]\n"
 "mov rdx, r11\n""mulx r13, rbp, qword ptr [r9]\n"
 "sub rax, rbp\n""sbb rbx, r13\n""mov r13, r14\n""sar r13, 63\n""add rax, r14\n""adc rbx, r13\n""mov r14, rbx\n""mov qword ptr [rdi], rax\n"
 "mov rdx, qword ptr [rsp+136]\n""mulx rbx, rax, qword ptr [r9]\n"
 "mov rdx, r12\n""mulx r13, rbp, qword ptr [r8]\n"
 "sub rax, rbp\n""sbb rbx, r13\n""mov r13, r15\n""sar r13, 63\n""add rax, r15\n""adc rbx, r13\n""mov r15, rbx\n""mov qword ptr [rsi], rax\n"
-"lea r8, [r8+8]\n""lea r9, [r9+8]\n""lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lgjbin_l2_loop\n"
+"lea r8, [r8+8]\n""lea r9, [r9+8]\n""lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2_loop\n"
 "mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n"
-"test r14, r14\n""js .Lgjbin_l2_fail\n""test r15, r15\n""js .Lgjbin_l2_fail\n""mov eax, 1\n""jmp .Lgjbin_l2_done\n"
-".Lgjbin_l2_fail:\n""xor eax, eax\n"
-".Lgjbin_l2_done:\n"
+"test r14, r14\n""js .Lmyriad_l2_fail\n""test r15, r15\n""js .Lmyriad_l2_fail\n""mov eax, 1\n""jmp .Lmyriad_l2_done\n"
+".Lmyriad_l2_fail:\n""xor eax, eax\n"
+".Lmyriad_l2_done:\n"
 "pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
 ".att_syntax prefix\n");
 #endif
 
-extern "C" int gjbin_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+extern "C" int myriad_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
 #if GJ_WIN64_GNU_ASM
 __asm__(
 ".text\n"
@@ -23783,14 +23783,14 @@ __asm__(
 "mov rdi, rcx\n""mov rsi, rdx\n"
 "mov r10, qword ptr [rsp+112]\n""mov r11, qword ptr [rsp+120]\n""mov r12, qword ptr [rsp+128]\n"
 "mov rcx, qword ptr [rsp+104]\n""xor r14d, r14d\n""xor r15d, r15d\n"
-".Lgjbin_l2a_loop:\n"
+".Lmyriad_l2a_loop:\n"
 "mov rdx, r10\n""mulx rbx, rax, qword ptr [r8]\n"
 "mov rdx, r11\n""mulx r13, rbp, qword ptr [r9]\n"
 "add rax, rbp\n""adc rbx, r13\n""add rax, r14\n""adc rbx, 0\n""mov r14, rbx\n""mov qword ptr [rdi], rax\n"
 "mov rdx, qword ptr [rsp+136]\n""mulx rbx, rax, qword ptr [r9]\n"
 "mov rdx, r12\n""mulx r13, rbp, qword ptr [r8]\n"
 "add rax, rbp\n""adc rbx, r13\n""add rax, r15\n""adc rbx, 0\n""mov r15, rbx\n""mov qword ptr [rsi], rax\n"
-"lea r8, [r8+8]\n""lea r9, [r9+8]\n""lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lgjbin_l2a_loop\n"
+"lea r8, [r8+8]\n""lea r9, [r9+8]\n""lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2a_loop\n"
 "mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n""mov eax, 1\n"
 "pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
 ".att_syntax prefix\n");
@@ -23800,7 +23800,7 @@ inline bool fLehmer2Add(FU<CAP> &ox, FU<CAP> &oy, const FU<CAP> &x, const FU<CAP
                         u64 a00, u64 a01, u64 a10, u64 a11) {
     if (x.n == 0 || x.n > 32 || x.n != y.n || x.n + 4 > CAP) return false;
     size_t n = x.n;
-    gjbin_lehmer2_add_eq(ox.d, oy.d, x.d, y.d, n, a00, a01, a10, a11);
+    myriad_lehmer2_add_eq(ox.d, oy.d, x.d, y.d, n, a00, a01, a10, a11);
     size_t lx = n + 1; while (lx && ox.d[lx - 1] == 0) lx--; ox.n = lx;
     if (lx + 2 < CAP) { ox.d[lx] = 0; ox.d[lx+1] = 0; ox.d[lx+2] = 0; }
     size_t ly = n + 1; while (ly && oy.d[ly - 1] == 0) ly--; oy.n = ly;
@@ -23814,7 +23814,7 @@ inline bool fLehmer2(FB<CAP> &ox, FB<CAP> &oy, const FB<CAP> &x, const FB<CAP> &
     if (x.n == 0 || x.n + 4 > CAP || y.n > x.n || x.n - y.n > 3) return false;
     size_t n = x.n;
     for (size_t i = y.n; i < n; i++) if (y.d[i] != 0) return false;
-    int ok = gjbin_lehmer2_eq(ox.d, oy.d, x.d, y.d, n, a00, a01, a10, a11);
+    int ok = myriad_lehmer2_eq(ox.d, oy.d, x.d, y.d, n, a00, a01, a10, a11);
     if (!ok) return false;
     size_t lx = n + 1; while (lx && ox.d[lx - 1] == 0) lx--; ox.n = lx;
     if (lx + 2 < CAP) { ox.d[lx] = 0; ox.d[lx+1] = 0; ox.d[lx+2] = 0; }
@@ -23829,20 +23829,20 @@ inline void fUAddMul(FU<CAP> &out, const FU<CAP> &x, u64 cx, const FU<CAP> &y, u
     bool px = (cx != 0 && x.n != 0), py = (cy != 0 && y.n != 0);
     if (!px && !py) { out.n = 0; return; }
     if (!px) {
-        u64 c = gjbin_mul_1(out.d, y.d, y.n, cy); out.d[y.n] = c;
+        u64 c = myriad_mul_1(out.d, y.d, y.n, cy); out.d[y.n] = c;
         out.n = y.n + (c != 0); fUTrim(out); return;
     }
     if (!py) {
-        u64 c = gjbin_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
+        u64 c = myriad_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
         out.n = x.n + (c != 0); fUTrim(out); return;
     }
     size_t np = x.n, nq = y.n;
-    u64 c0 = gjbin_mul_1(out.d, x.d, np, cx);
+    u64 c0 = myriad_mul_1(out.d, x.d, np, cx);
     out.d[np] = c0;
     size_t L = np + 1;
     for (size_t i = L; i < nq + 1; i++) out.d[i] = 0;
     if (L < nq + 1) L = nq + 1;
-    u64 c = gjbin_addmul1u(out.d, y.d, nq, cy);
+    u64 c = myriad_addmul1u(out.d, y.d, nq, cy);
     size_t k = nq;
     while (c) {
         u128 z = (u128)out.d[k] + c; out.d[k] = (u64)z; c = (u64)(z >> 64); k++;
@@ -23855,15 +23855,15 @@ template<size_t CAP, class VX, class VY>
 inline bool fUSubMul(FB<CAP> &out, const VX &x, u64 cx, const VY &y, u64 cy) {
     if (cy == 0 || y.n == 0) {
         if (cx == 0 || x.n == 0) { out.n = 0; return true; }
-        u64 c = gjbin_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
+        u64 c = myriad_mul_1(out.d, x.d, x.n, cx); out.d[x.n] = c;
         out.n = x.n + (c != 0); while (out.n && out.d[out.n - 1] == 0) out.n--; return true;
     }
     size_t np = x.n, nq = y.n;
-    u64 cyy = gjbin_mul_1(out.d, x.d, np, cx); out.d[np] = cyy;
+    u64 cyy = myriad_mul_1(out.d, x.d, np, cx); out.d[np] = cyy;
     size_t L = np + 1;
     for (size_t i = L; i < nq + 1; i++) out.d[i] = 0;
     if (L < nq + 1) L = nq + 1;
-    u64 br = gjbin_submul_ret(out.d, y.d, nq, cy);
+    u64 br = myriad_submul_ret(out.d, y.d, nq, cy);
     u64 v0 = out.d[nq]; out.d[nq] = v0 - br;
     bool borrow = (v0 < br);
     size_t k = nq + 1;
@@ -24151,7 +24151,7 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         size_t nv = X.n;
         if (nv < Y.n || nv - Y.n > 3 || nv + 2 > cap) { plainStep(); continue; }
         for (size_t i = Y.n; i < nv; i++) Y.p[i] = 0;
-        int ok = gjbin_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
+        int ok = myriad_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
         if (!ok) { plainStep(); continue; }
         size_t lx = nv + 1; while (lx && nX.p[lx - 1] == 0) lx--;
         size_t ly = nv + 1; while (ly && nY.p[ly - 1] == 0) ly--;
@@ -24160,7 +24160,7 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         if (nc + 2 > cap) { plainStep(); continue; }
         for (size_t i = R0.n; i < nc; i++) R0.p[i] = 0;
         for (size_t i = R1.n; i < nc; i++) R1.p[i] = 0;
-        if (nc) gjbin_lehmer2_add_eq(oR0.p, oR1.p, R0.p, R1.p, nc, p00, q01, q10, p11);
+        if (nc) myriad_lehmer2_add_eq(oR0.p, oR1.p, R0.p, R1.p, nc, p00, q01, q10, p11);
         size_t l0 = nc ? nc + 1 : 0, l1 = nc ? nc + 1 : 0;
         while (l0 && oR0.p[l0 - 1] == 0) l0--;
         while (l1 && oR1.p[l1 - 1] == 0) l1--;
@@ -24196,11 +24196,11 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
     return gEnd;
 }
 } // namespace leh
-#ifndef GJBIN_EGCD_HALF_STOP
-#define GJBIN_EGCD_HALF_STOP 192
+#ifndef MYRIAD_EGCD_HALF_STOP
+#define MYRIAD_EGCD_HALF_STOP 192
 #endif
-#ifndef GJBIN_EGCD_HALF_MIN
-#define GJBIN_EGCD_HALF_MIN 2300
+#ifndef MYRIAD_EGCD_HALF_MIN
+#define MYRIAD_EGCD_HALF_MIN 2300
 #endif
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut);
@@ -24216,7 +24216,7 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
     }
     {
         size_t mxh = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-        if (!a.neg && !b.neg && mxh >= GJBIN_EGCD_HALF_MIN && mxh > (size_t)GJBIN_EGCD_HALF_STOP)
+        if (!a.neg && !b.neg && mxh >= MYRIAD_EGCD_HALF_MIN && mxh > (size_t)MYRIAD_EGCD_HALF_STOP)
             return egcdHalf<WANTY>(a, b, xOut, yOut);
     }
     if (!a.neg && !b.neg) return egcdLehmerPos<WANTY>(a, b, xOut, yOut);
@@ -24242,7 +24242,7 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
             if (c != 0 && !Q.isZero()) {
                 size_t nq = Q.d.size();
                 prod.a.resize(nq + 1);
-                u64 cy = gjbin_mul_1(prod.a.data(), Q.d.data(), nq, c);
+                u64 cy = myriad_mul_1(prod.a.data(), Q.d.data(), nq, c);
                 prod.a[nq] = cy;
                 trimV(prod.a);
                 prod.neg = Q.neg ^ r1a.neg;
@@ -24470,7 +24470,7 @@ inline BigInt binMulGcd(const BigInt &a, const BigInt &b) {
     size_t na = a.d.size(), nb = b.d.size();
     if (na == 0 || nb == 0) return BigInt();
     if (na < nb) return binMulGcd(b, a);
-#if GJBIN_HAVE_FFT_AVX2
+#if MYRIAD_HAVE_FFT_AVX2
     // GCD matrix products are often large balanced or moderately unbalanced
     // products in the 1000..1500 limb band where the general mul() cost model
     // (calibrated for unrelated workloads) declines AVX2 FFT.  Use a dedicated
@@ -24482,7 +24482,7 @@ inline BigInt binMulGcd(const BigInt &a, const BigInt &b) {
             size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
             size_t need = da + db - 1, N = 1;
             while (N < need) N <<= 1;
-            if (N >= 4 && N <= (size_t)GJBIN_FFT_MAX_N) {
+            if (N >= 4 && N <= (size_t)MYRIAD_FFT_MAX_N) {
                 double fftUs = N <= 8192 ? 82.0 : N <= 16384 ? 160.0 : N <= 32768 ? 330.0
                              : N <= 65536 ? 760.0 : 2300.0;
                 double est = 0;
@@ -24646,11 +24646,11 @@ inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     return Z;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
-#ifndef GJBIN_EGCD_HALF_NUM
-#define GJBIN_EGCD_HALF_NUM 52
+#ifndef MYRIAD_EGCD_HALF_NUM
+#define MYRIAD_EGCD_HALF_NUM 52
 #endif
-#ifndef GJBIN_EGCD_HALF_DEN
-#define GJBIN_EGCD_HALF_DEN 100
+#ifndef MYRIAD_EGCD_HALF_DEN
+#define MYRIAD_EGCD_HALF_DEN 100
 #endif
 // Extended GCD accelerated by recursive half-GCD matrices (large inputs).
 template<bool WANTY>
@@ -24673,9 +24673,9 @@ inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &y
     size_t guard = 0;
     while (!Y.isZero() && ++guard < 20000) {
         size_t n = X.d.size();
-        if (n <= (size_t)GJBIN_EGCD_HALF_STOP) break;
-        int target = (int)((n * GJBIN_EGCD_HALF_NUM) / GJBIN_EGCD_HALF_DEN);
-        if (target < (int)GJBIN_EGCD_HALF_STOP) target = (int)GJBIN_EGCD_HALF_STOP;
+        if (n <= (size_t)MYRIAD_EGCD_HALF_STOP) break;
+        int target = (int)((n * MYRIAD_EGCD_HALF_NUM) / MYRIAD_EGCD_HALF_DEN);
+        if (target < (int)MYRIAD_EGCD_HALF_STOP) target = (int)MYRIAD_EGCD_HALF_STOP;
         BigInt c, d;
         BinHMat M = binHalfGcdT(X, Y, target, 0, nullptr, &c, &d);
         bool ok = !c.neg && !d.neg;
@@ -24734,7 +24734,7 @@ inline void binMulScalarInto(BigInt &out, const BigInt &x, u64 c) {
     if (c == 0 || x.d.empty()) { out.d.clear(); out.neg = false; return; }
     size_t n = x.d.size();
     out.d.resize(n + 1);
-    u64 cy = gjbin_mul_1(out.d.data(), x.d.data(), n, c);
+    u64 cy = myriad_mul_1(out.d.data(), x.d.data(), n, c);
     if (cy) out.d[n] = cy; else out.d.resize(n);
     out.neg = x.neg && !out.d.empty();
 }
@@ -24748,12 +24748,12 @@ inline void binLin2MagSum(BigInt &out, const BigInt &x, u64 cx, const BigInt &y,
     size_t need = (np > nq ? np : nq) + 3;
     if (out.d.size() < need) out.d.resize(need);
     u64 *od = out.d.data();
-    u64 c0 = gjbin_mul_1(od, x.d.data(), np, cx);
+    u64 c0 = myriad_mul_1(od, x.d.data(), np, cx);
     od[np] = c0;
     size_t L = np + 1;
     for (size_t i = L; i < nq + 1; i++) od[i] = 0;
     if (L < nq + 1) L = nq + 1;
-    u64 c = gjbin_addmul1u(od, y.d.data(), nq, cy);
+    u64 c = myriad_addmul1u(od, y.d.data(), nq, cy);
     size_t k = nq;
     while (c) {
         u128 z = (u128)od[k] + c;
@@ -24818,11 +24818,11 @@ inline bool binSubMulPos(const BigInt &x, u64 c1, const BigInt &y, u64 c2, BigIn
     size_t L = np + 1; if (L < nq + 1) L = nq + 1;
     if (out.d.size() < L + 1) out.d.resize(L + 1);
     u64 *od = out.d.data();
-    u64 cy = gjbin_mul_1(od, x.d.data(), np, c1);
+    u64 cy = myriad_mul_1(od, x.d.data(), np, c1);
     od[np] = cy;
     if (np + 1 < L) std::memset(od + np + 1, 0, (L - np - 1) * sizeof(u64));
     if (nq) {
-        u64 br = gjbin_submul_ret(od, y.d.data(), nq, c2);
+        u64 br = myriad_submul_ret(od, y.d.data(), nq, c2);
         u64 v0 = od[nq]; od[nq] = v0 - br;
         bool borrow = (v0 < br);
         size_t k = nq + 1;
@@ -24901,11 +24901,11 @@ inline BinHMat binHalfGcdBase(const BigInt &a, const BigInt &b, int target) {
     }
     return M;
 }
-#ifndef GJBIN_HGCD_BASE
-#define GJBIN_HGCD_BASE 192
+#ifndef MYRIAD_HGCD_BASE
+#define MYRIAD_HGCD_BASE 192
 #endif
-#ifndef GJBIN_HGCD_ONE_STEP_MIN
-#define GJBIN_HGCD_ONE_STEP_MIN 1950
+#ifndef MYRIAD_HGCD_ONE_STEP_MIN
+#define MYRIAD_HGCD_ONE_STEP_MIN 1950
 #endif
 inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) {
     // If both components of M*(x1,y1) fit in `highBound` limbs, where
@@ -24945,7 +24945,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
         return binHId();
     }
     int n = (int)a.d.size();
-    if (n <= GJBIN_HGCD_BASE) {
+    if (n <= MYRIAD_HGCD_BASE) {
         BinHMat M = binHalfGcdBase(a, b, target);
         if (outBound || outC || outD) {
             BigInt oc = binHApplyR0(M, a, b), od = binHApplyR1(M, a, b);
@@ -25032,7 +25032,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
 inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
     if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return; }
     int n = (int)a.d.size();
-    if (n <= GJBIN_HGCD_BASE) {
+    if (n <= MYRIAD_HGCD_BASE) {
         BinHMat M = binHalfGcdBase(a, b, target);
         outC = binHApplyR0(M, a, b); outD = binHApplyR1(M, a, b);
         if (outC.neg) outC.neg = false;
@@ -25084,19 +25084,19 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
     while (!b.isZero()) {
         int asize = (int)a.d.size();
         int bsize = (int)b.d.size();
-#ifndef GJBIN_HGCD_FIXED_SWITCH
-#define GJBIN_HGCD_FIXED_SWITCH 2190
+#ifndef MYRIAD_HGCD_FIXED_SWITCH
+#define MYRIAD_HGCD_FIXED_SWITCH 2190
 #endif
         if (!halfDone && asize <= 2190) {
-            if (asize >= GJBIN_HGCD_ONE_STEP_MIN) {
+            if (asize >= MYRIAD_HGCD_ONE_STEP_MIN) {
                 // 40k-scale: reduce to ~0.75*n, then fixed Lehmer tail.
                 // The old target ~n-1 only shaved ~7% off the operands while
                 // still paying full matrix apply cost; ~0.75*n balances the two.
-                #ifndef GJBIN_HGCD_ONE_NUM
-#define GJBIN_HGCD_ONE_NUM 3
-#define GJBIN_HGCD_ONE_DEN 4
+                #ifndef MYRIAD_HGCD_ONE_NUM
+#define MYRIAD_HGCD_ONE_NUM 3
+#define MYRIAD_HGCD_ONE_DEN 4
 #endif
-                int rt = (asize * GJBIN_HGCD_ONE_NUM) / GJBIN_HGCD_ONE_DEN;
+                int rt = (asize * MYRIAD_HGCD_ONE_NUM) / MYRIAD_HGCD_ONE_DEN;
                 BigInt na, nb;
                 binHalfGcdTop(a, b, rt, na, nb, 0);
                 halfDone = true;
@@ -25126,18 +25126,18 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             if (na.d.size() <= 2190 && nb.d.size() <= 2190) return gcdLehmerFixed<2200>(na, nb);
             return gcdLehmerFixed<4400>(na, nb);
         }
-        if (!halfDone && bsize <= GJBIN_HGCD_FIXED_SWITCH) {
-            if (a.d.size() <= GJBIN_HGCD_FIXED_SWITCH) return gcdLehmerFixed<2200>(a, b);
+        if (!halfDone && bsize <= MYRIAD_HGCD_FIXED_SWITCH) {
+            if (a.d.size() <= MYRIAD_HGCD_FIXED_SWITCH) return gcdLehmerFixed<2200>(a, b);
             plainDivStep();
             continue;
         }
-        #ifndef GJBIN_HGCD_TARGET_NUM
-#define GJBIN_HGCD_TARGET_NUM 54
+        #ifndef MYRIAD_HGCD_TARGET_NUM
+#define MYRIAD_HGCD_TARGET_NUM 54
 #endif
-        #ifndef GJBIN_HGCD_TARGET_DEN
-#define GJBIN_HGCD_TARGET_DEN 100
+        #ifndef MYRIAD_HGCD_TARGET_DEN
+#define MYRIAD_HGCD_TARGET_DEN 100
 #endif
-        int target = (asize * GJBIN_HGCD_TARGET_NUM) / GJBIN_HGCD_TARGET_DEN;
+        int target = (asize * MYRIAD_HGCD_TARGET_NUM) / MYRIAD_HGCD_TARGET_DEN;
         if (target < 64) target = 64;
         BigInt na, nb;
         binHalfGcdTop(a, b, target, na, nb, 0);
@@ -25158,17 +25158,17 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
 }
 inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-#ifndef GJBIN_GCD_FIXED_MAX
-#define GJBIN_GCD_FIXED_MAX 4380
+#ifndef MYRIAD_GCD_FIXED_MAX
+#define MYRIAD_GCD_FIXED_MAX 4380
 #endif
-    if (mx <= GJBIN_GCD_FIXED_MAX) {
+    if (mx <= MYRIAD_GCD_FIXED_MAX) {
         if (mx <= 1096) return gcdLehmerFixed<1100>(a, b);
         if (mx <= 2190) return gcdLehmerFixed<2200>(a, b);
         if (mx <= 4380) return gcdHalf(a, b);
         if (mx <= 8760) return gcdLehmerFixed<8800>(a, b);
         return gcdLehmerFixed<17600>(a, b);
     }
-    if (std::getenv("GJBIN_GCD_OLD") == nullptr) return gcdHalf(a, b);
+    if (std::getenv("MYRIAD_GCD_OLD") == nullptr) return gcdHalf(a, b);
     using namespace leh;
     SNum X, Y;
     setFromBig(X, a); setFromBig(Y, b);
@@ -25469,7 +25469,7 @@ struct MontCtx {
 
     void init(const BigInt &m) {
         if (m.isZero() || m.neg || !m.isOdd())
-            throw std::invalid_argument("GJBIN: MontCtx requires positive odd modulus");
+            throw std::invalid_argument("MYRIAD: MontCtx requires positive odd modulus");
         n = (int)m.d.size();
         mod.assign((size_t)n, 0);
         for (int i = 0; i < n; i++) mod[(size_t)i] = m.d[(size_t)i];
@@ -25501,8 +25501,8 @@ struct MontCtx {
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-".weak gjbin_montmul16u\n"
-"gjbin_montmul16u:\n"
+".weak myriad_montmul16u\n"
+"myriad_montmul16u:\n"
 "push rbx\n"
 "push rbp\n"
 "push rdi\n"
@@ -25522,7 +25522,7 @@ __asm__(
 "mov ecx, 18\n"
 "rep stosq\n"
 "xor r8d, r8d\n"
-".Lgjbin_m16_outer:\n"
+".Lmyriad_m16_outer:\n"
 "mov rdx, qword ptr [r14+r8*8]\n"
 "xor eax, eax\n"
 "xor r9d, r9d\n"
@@ -25676,40 +25676,40 @@ __asm__(
 "mov qword ptr [rsp+136], 0\n"
 "inc r8\n"
 "cmp r8, 16\n"
-"jb .Lgjbin_m16_outer\n"
+"jb .Lmyriad_m16_outer\n"
 "mov rax, qword ptr [rsp+128]\n"
 "test rax, rax\n"
-"jne .Lgjbin_m16_sub\n"
+"jne .Lmyriad_m16_sub\n"
 "mov ecx, 15\n"
-".Lgjbin_m16_cmp:\n"
+".Lmyriad_m16_cmp:\n"
 "mov rax, qword ptr [rsp+rcx*8]\n"
 "mov rdx, qword ptr [r12+rcx*8]\n"
 "cmp rax, rdx\n"
-"ja .Lgjbin_m16_sub\n"
-"jb .Lgjbin_m16_done\n"
+"ja .Lmyriad_m16_sub\n"
+"jb .Lmyriad_m16_done\n"
 "dec ecx\n"
-"jns .Lgjbin_m16_cmp\n"
-".Lgjbin_m16_sub:\n"
+"jns .Lmyriad_m16_cmp\n"
+".Lmyriad_m16_sub:\n"
 "clc\n"
 "mov ecx, 16\n"
 "mov rdi, rsp\n"
 "mov rsi, r12\n"
-".Lgjbin_m16_subloop:\n"
+".Lmyriad_m16_subloop:\n"
 "mov rax, qword ptr [rdi]\n"
 "sbb rax, qword ptr [rsi]\n"
 "mov qword ptr [rdi], rax\n"
 "lea rdi, [rdi+8]\n"
 "lea rsi, [rsi+8]\n"
 "dec ecx\n"
-"jnz .Lgjbin_m16_subloop\n"
-".Lgjbin_m16_done:\n"
+"jnz .Lmyriad_m16_subloop\n"
+".Lmyriad_m16_done:\n"
 "xor ecx, ecx\n"
-".Lgjbin_m16_copy:\n"
+".Lmyriad_m16_copy:\n"
 "mov rax, qword ptr [rsp+rcx*8]\n"
 "mov qword ptr [rbp+rcx*8], rax\n"
 "inc rcx\n"
 "cmp rcx, 16\n"
-"jb .Lgjbin_m16_copy\n"
+"jb .Lmyriad_m16_copy\n"
 "add rsp, 144\n"
 "pop r15\n"
 "pop r14\n"
@@ -25722,15 +25722,15 @@ __asm__(
 "ret\n"
 ".att_syntax prefix\n");
 #endif
-extern "C" void gjbin_montmul16u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
-// GJBIN_NT_MONT_ASM_BEGIN
+extern "C" void myriad_montmul16u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+// MYRIAD_NT_MONT_ASM_BEGIN
 #if GJ_WIN64_GNU_ASM
 __asm__(R"XM(
 .text
 .intel_syntax noprefix
 .p2align 4
-.weak gjbin_montmul4u
-gjbin_montmul4u:
+.weak myriad_montmul4u
+myriad_montmul4u:
 push rbx
 push rbp
 push rdi
@@ -25971,37 +25971,37 @@ mov qword ptr [rsp+32], rdx
 mov qword ptr [rsp+40], 0
 mov rax, qword ptr [rsp+32]
 test rax, rax
-jne .Lgjbin_m4_sub
+jne .Lmyriad_m4_sub
 mov ecx, 3
-.Lgjbin_m4_cmp:
+.Lmyriad_m4_cmp:
 mov rax, qword ptr [rsp+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_m4_sub
-jb .Lgjbin_m4_done
+ja .Lmyriad_m4_sub
+jb .Lmyriad_m4_done
 dec ecx
-jns .Lgjbin_m4_cmp
-.Lgjbin_m4_sub:
+jns .Lmyriad_m4_cmp
+.Lmyriad_m4_sub:
 clc
 mov ecx, 4
 mov rdi, rsp
 mov rsi, r12
-.Lgjbin_m4_subloop:
+.Lmyriad_m4_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_m4_subloop
-.Lgjbin_m4_done:
+jnz .Lmyriad_m4_subloop
+.Lmyriad_m4_done:
 xor ecx, ecx
-.Lgjbin_m4_copy:
+.Lmyriad_m4_copy:
 mov rax, qword ptr [rsp+rcx*8]
 mov qword ptr [rbp+rcx*8], rax
 inc rcx
 cmp rcx, 4
-jb .Lgjbin_m4_copy
+jb .Lmyriad_m4_copy
 add rsp, 48
 pop r15
 pop r14
@@ -26013,8 +26013,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montmul8u
-gjbin_montmul8u:
+.weak myriad_montmul8u
+myriad_montmul8u:
 push rbx
 push rbp
 push rdi
@@ -26731,37 +26731,37 @@ mov qword ptr [rsp+64], rdx
 mov qword ptr [rsp+72], 0
 mov rax, qword ptr [rsp+64]
 test rax, rax
-jne .Lgjbin_m8_sub
+jne .Lmyriad_m8_sub
 mov ecx, 7
-.Lgjbin_m8_cmp:
+.Lmyriad_m8_cmp:
 mov rax, qword ptr [rsp+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_m8_sub
-jb .Lgjbin_m8_done
+ja .Lmyriad_m8_sub
+jb .Lmyriad_m8_done
 dec ecx
-jns .Lgjbin_m8_cmp
-.Lgjbin_m8_sub:
+jns .Lmyriad_m8_cmp
+.Lmyriad_m8_sub:
 clc
 mov ecx, 8
 mov rdi, rsp
 mov rsi, r12
-.Lgjbin_m8_subloop:
+.Lmyriad_m8_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_m8_subloop
-.Lgjbin_m8_done:
+jnz .Lmyriad_m8_subloop
+.Lmyriad_m8_done:
 xor ecx, ecx
-.Lgjbin_m8_copy:
+.Lmyriad_m8_copy:
 mov rax, qword ptr [rsp+rcx*8]
 mov qword ptr [rbp+rcx*8], rax
 inc rcx
 cmp rcx, 8
-jb .Lgjbin_m8_copy
+jb .Lmyriad_m8_copy
 add rsp, 80
 pop r15
 pop r14
@@ -26773,8 +26773,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montmul32u
-gjbin_montmul32u:
+.weak myriad_montmul32u
+myriad_montmul32u:
 push rbx
 push rbp
 push rdi
@@ -26794,7 +26794,7 @@ mov rdi, rsp
 mov ecx, 34
 rep stosq
 xor r8d, r8d
-.Lgjbin_m32_outer:
+.Lmyriad_m32_outer:
 mov rdx, qword ptr [r14+r8*8]
 xor eax, eax
 xor r9d, r9d
@@ -27076,40 +27076,40 @@ mov qword ptr [rsp+256], rdx
 mov qword ptr [rsp+264], 0
 inc r8
 cmp r8, 32
-jb .Lgjbin_m32_outer
+jb .Lmyriad_m32_outer
 mov rax, qword ptr [rsp+256]
 test rax, rax
-jne .Lgjbin_m32_sub
+jne .Lmyriad_m32_sub
 mov ecx, 31
-.Lgjbin_m32_cmp:
+.Lmyriad_m32_cmp:
 mov rax, qword ptr [rsp+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_m32_sub
-jb .Lgjbin_m32_done
+ja .Lmyriad_m32_sub
+jb .Lmyriad_m32_done
 dec ecx
-jns .Lgjbin_m32_cmp
-.Lgjbin_m32_sub:
+jns .Lmyriad_m32_cmp
+.Lmyriad_m32_sub:
 clc
 mov ecx, 32
 mov rdi, rsp
 mov rsi, r12
-.Lgjbin_m32_subloop:
+.Lmyriad_m32_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_m32_subloop
-.Lgjbin_m32_done:
+jnz .Lmyriad_m32_subloop
+.Lmyriad_m32_done:
 xor ecx, ecx
-.Lgjbin_m32_copy:
+.Lmyriad_m32_copy:
 mov rax, qword ptr [rsp+rcx*8]
 mov qword ptr [rbp+rcx*8], rax
 inc rcx
 cmp rcx, 32
-jb .Lgjbin_m32_copy
+jb .Lmyriad_m32_copy
 add rsp, 272
 pop r15
 pop r14
@@ -27121,8 +27121,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montsqr4u
-gjbin_montsqr4u:
+.weak myriad_montsqr4u
+myriad_montsqr4u:
 push rbx
 push rbp
 push rdi
@@ -27251,7 +27251,7 @@ mov qword ptr [rsp+56], rcx
 adc qword ptr [rsp+64], 0
 mov rbx, rsp
 mov r8d, 4
-.Lgjbin_sq4_redc:
+.Lmyriad_sq4_redc:
 mov rdx, qword ptr [rbx]
 imul rdx, r13
 xor eax, eax
@@ -27276,51 +27276,51 @@ adcx rax, rdi
 adox rax, rdi
 add qword ptr [rbx+32], rax
 adc qword ptr [rbx+40], 0
-jnc .Lgjbin_sq4_redc_next
+jnc .Lmyriad_sq4_redc_next
 lea rsi, [rbx+48]
-.Lgjbin_sq4_redc_prop:
+.Lmyriad_sq4_redc_prop:
 adc qword ptr [rsi], 0
-jnc .Lgjbin_sq4_redc_next
+jnc .Lmyriad_sq4_redc_next
 lea rsi, [rsi+8]
-jmp .Lgjbin_sq4_redc_prop
-.Lgjbin_sq4_redc_next:
+jmp .Lmyriad_sq4_redc_prop
+.Lmyriad_sq4_redc_next:
 add rbx, 8
 dec r8d
-jnz .Lgjbin_sq4_redc
+jnz .Lmyriad_sq4_redc
 mov rax, qword ptr [rsp+64]
 test rax, rax
-jne .Lgjbin_sq4_sub
+jne .Lmyriad_sq4_sub
 mov ecx, 3
-.Lgjbin_sq4_cmp:
+.Lmyriad_sq4_cmp:
 mov rax, qword ptr [rsp+32+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_sq4_sub
-jb .Lgjbin_sq4_done
+ja .Lmyriad_sq4_sub
+jb .Lmyriad_sq4_done
 dec ecx
-jns .Lgjbin_sq4_cmp
-.Lgjbin_sq4_sub:
+jns .Lmyriad_sq4_cmp
+.Lmyriad_sq4_sub:
 clc
 mov ecx, 4
 lea rdi, [rsp+32]
 mov rsi, r12
-.Lgjbin_sq4_subloop:
+.Lmyriad_sq4_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_sq4_subloop
-.Lgjbin_sq4_done:
+jnz .Lmyriad_sq4_subloop
+.Lmyriad_sq4_done:
 xor ecx, ecx
 lea rdi, [rsp+32]
-.Lgjbin_sq4_copy:
+.Lmyriad_sq4_copy:
 mov rax, qword ptr [rdi+rcx*8]
 mov qword ptr [r15+rcx*8], rax
 inc rcx
 cmp rcx, 4
-jb .Lgjbin_sq4_copy
+jb .Lmyriad_sq4_copy
 add rsp, 80
 pop r15
 pop r14
@@ -27332,8 +27332,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montsqr8u
-gjbin_montsqr8u:
+.weak myriad_montsqr8u
+myriad_montsqr8u:
 push rbx
 push rbp
 push rdi
@@ -27634,7 +27634,7 @@ mov qword ptr [rsp+120], rcx
 adc qword ptr [rsp+128], 0
 mov rbx, rsp
 mov r8d, 8
-.Lgjbin_sq8_redc:
+.Lmyriad_sq8_redc:
 mov rdx, qword ptr [rbx]
 imul rdx, r13
 xor eax, eax
@@ -27675,51 +27675,51 @@ adcx rax, rdi
 adox rax, rdi
 add qword ptr [rbx+64], rax
 adc qword ptr [rbx+72], 0
-jnc .Lgjbin_sq8_redc_next
+jnc .Lmyriad_sq8_redc_next
 lea rsi, [rbx+80]
-.Lgjbin_sq8_redc_prop:
+.Lmyriad_sq8_redc_prop:
 adc qword ptr [rsi], 0
-jnc .Lgjbin_sq8_redc_next
+jnc .Lmyriad_sq8_redc_next
 lea rsi, [rsi+8]
-jmp .Lgjbin_sq8_redc_prop
-.Lgjbin_sq8_redc_next:
+jmp .Lmyriad_sq8_redc_prop
+.Lmyriad_sq8_redc_next:
 add rbx, 8
 dec r8d
-jnz .Lgjbin_sq8_redc
+jnz .Lmyriad_sq8_redc
 mov rax, qword ptr [rsp+128]
 test rax, rax
-jne .Lgjbin_sq8_sub
+jne .Lmyriad_sq8_sub
 mov ecx, 7
-.Lgjbin_sq8_cmp:
+.Lmyriad_sq8_cmp:
 mov rax, qword ptr [rsp+64+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_sq8_sub
-jb .Lgjbin_sq8_done
+ja .Lmyriad_sq8_sub
+jb .Lmyriad_sq8_done
 dec ecx
-jns .Lgjbin_sq8_cmp
-.Lgjbin_sq8_sub:
+jns .Lmyriad_sq8_cmp
+.Lmyriad_sq8_sub:
 clc
 mov ecx, 8
 lea rdi, [rsp+64]
 mov rsi, r12
-.Lgjbin_sq8_subloop:
+.Lmyriad_sq8_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_sq8_subloop
-.Lgjbin_sq8_done:
+jnz .Lmyriad_sq8_subloop
+.Lmyriad_sq8_done:
 xor ecx, ecx
 lea rdi, [rsp+64]
-.Lgjbin_sq8_copy:
+.Lmyriad_sq8_copy:
 mov rax, qword ptr [rdi+rcx*8]
 mov qword ptr [r15+rcx*8], rax
 inc rcx
 cmp rcx, 8
-jb .Lgjbin_sq8_copy
+jb .Lmyriad_sq8_copy
 add rsp, 144
 pop r15
 pop r14
@@ -27731,8 +27731,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montsqr16u
-gjbin_montsqr16u:
+.weak myriad_montsqr16u
+myriad_montsqr16u:
 push rbx
 push rbp
 push rdi
@@ -28569,7 +28569,7 @@ mov qword ptr [rsp+248], rcx
 adc qword ptr [rsp+256], 0
 mov rbx, rsp
 mov r8d, 16
-.Lgjbin_sq16_redc:
+.Lmyriad_sq16_redc:
 mov rdx, qword ptr [rbx]
 imul rdx, r13
 xor eax, eax
@@ -28642,51 +28642,51 @@ adcx rax, rdi
 adox rax, rdi
 add qword ptr [rbx+128], rax
 adc qword ptr [rbx+136], 0
-jnc .Lgjbin_sq16_redc_next
+jnc .Lmyriad_sq16_redc_next
 lea rsi, [rbx+144]
-.Lgjbin_sq16_redc_prop:
+.Lmyriad_sq16_redc_prop:
 adc qword ptr [rsi], 0
-jnc .Lgjbin_sq16_redc_next
+jnc .Lmyriad_sq16_redc_next
 lea rsi, [rsi+8]
-jmp .Lgjbin_sq16_redc_prop
-.Lgjbin_sq16_redc_next:
+jmp .Lmyriad_sq16_redc_prop
+.Lmyriad_sq16_redc_next:
 add rbx, 8
 dec r8d
-jnz .Lgjbin_sq16_redc
+jnz .Lmyriad_sq16_redc
 mov rax, qword ptr [rsp+256]
 test rax, rax
-jne .Lgjbin_sq16_sub
+jne .Lmyriad_sq16_sub
 mov ecx, 15
-.Lgjbin_sq16_cmp:
+.Lmyriad_sq16_cmp:
 mov rax, qword ptr [rsp+128+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_sq16_sub
-jb .Lgjbin_sq16_done
+ja .Lmyriad_sq16_sub
+jb .Lmyriad_sq16_done
 dec ecx
-jns .Lgjbin_sq16_cmp
-.Lgjbin_sq16_sub:
+jns .Lmyriad_sq16_cmp
+.Lmyriad_sq16_sub:
 clc
 mov ecx, 16
 lea rdi, [rsp+128]
 mov rsi, r12
-.Lgjbin_sq16_subloop:
+.Lmyriad_sq16_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_sq16_subloop
-.Lgjbin_sq16_done:
+jnz .Lmyriad_sq16_subloop
+.Lmyriad_sq16_done:
 xor ecx, ecx
 lea rdi, [rsp+128]
-.Lgjbin_sq16_copy:
+.Lmyriad_sq16_copy:
 mov rax, qword ptr [rdi+rcx*8]
 mov qword ptr [r15+rcx*8], rax
 inc rcx
 cmp rcx, 16
-jb .Lgjbin_sq16_copy
+jb .Lmyriad_sq16_copy
 add rsp, 272
 pop r15
 pop r14
@@ -28698,8 +28698,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montsqr32u
-gjbin_montsqr32u:
+.weak myriad_montsqr32u
+myriad_montsqr32u:
 push rbx
 push rbp
 push rdi
@@ -31376,7 +31376,7 @@ mov qword ptr [rsp+504], rcx
 adc qword ptr [rsp+512], 0
 mov rbx, rsp
 mov r8d, 32
-.Lgjbin_sq32_redc:
+.Lmyriad_sq32_redc:
 mov rdx, qword ptr [rbx]
 imul rdx, r13
 xor eax, eax
@@ -31513,51 +31513,51 @@ adcx rax, rdi
 adox rax, rdi
 add qword ptr [rbx+256], rax
 adc qword ptr [rbx+264], 0
-jnc .Lgjbin_sq32_redc_next
+jnc .Lmyriad_sq32_redc_next
 lea rsi, [rbx+272]
-.Lgjbin_sq32_redc_prop:
+.Lmyriad_sq32_redc_prop:
 adc qword ptr [rsi], 0
-jnc .Lgjbin_sq32_redc_next
+jnc .Lmyriad_sq32_redc_next
 lea rsi, [rsi+8]
-jmp .Lgjbin_sq32_redc_prop
-.Lgjbin_sq32_redc_next:
+jmp .Lmyriad_sq32_redc_prop
+.Lmyriad_sq32_redc_next:
 add rbx, 8
 dec r8d
-jnz .Lgjbin_sq32_redc
+jnz .Lmyriad_sq32_redc
 mov rax, qword ptr [rsp+512]
 test rax, rax
-jne .Lgjbin_sq32_sub
+jne .Lmyriad_sq32_sub
 mov ecx, 31
-.Lgjbin_sq32_cmp:
+.Lmyriad_sq32_cmp:
 mov rax, qword ptr [rsp+256+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_sq32_sub
-jb .Lgjbin_sq32_done
+ja .Lmyriad_sq32_sub
+jb .Lmyriad_sq32_done
 dec ecx
-jns .Lgjbin_sq32_cmp
-.Lgjbin_sq32_sub:
+jns .Lmyriad_sq32_cmp
+.Lmyriad_sq32_sub:
 clc
 mov ecx, 32
 lea rdi, [rsp+256]
 mov rsi, r12
-.Lgjbin_sq32_subloop:
+.Lmyriad_sq32_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_sq32_subloop
-.Lgjbin_sq32_done:
+jnz .Lmyriad_sq32_subloop
+.Lmyriad_sq32_done:
 xor ecx, ecx
 lea rdi, [rsp+256]
-.Lgjbin_sq32_copy:
+.Lmyriad_sq32_copy:
 mov rax, qword ptr [rdi+rcx*8]
 mov qword ptr [r15+rcx*8], rax
 inc rcx
 cmp rcx, 32
-jb .Lgjbin_sq32_copy
+jb .Lmyriad_sq32_copy
 add rsp, 528
 pop r15
 pop r14
@@ -31569,8 +31569,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montmul33u
-gjbin_montmul33u:
+.weak myriad_montmul33u
+myriad_montmul33u:
 push rbx
 push rbp
 push rdi
@@ -31590,7 +31590,7 @@ mov rdi, rsp
 mov ecx, 35
 rep stosq
 xor r8d, r8d
-.Lgjbin_m33_outer:
+.Lmyriad_m33_outer:
 mov rdx, qword ptr [r14+r8*8]
 xor eax, eax
 xor r9d, r9d
@@ -31880,40 +31880,40 @@ mov qword ptr [rsp+264], rdx
 mov qword ptr [rsp+272], 0
 inc r8
 cmp r8, 33
-jb .Lgjbin_m33_outer
+jb .Lmyriad_m33_outer
 mov rax, qword ptr [rsp+264]
 test rax, rax
-jne .Lgjbin_m33_sub
+jne .Lmyriad_m33_sub
 mov ecx, 32
-.Lgjbin_m33_cmp:
+.Lmyriad_m33_cmp:
 mov rax, qword ptr [rsp+rcx*8]
 mov rdx, qword ptr [r12+rcx*8]
 cmp rax, rdx
-ja .Lgjbin_m33_sub
-jb .Lgjbin_m33_done
+ja .Lmyriad_m33_sub
+jb .Lmyriad_m33_done
 dec ecx
-jns .Lgjbin_m33_cmp
-.Lgjbin_m33_sub:
+jns .Lmyriad_m33_cmp
+.Lmyriad_m33_sub:
 clc
 mov ecx, 33
 mov rdi, rsp
 mov rsi, r12
-.Lgjbin_m33_subloop:
+.Lmyriad_m33_subloop:
 mov rax, qword ptr [rdi]
 sbb rax, qword ptr [rsi]
 mov qword ptr [rdi], rax
 lea rdi, [rdi+8]
 lea rsi, [rsi+8]
 dec ecx
-jnz .Lgjbin_m33_subloop
-.Lgjbin_m33_done:
+jnz .Lmyriad_m33_subloop
+.Lmyriad_m33_done:
 xor ecx, ecx
-.Lgjbin_m33_copy:
+.Lmyriad_m33_copy:
 mov rax, qword ptr [rsp+rcx*8]
 mov qword ptr [rbp+rcx*8], rax
 inc rcx
 cmp rcx, 33
-jb .Lgjbin_m33_copy
+jb .Lmyriad_m33_copy
 add rsp, 280
 pop r15
 pop r14
@@ -31925,8 +31925,8 @@ pop rbp
 pop rbx
 ret
 .p2align 4
-.weak gjbin_montsqr33u
-gjbin_montsqr33u:
+.weak myriad_montsqr33u
+myriad_montsqr33u:
 push rbx
 push rbp
 push rdi
@@ -34952,17 +34952,17 @@ pop rbx
 ret
 .att_syntax prefix
 )XM");
-extern "C" void gjbin_montmul4u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
-extern "C" void gjbin_montmul8u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
-extern "C" void gjbin_montmul32u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
-extern "C" void gjbin_montmul33u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
-extern "C" void gjbin_montsqr4u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
-extern "C" void gjbin_montsqr8u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
-extern "C" void gjbin_montsqr16u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
-extern "C" void gjbin_montsqr32u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
-extern "C" void gjbin_montsqr33u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void myriad_montmul4u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+extern "C" void myriad_montmul8u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+extern "C" void myriad_montmul32u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+extern "C" void myriad_montmul33u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+extern "C" void myriad_montsqr4u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void myriad_montsqr8u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void myriad_montsqr16u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void myriad_montsqr32u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void myriad_montsqr33u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
 #endif
-// GJBIN_NT_MONT_ASM_END
+// MYRIAD_NT_MONT_ASM_END
 
 
 
@@ -35200,11 +35200,11 @@ inline void montMulRaw(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out,
     const int n = ctx.n;
 #if GJ_WIN64_GNU_ASM
     if (gjcpu::hasBmi2() && gjcpu::hasAdx()) {
-        if (n == 16) { gjbin_montmul16u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
-        if (n == 4)  { gjbin_montmul4u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
-        if (n == 8)  { gjbin_montmul8u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
-        if (n == 32) { gjbin_montmul32u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
-        if (n == 33) { gjbin_montmul33u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 16) { myriad_montmul16u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 4)  { myriad_montmul4u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 8)  { myriad_montmul8u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 32) { myriad_montmul32u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 33) { myriad_montmul33u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
     }
 #endif
     if (n == 16) {
@@ -35425,11 +35425,11 @@ inline void montSqrRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) {
 #if GJ_WIN64_GNU_ASM
     if (gjcpu::hasBmi2() && gjcpu::hasAdx()) {
         const int n = ctx.n;
-        if (n == 16) { gjbin_montsqr16u(ctx.mod.data(), ctx.n0inv, a, out); return; }
-        if (n == 4)  { gjbin_montsqr4u(ctx.mod.data(), ctx.n0inv, a, out); return; }
-        if (n == 8)  { gjbin_montsqr8u(ctx.mod.data(), ctx.n0inv, a, out); return; }
-        if (n == 32) { gjbin_montsqr32u(ctx.mod.data(), ctx.n0inv, a, out); return; }
-        if (n == 33) { gjbin_montsqr33u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 16) { myriad_montsqr16u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 4)  { myriad_montsqr4u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 8)  { myriad_montsqr8u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 32) { myriad_montsqr32u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 33) { myriad_montsqr33u(ctx.mod.data(), ctx.n0inv, a, out); return; }
     }
 #endif
     if (ctx.n == 16) {
@@ -35658,10 +35658,10 @@ inline MontCtx &gjPowMontCtx(const BigInt &m) {
 }
 
 inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
-    if (m.isZero()) throw std::runtime_error("GJBIN: modulus is zero");
-    if (m.neg) throw std::invalid_argument("GJBIN: negative modulus");
+    if (m.isZero()) throw std::runtime_error("MYRIAD: modulus is zero");
+    if (m.neg) throw std::invalid_argument("MYRIAD: negative modulus");
     if (m.isOne()) return BigInt();
-    if (exp.isNeg()) throw std::invalid_argument("GJBIN: negative exponent");
+    if (exp.isNeg()) throw std::invalid_argument("MYRIAD: negative exponent");
     if (exp.isZero()) return BigInt(1ULL);
     if (!base.neg && !exp.neg && base.d.size() <= 1 && exp.d.size() <= 1 && m.d.size() <= 1) {
         u64 ub = base.d.empty() ? 0 : base.d[0];
@@ -35774,10 +35774,10 @@ inline void powModTo(BigInt &out, const BigInt &base, const BigInt &exp, const B
         out = std::move(tmp);
         return;
     }
-    if (m.isZero()) throw std::runtime_error("GJBIN: modulus is zero");
-    if (m.neg) throw std::invalid_argument("GJBIN: negative modulus");
+    if (m.isZero()) throw std::runtime_error("MYRIAD: modulus is zero");
+    if (m.neg) throw std::invalid_argument("MYRIAD: negative modulus");
     if (m.isOne()) { out.d.clear(); out.neg = false; return; }
-    if (exp.isNeg()) throw std::invalid_argument("GJBIN: negative exponent");
+    if (exp.isNeg()) throw std::invalid_argument("MYRIAD: negative exponent");
     if (exp.isZero()) { out.d.assign(1, 1ULL); out.neg = false; return; }
     if (!base.neg && !exp.neg && base.d.size() <= 1 && exp.d.size() <= 1 && m.d.size() <= 1) {
         u64 ub = base.d.empty() ? 0 : base.d[0];
@@ -36457,7 +36457,7 @@ inline Rat ratInt(BigInt v) {
 }
 
 inline Rat ratMake(BigInt n, BigInt d) {
-    if (d.isZero()) throw std::runtime_error("GJBIN Eval: division by zero");
+    if (d.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     if (d.neg) { n = negate(n); d = negate(d); }
     if (n.isZero()) return ratInt(BigInt());
     if (d.isOne()) return ratInt(n);
@@ -36508,7 +36508,7 @@ inline Rat ratMul(const Rat &a, const Rat &b) {
     return ratMake(mul(a.n, b.n), mul(a.d, b.d));
 }
 inline Rat ratDivv(const Rat &a, const Rat &b) {
-    if (b.n.isZero()) throw std::runtime_error("GJBIN Eval: division by zero");
+    if (b.n.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     if (a.d.isOne() && b.d.isOne()) return ratMake(a.n, b.n);
     return ratMake(mul(a.n, b.d), mul(a.d, b.n));
 }
@@ -36518,8 +36518,8 @@ inline bool ratIsInt(const Rat &a) { return a.d.isOne(); }
 inline int ratCmp(const Rat &a, const Rat &b) { return cmp(mul(a.n, b.d), mul(b.n, a.d)); }
 
 inline Rat ratMod(const Rat &a, const Rat &b) {
-    if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("GJBIN Eval: % 只接受整数取余");
-    if (b.n.isZero()) throw std::runtime_error("GJBIN Eval: division by zero");
+    if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("MYRIAD Eval: % 只接受整数取余");
+    if (b.n.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     BigInt q, rr; divmod(a.n, b.n, q, rr);
     return ratInt(rr);
 }
@@ -36637,7 +36637,7 @@ inline BigInt powU(const BigInt &b, u64 e) {
     }
     if (!b.isZero() && b.bitLength() > 1) {
         double est = (double)b.bitLength() * (double)e;
-        if (est > 6.0e7) throw std::runtime_error("GJBIN Eval: 结果太大");
+        if (est > 6.0e7) throw std::runtime_error("MYRIAD Eval: 结果太大");
     }
     // 2 的幂（含 -2^k）可直接构造单个高位 limb；2^1000000 避免逐次平方乘
     if (b.d.size() == 1 && (b.d[0] & (b.d[0] - 1ULL)) == 0) {
@@ -36776,10 +36776,10 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     }
     size_t l = n / 2, h = n - l;
     u64 q = dcSqrtrem(sp + l, np + 2 * l, h);
-    if (q) gjbin_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
+    if (q) myriad_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
     GjVec Qv, Rv;
     gjdiv::BzV Qb{nullptr, 0}, Rb{nullptr, 0};
-    bool rawQ = (h <= GJBIN_BZ_BASE);
+    bool rawQ = (h <= MYRIAD_BZ_BASE);
     if (rawQ) gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
     else sqrtDivRaw(np + l, n, sp + l, h, Qv, Rv);
     const u64 *qp = rawQ ? Qb.p : Qv.data();
@@ -36797,9 +36797,9 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     }
     sp[l - 1] |= (qtop & 1ULL) << 63;
     q = qtop >> 1;
-    if (c) c = (int)gjbin_add_n(np + l, np + l, sp + l, h);
+    if (c) c = (int)myriad_add_n(np + l, np + l, sp + l, h);
     gjmul::sqrKara(sp, l, np + n);
-    u64 br = gjbin_sub_n(np, np, np + n, 2 * l);
+    u64 br = myriad_sub_n(np, np, np + n, 2 * l);
     u64 b = q + br;
     if (l == h) {
         c -= (int)b;
@@ -36850,7 +36850,7 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
 inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     size_t l = n / 2, h = n - l;
     u64 q = dcSqrtrem(sp + l, np + 2 * l, h);
-    if (q) gjbin_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
+    if (q) myriad_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
     GjVec Qv;
     gjdiv::BzV Qb{nullptr, 0}, Rb{nullptr, 0};
     const u64 *qp = nullptr;
@@ -36864,7 +36864,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     if (nbB > 48) approxOk = (nbB >= 3) && gjdiv::divVecApproxRaw(np + l, naA, sp + l, nbB, Qv, &guard);
     if (approxOk) {
         qp = Qv.data(); qn = Qv.size();
-    } else if (nbB <= GJBIN_BZ_BASE) {
+    } else if (nbB <= MYRIAD_BZ_BASE) {
         gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
         qp = Qb.p; qn = Qb.n;
         for (size_t i = 0; i < h; i++) np[l + i] = (i < Rb.n) ? Rb.p[i] : 0;
@@ -36957,12 +36957,12 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     if (!haveRem) {
         GjVec prod(n + 2, 0);
         if (qn) gjmul::mulKara(qp, qn, sp + l, h, prod.data());
-        gjbin_sub_n(np + l, np + l, prod.data(), n);
+        myriad_sub_n(np + l, np + l, prod.data(), n);
         for (size_t i = h; i < n; i++) np[l + i] = 0;
     }
-    if (c) c = (int)gjbin_add_n(np + l, np + l, sp + l, h);
+    if (c) c = (int)myriad_add_n(np + l, np + l, sp + l, h);
     gjmul::sqrKara(sp, l, np + n);
-    u64 br = gjbin_sub_n(np, np, np + n, 2 * l);
+    u64 br = myriad_sub_n(np, np, np + n, 2 * l);
     u64 b = q + br;
     if (l == h) {
         c -= (int)b;
@@ -37008,7 +37008,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     }
 }
 inline BigInt isqrtBig(const BigInt &n) {
-    if (n.isNeg()) throw std::runtime_error("GJBIN Eval: 负数不能开平方");
+    if (n.isNeg()) throw std::runtime_error("MYRIAD Eval: 负数不能开平方");
     if (n.isZero()) return BigInt();
     size_t nn = n.d.size();
     size_t tn = (nn + 1) / 2;
@@ -37049,17 +37049,17 @@ inline BigInt isqrtBig(const BigInt &n) {
 }
 
 inline Rat ratPow(const Rat &base, const Rat &e) {
-    if (!ratIsInt(e)) throw std::runtime_error("GJBIN Eval: 指数必须是非负整数");
+    if (!ratIsInt(e)) throw std::runtime_error("MYRIAD Eval: 指数必须是非负整数");
     bool negE = e.n.isNeg();
     BigInt ea = absVal(e.n);
-    if (ea.bitLength() > 24) throw std::runtime_error("GJBIN Eval: 指数太大");
+    if (ea.bitLength() > 24) throw std::runtime_error("MYRIAD Eval: 指数太大");
     u64 k = ea.d.empty() ? 0 : ea.d[0];
-    if (k > 10000000ULL) throw std::runtime_error("GJBIN Eval: 指数太大");
+    if (k > 10000000ULL) throw std::runtime_error("MYRIAD Eval: 指数太大");
     if (!negE && base.d.isOne()) return ratInt(powU(base.n, k));
     BigInt num = powU(base.n, k);
     BigInt den = powU(base.d, k);
     if (negE) {
-        if (num.isZero()) throw std::runtime_error("GJBIN Eval: 0 没有负指数");
+        if (num.isZero()) throw std::runtime_error("MYRIAD Eval: 0 没有负指数");
         return ratMake(den, num);
     }
     return ratMake(num, den);
@@ -37444,7 +37444,7 @@ private:
         }
     }
     void fail(const std::string &msg) {
-        throw std::runtime_error("GJBIN Eval: " + msg + " (第 " + std::to_string((long long)i_ + 1) + " 个字符处)");
+        throw std::runtime_error("MYRIAD Eval: " + msg + " (第 " + std::to_string((long long)i_ + 1) + " 个字符处)");
     }
     static int digitVal(char c) {
         if (c >= '0' && c <= '9') return c - '0';
@@ -37873,7 +37873,7 @@ inline BigInt Eval(const std::string &expression) {
     expr::Parser p(*sp, 50);
     expr::Rat v = p.run();
     if (!expr::ratIsInt(v))
-        throw std::runtime_error("GJBIN Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
+        throw std::runtime_error("MYRIAD Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
     return std::move(v.n);
 }
 inline BigInt Eval(const char *expression) { return Eval(std::string(expression ? expression : "")); }
@@ -37922,34 +37922,34 @@ inline std::string EvalFrac(const char *expression) {
 }
 
 // ============================================================
-//  GPU 运行接口（受 GJBIN_ENABLE_CUDA 控制，默认不启用）
-//    编译期：-DGJBIN_ENABLE_CUDA=1 并把 dashu_bin_cuda.cu 一起编译/链接。
+//  GPU 运行接口（受 MYRIAD_ENABLE_CUDA 控制，默认不启用）
+//    编译期：-DMYRIAD_ENABLE_CUDA=1 并把 myriad_cuda.cu 一起编译/链接。
 //    运行时：默认关闭，Enabled() 为 false 时所有普通运算都走 CPU；
-//            Enable() 后，规模达到 GJBIN_CUDA_MIN_LIMBS 的乘/平方才会
+//            Enable() 后，规模达到 MYRIAD_CUDA_MIN_LIMBS 的乘/平方才会
 //            自动分流到 GPU；Disable() 实时切回 CPU。
 //    显式调用 Gpu::Mul / Gpu::MulBatch 不受自动开关影响（只要已启用）。
 // ============================================================
-#if GJBIN_ENABLE_CUDA
+#if MYRIAD_ENABLE_CUDA
 namespace Gpu {
 
 // 若没有可用的 NVIDIA 设备，不会初始化或占用 CUDA。
-inline bool Available() { return gjbin_cuda_probe() == 0; }
+inline bool Available() { return myriad_cuda_probe() == 0; }
 // 自动分流当前是否启用，默认 false；调用后默认走 GPU。
-inline bool Enabled() { return gjbin_cuda_enabled() != 0; }
+inline bool Enabled() { return myriad_cuda_enabled() != 0; }
 // 手动开关
-inline void SetEnabled(bool on) { gjbin_cuda_set_enabled(on ? 1 : 0); gpu_detail::resetState(); }
-inline void Enable() { gjbin_cuda_set_enabled(1); gpu_detail::resetState(); }
-inline void Disable() { gjbin_cuda_set_enabled(0); gpu_detail::resetState(); }
+inline void SetEnabled(bool on) { myriad_cuda_set_enabled(on ? 1 : 0); gpu_detail::resetState(); }
+inline void Enable() { myriad_cuda_set_enabled(1); gpu_detail::resetState(); }
+inline void Disable() { myriad_cuda_set_enabled(0); gpu_detail::resetState(); }
 inline void ResetState() { gpu_detail::resetState(); }
 // 释放本线程占用的显存（上下文 + 旋转因子表），下次调用时自动重建
-inline void Release() { gjbin_cuda_release(); gpu_detail::resetState(); }
+inline void Release() { myriad_cuda_release(); gpu_detail::resetState(); }
 
 // 统一查询设备与显卡信息；没有可用 GPU 时返回 "GPU: none"
 inline std::string Info() {
     char name[160] = {0};
     int sm = 0, ccM = 0, ccM2 = 0, thr = 0;
     long long memMB = 0;
-    if (gjbin_cuda_info(name, 160, &sm, &memMB, &ccM, &ccM2, &thr) != 0)
+    if (myriad_cuda_info(name, 160, &sm, &memMB, &ccM, &ccM2, &thr) != 0)
         return std::string("GPU: none");
     char buf[768];
     std::snprintf(buf, sizeof(buf), "%s | SM %d | %lld MB | sm_%d%d | %d threads/SM",
@@ -37975,14 +37975,14 @@ inline BigInt Mul(const BigInt &a, const BigInt &b) {
 }
 
 // 一次乘法：out[i] = A[i] * B[i], i < min(A.size(), B.size())
-//   按变换长度分桶后调用 gjbin_cuda_batch_mul；GPU 失败的结果由 CPU 兜底。
+//   按变换长度分桶后调用 myriad_cuda_batch_mul；GPU 失败的结果由 CPU 兜底。
 //   返回成功个数；负数项 -1 表示结果为空。
 inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
                     std::vector<BigInt> &out, int maxJobs = 0) {
     int m = (int)(A.size() < B.size() ? A.size() : B.size());
     if (m <= 0) return -1;
     out.resize((size_t)m);
-    int chunk = (maxJobs > 0) ? maxJobs : GJBIN_CUDA_BATCH_MAX;
+    int chunk = (maxJobs > 0) ? maxJobs : MYRIAD_CUDA_BATCH_MAX;
     if (chunk < 1) chunk = 1;
     if (chunk > 64) chunk = 64;
     const bool gpu = gpu_detail::deviceOk();
@@ -38028,7 +38028,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
             std::vector<int> olens((size_t)jobs, 0);
             int rc = -1;
             if (gpu)
-                rc = gjbin_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
+                rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
                                           jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
             if (rc == 0) {
                 for (int j = 0; j < jobs; j++) {
@@ -38105,7 +38105,7 @@ inline BigInt Mul(const BigInt &a, const BigInt &b) { return mul(a, b); }
 inline BigInt Div(const BigInt &a, const BigInt &b) { return div(a, b); }
 inline BigInt Mod(const BigInt &a, const BigInt &b) { return mod(a, b); }
 inline BigInt Pow(const BigInt &base, const BigInt &exp) {
-    if (exp.neg) throw std::runtime_error("GJBIN: negative exponent");
+    if (exp.neg) throw std::runtime_error("MYRIAD: negative exponent");
     if (exp.isZero()) return BigInt(1);
     if (base.isZero()) return BigInt(0);
     if (base.d.size() == 1 && base.d[0] == 1) {
@@ -38113,7 +38113,7 @@ inline BigInt Pow(const BigInt &base, const BigInt &exp) {
         return (exp.d[0] & 1ULL) ? BigInt(-1) : BigInt(1);
     }
     if (exp.d.size() > 1 || exp.d[0] > 4000000000ULL)
-        throw std::runtime_error("GJBIN: exponent too large");
+        throw std::runtime_error("MYRIAD: exponent too large");
     u64 e = exp.d[0];
     // 滑动窗口快速幂：小底数用 W=9，大底数用 W=4，避免预计算表占用过多内存。
     int nb = 0;
@@ -38256,7 +38256,7 @@ inline BasePowCache &basePowCache(int base) {
 }
 inline const BigInt &basePow(int base, int level, int &K, u64 &M) {
     BasePowCache &c = basePowCache(base);
-#if !GJBIN_DISABLE_PAR
+#if !MYRIAD_DISABLE_PAR
     std::lock_guard<std::mutex> lk(c.mu);
 #endif
     if (c.K == 0) {
@@ -38606,7 +38606,7 @@ inline BigInt ParseAuto(const std::string &s) {
         else if (c == 'o' || c == 'O') base = 8;
         if (base) {
             std::string digits = s.substr(i + 2);
-            if (digits.empty()) throw std::invalid_argument("GJBIN: missing digits after base prefix");
+            if (digits.empty()) throw std::invalid_argument("MYRIAD: missing digits after base prefix");
             if (neg) digits.insert(digits.begin(), '-');
             return FromBase(digits, base);
         }
@@ -38651,12 +38651,12 @@ const long long POW10_LIMIT = 1000000LL;
 const long long EXP_LIMIT = 4000000000000000000LL;
 
 inline long long checkedExp(long long a, long long b) {
-    if (b > 0 && a > EXP_LIMIT - b) throw std::overflow_error("GJBIN: exponent overflow");
-    if (b < 0 && a < -EXP_LIMIT - b) throw std::overflow_error("GJBIN: exponent underflow");
+    if (b > 0 && a > EXP_LIMIT - b) throw std::overflow_error("MYRIAD: exponent overflow");
+    if (b < 0 && a < -EXP_LIMIT - b) throw std::overflow_error("MYRIAD: exponent underflow");
     return a + b;
 }
 inline long long negExp(long long a) {
-    if (a <= -EXP_LIMIT) throw std::overflow_error("GJBIN: exponent overflow");
+    if (a <= -EXP_LIMIT) throw std::overflow_error("MYRIAD: exponent overflow");
     return -a;
 }
 inline BigInt pow10Large(long long k) {
@@ -38670,8 +38670,8 @@ inline const BigInt &pow10Ref(long long k) {
     return cache[(size_t)k];
 }
 inline BigInt pow10(long long k) {
-    if (k < 0) throw std::invalid_argument("GJBIN: negative pow10");
-    if (k > POW10_LIMIT) throw std::overflow_error("GJBIN: decimal exponent too large");
+    if (k < 0) throw std::invalid_argument("MYRIAD: negative pow10");
+    if (k > POW10_LIMIT) throw std::overflow_error("MYRIAD: decimal exponent too large");
     if (k == 0) return BigInt(1);
     if (k <= 2048) return pow10Ref(k);
     return pow10Large(k);
@@ -38718,11 +38718,11 @@ inline bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
 // digits 去掉了前导零和尾随零，exp10 已计入尾随零的位移。
 inline void parseDecimalText(const std::string &in, bool &neg, std::string &digits, long long &exp10) {
     std::string t = trim(in);
-    if (t.empty()) throw std::invalid_argument("GJBIN: empty decimal");
+    if (t.empty()) throw std::invalid_argument("MYRIAD: empty decimal");
     size_t i = 0;
     neg = false;
     if (t[i] == '+' || t[i] == '-') { neg = (t[i] == '-'); i++; }
-    if (i >= t.size()) throw std::invalid_argument("GJBIN: empty decimal");
+    if (i >= t.size()) throw std::invalid_argument("MYRIAD: empty decimal");
     size_t epos = std::string::npos;
     for (size_t k = i; k < t.size(); k++) {
         if (t[k] == 'e' || t[k] == 'E') { epos = k; break; }
@@ -38731,36 +38731,36 @@ inline void parseDecimalText(const std::string &in, bool &neg, std::string &digi
     long long ex = 0;
     if (epos != std::string::npos) {
         std::string es = trim(t.substr(epos + 1));
-        if (es.empty()) throw std::invalid_argument("GJBIN: bad exponent");
+        if (es.empty()) throw std::invalid_argument("MYRIAD: bad exponent");
         size_t j = 0;
         bool eneg = false;
         if (es[j] == '+' || es[j] == '-') { eneg = (es[j] == '-'); j++; }
-        if (j >= es.size()) throw std::invalid_argument("GJBIN: bad exponent");
+        if (j >= es.size()) throw std::invalid_argument("MYRIAD: bad exponent");
         long long val = 0;
         for (; j < es.size(); j++) {
-            if (!isDigitChar(es[j])) throw std::invalid_argument("GJBIN: bad exponent");
+            if (!isDigitChar(es[j])) throw std::invalid_argument("MYRIAD: bad exponent");
             int d = es[j] - '0';
             if (val > (EXP_LIMIT - d) / 10)
-                throw std::overflow_error("GJBIN: decimal exponent too large");
+                throw std::overflow_error("MYRIAD: decimal exponent too large");
             val = val * 10 + d;
         }
         ex = eneg ? -val : val;
     }
-    if (mant.empty()) throw std::invalid_argument("GJBIN: empty decimal");
+    if (mant.empty()) throw std::invalid_argument("MYRIAD: empty decimal");
     std::string ip, fp;
     bool dot = false, any = false;
     for (size_t k = 0; k < mant.size(); k++) {
         char c = mant[k];
         if (c == '.') {
-            if (dot) throw std::invalid_argument("GJBIN: multiple decimal points");
+            if (dot) throw std::invalid_argument("MYRIAD: multiple decimal points");
             dot = true;
             continue;
         }
-        if (!isDigitChar(c)) throw std::invalid_argument("GJBIN: bad decimal");
+        if (!isDigitChar(c)) throw std::invalid_argument("MYRIAD: bad decimal");
         any = true;
         if (dot) fp.push_back(c); else ip.push_back(c);
     }
-    if (!any) throw std::invalid_argument("GJBIN: bad decimal");
+    if (!any) throw std::invalid_argument("MYRIAD: bad decimal");
     long long frac = (long long)fp.size();
     digits = ip + fp;
     size_t start = 0;
@@ -38771,7 +38771,7 @@ inline void parseDecimalText(const std::string &in, bool &neg, std::string &digi
     while (tz < digits.size() && digits[digits.size() - 1 - tz] == '0') tz++;
     if (tz) digits.erase(digits.size() - tz);
     long long v = ex - frac;
-    if (v > EXP_LIMIT || v < -EXP_LIMIT) throw std::overflow_error("GJBIN: decimal exponent too large");
+    if (v > EXP_LIMIT || v < -EXP_LIMIT) throw std::overflow_error("MYRIAD: decimal exponent too large");
     exp10 = checkedExp(v, (long long)tz);
 }
 
@@ -38809,7 +38809,7 @@ inline void stripTrailingZeros(BigInt &m, long long &e) {
 // 把 m * 10^e 舍入到 p 位有效十进制数字。
 // tieDown=false: 恰好一半时远离零；tieDown=true: 恰好一半时向零截断。
 inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
-    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (m.isZero()) { e = 0; return; }
     bool ng = m.isNeg();
     BigInt a = absVal(m);
@@ -38833,15 +38833,15 @@ inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
 // 有符号整数除法，返回按 p 位有效数字舍入后的商（四舍五入，半数远离零），
 // 结果值 = 返回值 * 10^expAdj。
 inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
-    if (mb.isZero()) throw std::runtime_error("GJBIN: division by zero");
-    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (mb.isZero()) throw std::runtime_error("MYRIAD: division by zero");
+    if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (ma.isZero()) { expAdj = 0; return BigInt(); }
     bool ng = (ma.isNeg() != mb.isNeg());
     BigInt A = absVal(ma), B = absVal(mb);
     long long da = (long long)digitCount(A), db = (long long)digitCount(B);
     long long shift = (long long)p + 2 + db - da;
     if (shift < 0) shift = 0;
-    if (shift > POW10_LIMIT) throw std::overflow_error("GJBIN: precision too large");
+    if (shift > POW10_LIMIT) throw std::overflow_error("MYRIAD: precision too large");
     BigInt N = shift ? mul(A, pow10(shift)) : A;
     BigInt q, r;
     divmod(N, B, q, r);
@@ -39036,7 +39036,7 @@ inline uint64_t dcDivPow10InPlace(dc_t *a, int &n, int r) {
 }
 // 将分块值 a * 10^e 舍入到 p 位；tieDown=true 时恰好一半向零。
 inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
-    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (n == 0) { e = 0; return true; }
     int D = dcDigits(a, n);
     if (D > p) {
@@ -39187,7 +39187,7 @@ public:
     BigRat(const char *s) { parse(std::string(s ? s : "")); }
 
     void normalize() {
-        if (den.isZero()) throw std::runtime_error("GJBIN: BigRat zero denominator");
+        if (den.isZero()) throw std::runtime_error("MYRIAD: BigRat zero denominator");
         if (num.isZero()) { den = BigInt(1); return; }
         if (den.isNeg()) { num = negate(num); den = negate(den); }
         BigInt g = gcd(absVal(num), den);
@@ -39196,14 +39196,14 @@ public:
 
     void parse(const std::string &s) {
         std::string t = gjtypes::trim(s);
-        if (t.empty()) throw std::invalid_argument("GJBIN: empty BigRat");
+        if (t.empty()) throw std::invalid_argument("MYRIAD: empty BigRat");
         size_t slash = t.find('/');
         if (slash != std::string::npos) {
             if (t.find('/', slash + 1) != std::string::npos)
-                throw std::invalid_argument("GJBIN: bad BigRat fraction");
+                throw std::invalid_argument("MYRIAD: bad BigRat fraction");
             std::string a = gjtypes::trim(t.substr(0, slash));
             std::string b = gjtypes::trim(t.substr(slash + 1));
-            if (a.empty() || b.empty()) throw std::invalid_argument("GJBIN: bad BigRat fraction");
+            if (a.empty() || b.empty()) throw std::invalid_argument("MYRIAD: bad BigRat fraction");
             num = BigInt(a); den = BigInt(b);
             normalize();
             return;
@@ -39260,7 +39260,7 @@ public:
     static BigFloat one(int p = 50) { return BigFloat(BigInt(1), p); }
 
     void parse(const std::string &s) {
-        if (prec < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        if (prec < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
         bool ng = false;
         std::string digits;
         long long e = 0;
@@ -39271,12 +39271,12 @@ public:
         normalize();
     }
     void normalize() {
-        if (prec < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        if (prec < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
         dcReady = false;
         gjtypes::roundSig(sig, exp10, prec, false);
     }
     void setPrecision(int p) {
-        if (p < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        if (p < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
         prec = p;
         normalize();
     }
@@ -39486,13 +39486,13 @@ uint64_t calcDecKey() const {
         if (sig.isZero()) return BigInt();
         if (exp10 >= 0) {
             if (exp10 > gjtypes::POW10_LIMIT)
-                throw std::overflow_error("GJBIN: BigFloat exponent too large for integer");
+                throw std::overflow_error("MYRIAD: BigFloat exponent too large for integer");
             return mul(sig, gjtypes::pow10(exp10));
         }
         long long k = -exp10;
         if ((long long)gjtypes::digitCount(sig) <= k) return BigInt();
         if (k > gjtypes::POW10_LIMIT)
-            throw std::overflow_error("GJBIN: BigFloat exponent too small for integer");
+            throw std::overflow_error("MYRIAD: BigFloat exponent too small for integer");
         return div(sig, gjtypes::pow10(k));
     }
     BigInt roundToBigInt() const {
@@ -39510,7 +39510,7 @@ uint64_t calcDecKey() const {
             return BigInt();
         }
         if (k > gjtypes::POW10_LIMIT)
-            throw std::overflow_error("GJBIN: BigFloat exponent too small for integer rounding");
+            throw std::overflow_error("MYRIAD: BigFloat exponent too small for integer rounding");
         BigInt den = gjtypes::pow10(k);
         BigInt twice = add(a, a);
         // floor((2*|sig| + den) / (2*den))：恰好一半时远离零。
@@ -39525,18 +39525,18 @@ uint64_t calcDecKey() const {
         if (sig.isZero()) return BigRat();
         if (exp10 >= 0) {
             if (exp10 > gjtypes::POW10_LIMIT)
-                throw std::overflow_error("GJBIN: BigFloat exponent too large for BigRat");
+                throw std::overflow_error("MYRIAD: BigFloat exponent too large for BigRat");
             return BigRat(mul(sig, gjtypes::pow10(exp10)), BigInt(1));
         }
         long long k = -exp10;
         if (k > gjtypes::POW10_LIMIT)
-            throw std::overflow_error("GJBIN: BigFloat exponent too small for BigRat");
+            throw std::overflow_error("MYRIAD: BigFloat exponent too small for BigRat");
         return BigRat(sig, gjtypes::pow10(k));
     }
 };
 
 inline BigFloat::BigFloat(const BigRat &r, int p) : sig(0), exp10(0), prec(p) {
-    if (p < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+    if (p < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
     if (r.num.isZero()) { sig = BigInt(); exp10 = 0; return; }
     long long adj = 0;
     sig = gjtypes::divSigToPrec(r.num, r.den, p, adj);
@@ -39581,7 +39581,7 @@ inline BigRat bigratMul(const BigRat &a, const BigRat &b) {
     return r;
 }
 inline BigRat bigratDiv(const BigRat &a, const BigRat &b) {
-    if (b.isZero()) throw std::runtime_error("GJBIN: BigRat division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: BigRat division by zero");
     if (a.isZero()) return BigRat();
     BigRat inv;
     inv.num = b.den;
@@ -39626,11 +39626,11 @@ inline int cmpAbsBigFloat(const BigFloat &a, const BigFloat &b) {
     if (a.exp10 == b.exp10) return cmp(aa, bb);
     if (a.exp10 > b.exp10) {
         long long diff = a.exp10 - b.exp10;
-        if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("GJBIN: BigFloat compare exponent too large");
+        if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("MYRIAD: BigFloat compare exponent too large");
         return cmp(mul(aa, gjtypes::pow10(diff)), bb);
     }
     long long diff = b.exp10 - a.exp10;
-    if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("GJBIN: BigFloat compare exponent too large");
+    if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("MYRIAD: BigFloat compare exponent too large");
     return cmp(aa, mul(bb, gjtypes::pow10(diff)));
 }
 
@@ -39723,7 +39723,7 @@ inline BigFloat bigfloatMul(const BigFloat &a, const BigFloat &b) {
 inline BigFloat bigfloatDiv(const BigFloat &a, const BigFloat &b) {
     int p = a.prec > b.prec ? a.prec : b.prec;
     if (p < 1) p = 1;
-    if (b.isZero()) throw std::runtime_error("GJBIN: BigFloat division by zero");
+    if (b.isZero()) throw std::runtime_error("MYRIAD: BigFloat division by zero");
     if (a.isZero()) return BigFloat::zero(p);
     { BigFloat fr; if (a.fastDiv(b, p, fr)) return fr; }
     long long adj = 0;
@@ -39775,9 +39775,9 @@ inline BigRat ToBigRat(const BigFloat &f) { return f.toBigRat(); }
 inline BigFloat ToBigFloat(const BigInt &x, int prec = 50) { return BigFloat(x, prec); }
 inline BigFloat ToBigFloat(const BigRat &r, int prec = 50) { return BigFloat(r, prec); }
 
-} // namespace gjbin
+} // namespace myriad
 #endif
 
-#endif // GJDJF_BIN_H
+#endif // MYRIAD_BIN_H
 
 

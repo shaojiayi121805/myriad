@@ -1,4 +1,4 @@
-INFO|verify_small|threads=1|GJBIN_DISABLE_PAR=1|gmp=6.2.1
+INFO|verify_small|threads=1|MYRIAD_DISABLE_PAR=1|gmp=6.2.1
 VERIFY_SMALL|n=1|add|OK
 VERIFY_SMALL|n=1|sub|OK
 VERIFY_SMALL|n=1|mul|OK

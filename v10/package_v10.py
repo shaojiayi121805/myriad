@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 INCLUDE_TREE = [
-    ("dashu_bin.h", "include/dashu_bin.h"),
+    ("myriad.h", "include/myriad.h"),
     ("asm/gj_asm.h", "include/asm/gj_asm.h"),
     ("isa/gj_isa.h", "include/isa/gj_isa.h"),
     ("jit/gj_jit.h", "include/jit/gj_jit.h"),

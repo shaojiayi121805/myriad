@@ -301,9 +301,9 @@ int main() {
         BigInt res(me2), R(1ULL);
         size_t limbs = gjisa::detail::bigToVec(M).size();
         R.shlBitsInPlace((size_t)(64 * limbs));
-        BigInt lhs = gjbin::mod(gjbin::mul(res, R), M);
-        BigInt rhs = gjbin::mod(gjbin::mul(A, B), M);
-        chk(gjbin::cmp(lhs, rhs) == 0, "mont_mul multi-limb property");
+        BigInt lhs = myriad::mod(myriad::mul(res, R), M);
+        BigInt rhs = myriad::mod(myriad::mul(A, B), M);
+        chk(myriad::cmp(lhs, rhs) == 0, "mont_mul multi-limb property");
     }    std::cout << "IR_EXT_TEST checks=" << checks << " fails=" << fails << "\n";
     return fails ? 1 : 0;
 }

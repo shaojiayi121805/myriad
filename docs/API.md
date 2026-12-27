@@ -1,23 +1,23 @@
 # API 说明
 
-主头文件为 `dashu_bin.h`，所有公开接口位于命名空间 `gjbin`。默认构建使用二进制内核（base 2^64 limb），C++11 即可编译：
+主头文件为 `myriad.h`，所有公开接口位于命名空间 `myriad`。默认构建使用二进制内核（base 2^64 limb），C++11 即可编译：
 
 ```powershell
 g++ -O2 -std=c++11 -I . your.cpp -o your
 ```
 
-> 说明：本文件描述默认内核（`GJ_DECIMAL_KERNEL=0`）的公开接口。`dashu_bin.h` 内部保留了较多历史别名与兼容包装，下面只列出主要且已与实现核对过的入口；未列出的内部函数不属于稳定接口。
+> 说明：本文件描述默认内核（`GJ_DECIMAL_KERNEL=0`）的公开接口。`myriad.h` 内部保留了较多历史别名与兼容包装，下面只列出主要且已与实现核对过的入口；未列出的内部函数不属于稳定接口。
 
 ## 1. `BigInt`：任意精度整数
 
 ### 构造与打印
 
 ```cpp
-gjbin::BigInt a;                 // 0
-gjbin::BigInt b(123);
-gjbin::BigInt c(-456LL);
-gjbin::BigInt d("123456789012345678901234567890");
-gjbin::BigInt h(std::string("0x18ee90ff6c373e0ee4e3f0ad2")); // 也支持 0x/0X 十六进制
+myriad::BigInt a;                 // 0
+myriad::BigInt b(123);
+myriad::BigInt c(-456LL);
+myriad::BigInt d("123456789012345678901234567890");
+myriad::BigInt h(std::string("0x18ee90ff6c373e0ee4e3f0ad2")); // 也支持 0x/0X 十六进制
 ```
 
 - 字符串构造支持可选正负号、十进制，以及 `0x` / `0X` 前缀十六进制；非法字符抛出 `std::invalid_argument`。
@@ -186,27 +186,27 @@ BigFloat ToBigFloat(const BigRat& r, int prec = 50);
 
 CUDA 后端默认不编译进主头。编译期需要：
 
-- `-DGJBIN_ENABLE_CUDA=1`；
-- 把 `dashu_bin_cuda.cu` 一起编译/链接（其接口为 `extern "C"`，仅接受指针与整数，不依赖 STL ABI）。
+- `-DMYRIAD_ENABLE_CUDA=1`；
+- 把 `myriad_cuda.cu` 一起编译/链接（其接口为 `extern "C"`，仅接受指针与整数，不依赖 STL ABI）。
 
 运行时默认关闭，所有普通运算仍走 CPU；需要显式启用：
 
 ```cpp
-if (gjbin::Gpu::Available()) {
-    gjbin::Gpu::Enable();                 // 允许满足阈值的普通乘法自动分流 GPU
+if (myriad::Gpu::Available()) {
+    myriad::Gpu::Enable();                 // 允许满足阈值的普通乘法自动分流 GPU
     BigInt r = a * b;                     // 失败自动回退 CPU
 
     // 显式接口不受自动开关影响，失败也回退 CPU
-    BigInt x = gjbin::Gpu::Mul(a, b);
+    BigInt x = myriad::Gpu::Mul(a, b);
     std::vector<BigInt> out;
-    int ok = gjbin::Gpu::MulBatch(A, B, out);
+    int ok = myriad::Gpu::MulBatch(A, B, out);
 
-    gjbin::Gpu::Disable();                // 切回 CPU
-    gjbin::Gpu::Release();                // 释放本线程缓存的显存上下文/旋转因子表
+    myriad::Gpu::Disable();                // 切回 CPU
+    myriad::Gpu::Release();                // 释放本线程缓存的显存上下文/旋转因子表
 }
 ```
 
-`namespace gjbin::Gpu` 主要入口：
+`namespace myriad::Gpu` 主要入口：
 
 - `bool Available()`：探测是否存在可用 NVIDIA 设备；
 - `bool Enabled()`、`void Enable()`、`void Disable()`、`void SetEnabled(bool)`、`void ResetState()`、`void Release()`；
@@ -214,15 +214,15 @@ if (gjbin::Gpu::Available()) {
 - `bool Mul(const BigInt&, const BigInt&, BigInt&)` / `BigInt Mul(const BigInt&, const BigInt&)`：单次 GPU 乘法，失败回退 CPU；
 - `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，返回成功个数（空输入返回 -1），失败项由 CPU 兜底。
 
-底层 C ABI（声明在头文件的 `extern "C"` 区，由 `dashu_bin_cuda.cu` 导出）：`gjbin_cuda_probe`、`gjbin_cuda_info`、`gjbin_cuda_set_enabled`、`gjbin_cuda_enabled`、`gjbin_cuda_last_error`、`gjbin_cuda_release`、`gjbin_cuda_release_all`、`gjbin_cuda_env_info`、`gjbin_cuda_pool_info`、`gjbin_cuda_mul`、`gjbin_cuda_mul_direct`、`gjbin_cuda_batch_mul`，以及全局开关 `gjbin_cuda_g_enabled`。
+底层 C ABI（声明在头文件的 `extern "C"` 区，由 `myriad_cuda.cu` 导出）：`myriad_cuda_probe`、`myriad_cuda_info`、`myriad_cuda_set_enabled`、`myriad_cuda_enabled`、`myriad_cuda_last_error`、`myriad_cuda_release`、`myriad_cuda_release_all`、`myriad_cuda_env_info`、`myriad_cuda_pool_info`、`myriad_cuda_mul`、`myriad_cuda_mul_direct`、`myriad_cuda_batch_mul`，以及全局开关 `myriad_cuda_g_enabled`。
 
 CUDA 相关编译宏：
 
 | 宏 | 默认 | 含义 |
 |---|---:|---|
-| `GJBIN_ENABLE_CUDA` | `0` | 置 1 才把 `Gpu` 接口与 `gjbin_cuda_*` 声明编译进头文件 |
-| `GJBIN_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（按头文件注释，单位 u32 字） |
-| `GJBIN_CUDA_BATCH_MAX` | `32` | 批量接口每批默认上限（实现另外截断到 64） |
+| `MYRIAD_ENABLE_CUDA` | `0` | 置 1 才把 `Gpu` 接口与 `myriad_cuda_*` 声明编译进头文件 |
+| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（按头文件注释，单位 u32 字） |
+| `MYRIAD_CUDA_BATCH_MAX` | `32` | 批量接口每批默认上限（实现另外截断到 64） |
 
 GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能与限制见 [BENCHMARKS.md](BENCHMARKS.md)。
 
@@ -232,13 +232,13 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 |---|---|---|
 | `GJ_DECIMAL_KERNEL` | `0` | 置 1 启用实验性 base 10^9 十进制内核；只覆盖部分 `BigInt` 接口，不含 `BigRat` / `BigFloat`，未纳入本次测试与基准 |
 | `GJ_AUTO_BASE_DETECT` | `1` | `ParseAuto` / `FromAuto` 是否自动识别 `0b` / `0x` / `0o` 前缀 |
-| `GJBIN_DISABLE_PAR` | `0` | 置 1 关闭默认线程池，所有运算走单线程路径 |
+| `MYRIAD_DISABLE_PAR` | `0` | 置 1 关闭默认线程池，所有运算走单线程路径 |
 | `GJ_DISABLE_WIN_ASM` | 未定义 | 在 Windows x86-64 上禁用 GNU 内联汇编加速路径，回退 C++ 实现 |
 | `GJ_ENABLE_EXTENDED` | `1` | 控制扩展接口（如 `egcd` / `modInverse` / 素性测试等）是否参与编译；关闭裁剪可减小体积，未做本次全覆盖测试 |
-| `GJBIN_ENABLE_CUDA` | `0` | 是否编译 CUDA 接口（还需链接 `dashu_bin_cuda.cu`） |
-| `GJBIN_CUDA_MIN_LIMBS` | `16384` | GPU 自动分流阈值 |
-| `GJBIN_CUDA_BATCH_MAX` | `32` | GPU 批量接口默认分批上限 |
-| `GJBIN_THREADS`（环境变量） | 未设置 | 限制线程池目标线程数（`<=0` 或未设置用硬件并发，超过硬件并发时截断） |
+| `MYRIAD_ENABLE_CUDA` | `0` | 是否编译 CUDA 接口（还需链接 `myriad_cuda.cu`） |
+| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | GPU 自动分流阈值 |
+| `MYRIAD_CUDA_BATCH_MAX` | `32` | GPU 批量接口默认分批上限 |
+| `MYRIAD_THREADS`（环境变量） | 未设置 | 限制线程池目标线程数（`<=0` 或未设置用硬件并发，超过硬件并发时截断） |
 
 > 注：`GJ_ENABLE_EXTENDED=0` 的裁剪编译在项目历史待办中曾被记录为存在问题，本次发布没有对裁剪组合逐项验证；遇到编译错误请优先保持默认值。
 

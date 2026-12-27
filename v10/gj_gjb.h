@@ -153,7 +153,7 @@ inline bool validDecimalBigintString(const std::string &s) {
         i = 1;
     }
     for (; i < s.size(); i++) if (s[i] < '0' || s[i] > '9') return false;
-    try { gjbin::BigInt t(s); (void)t; } catch (...) { return false; }
+    try { myriad::BigInt t(s); (void)t; } catch (...) { return false; }
     return true;
 }
 

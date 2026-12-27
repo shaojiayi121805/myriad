@@ -1,5 +1,5 @@
 // GJ-PAR v0.5 (L2/L4) - task-graph executor, policy, parallel Karatsuba and NTT.
-// Portable C++17 header: no dashu_bin/GMP dependency, usable on x86-64 and aarch64.
+// Portable C++17 header: no myriad/GMP dependency, usable on x86-64 and aarch64.
 #ifndef GJ_PAR_H
 #define GJ_PAR_H
 

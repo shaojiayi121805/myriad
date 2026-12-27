@@ -53,9 +53,9 @@ static void checkCall(DslRuntime &rt, const std::string &fn, const std::vector<B
 }
 
 static BigInt evalRefPoly(const BigInt &x) {
-    BigInt a = gjbin::mul(x, x);
-    BigInt b = gjbin::mul(a, x);
-    return gjbin::add(gjbin::add(gjbin::add(b, a), x), BigInt(1));
+    BigInt a = myriad::mul(x, x);
+    BigInt b = myriad::mul(a, x);
+    return myriad::add(myriad::add(myriad::add(b, a), x), BigInt(1));
 }
 
 static uint64_t rngState = 0x9e3779b97f4a7c15ULL;
@@ -76,9 +76,9 @@ static Gen genExpr(int depth, const BigInt &a, const BigInt &b) {
     Gen l = genExpr(depth - 1, a, b);
     Gen r = genExpr(depth - 1, a, b);
     int op = (int)(rnd() % 3);
-    if (op == 0) return {"(" + l.s + " + " + r.s + ")", gjbin::add(l.v, r.v)};
-    if (op == 1) return {"(" + l.s + " - " + r.s + ")", gjbin::sub(l.v, r.v)};
-    return {"(" + l.s + " * " + r.s + ")", gjbin::mul(l.v, r.v)};
+    if (op == 0) return {"(" + l.s + " + " + r.s + ")", myriad::add(l.v, r.v)};
+    if (op == 1) return {"(" + l.s + " - " + r.s + ")", myriad::sub(l.v, r.v)};
+    return {"(" + l.s + " * " + r.s + ")", myriad::mul(l.v, r.v)};
 }
 
 static std::string manyParamsSrc(size_t n, bool addOne) {
@@ -145,7 +145,7 @@ int main() {
         for (auto &c : cases) {
             BigInt x(c.first), y(c.second);
             std::vector<BigInt> args = {x, y};
-            BigInt want = gjbin::add(evalRefPoly(x), evalRefPoly(y));
+            BigInt want = myriad::add(evalRefPoly(x), evalRefPoly(y));
             checkCall(rt, "main", args, "param main " + c.first + "," + c.second);
             RunResult rj = rt.call("main", args, RunOptions());
             expect(rj.ok && rj.value.toDec() == want.toDec(), "param main value");

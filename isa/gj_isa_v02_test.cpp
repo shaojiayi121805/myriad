@@ -1,11 +1,11 @@
-// GJ-ISA v0.2 binding test: production gjbin low-level vs reference oracle
+// GJ-ISA v0.2 binding test: production myriad low-level vs reference oracle
 #include "gj_isa.h"
 #include <iostream>
 #include <random>
 #include <string>
 #include <vector>
 using namespace gjisa;
-using gjbin::BigInt;
+using myriad::BigInt;
 
 static int fails = 0;
 static void check(bool ok, const std::string &msg) { if (!ok) { std::cout << "FAIL: " << msg << "\n"; fails++; } }
@@ -84,7 +84,7 @@ int main() {
         // independent BigInt oracle for add/sub/mul1/addmul(mul1+add)
         BigInt BA = toBig(A), BB = toBig(B), BK((long long)k);
         if (k > 0x7FFFFFFFFFFFFFFFULL) BK = BigInt(std::to_string(k));
-        check(toBig(b.m[2]) == gjbin::add(BA, BB), "madd oracle t=" + std::to_string(t) + " got=" + toBig(b.m[2]).toDec() + " exp=" + gjbin::add(BA, BB).toDec() + " A=" + BA.toDec() + " B=" + BB.toDec() + " m0=" + vstr(b.m[0]) + " m1=" + vstr(b.m[1]) + " m2=" + vstr(b.m[2]));
+        check(toBig(b.m[2]) == myriad::add(BA, BB), "madd oracle t=" + std::to_string(t) + " got=" + toBig(b.m[2]).toDec() + " exp=" + myriad::add(BA, BB).toDec() + " A=" + BA.toDec() + " B=" + BB.toDec() + " m0=" + vstr(b.m[0]) + " m1=" + vstr(b.m[1]) + " m2=" + vstr(b.m[2]));
         // sub is modulo 2^(64*n), n=max(na,nb); oracle by unsigned compare
         std::vector<u64> expSub = [&]() {
             size_t n = na > nb ? na : nb; std::vector<u64> rr(n, 0); u64 br = 0;
@@ -96,15 +96,15 @@ int main() {
             while (!rr.empty() && rr.back() == 0) rr.pop_back(); return rr;
         }();
         check(eqVec(b.m[3], expSub), "msub oracle t=" + std::to_string(t));
-        check(toBig(b.m[4]) == gjbin::mul(BA, BK), "mmul1 oracle t=" + std::to_string(t));
-        check(toBig(b.m[5]) == gjbin::add(BA, gjbin::mul(BB, BK)), "maddmul1 oracle t=" + std::to_string(t));
+        check(toBig(b.m[4]) == myriad::mul(BA, BK), "mmul1 oracle t=" + std::to_string(t));
+        check(toBig(b.m[5]) == myriad::add(BA, myriad::mul(BB, BK)), "maddmul1 oracle t=" + std::to_string(t));
         if (b.stat.bindMadd && b.stat.bindMsub && b.stat.bindMmul1 && b.stat.bindMaddmul1 && b.stat.bindMsubmul1 && b.stat.refOps == 0) {}
         else check(false, "bound stats not populated t=" + std::to_string(t));
         check(r.stat.refOps > 0 && r.stat.bindMadd == 0, "ref stats not populated t=" + std::to_string(t));
         cases++;
     }
     // 2) Lehmer2 binding: random limbs + coefficients, compare bound/ref and BigInt oracle
-    // production gjbin_lehmer2_eq/add_eq ABI takes nonnegative matrix coefficients
+    // production myriad_lehmer2_eq/add_eq ABI takes nonnegative matrix coefficients
     struct Mat { unsigned long long a00, a01, a10, a11; bool add; };
     std::vector<Mat> mats = {
         {3, 1, 1, 2, false}, {1, 2, 1, 1, false}, {2, 1, 1, 3, false},
@@ -139,10 +139,10 @@ int main() {
         check(b.stat.bindLehmer == 1 && r.stat.refOps >= 1, "lehmer stats t=" + std::to_string(t));
         BigInt BX = toBig(X), BY = toBig(Y);
         BigInt c00(std::to_string(mt.a00)), c01(std::to_string(mt.a01)), c10(std::to_string(mt.a10)), c11(std::to_string(mt.a11));
-        BigInt ox = mt.add ? gjbin::add(gjbin::mul(c00, BX), gjbin::mul(c01, BY))
-                           : gjbin::sub(gjbin::mul(c00, BX), gjbin::mul(c01, BY));
-        BigInt oy = mt.add ? gjbin::add(gjbin::mul(c11, BY), gjbin::mul(c10, BX))
-                           : gjbin::sub(gjbin::mul(c11, BY), gjbin::mul(c10, BX));
+        BigInt ox = mt.add ? myriad::add(myriad::mul(c00, BX), myriad::mul(c01, BY))
+                           : myriad::sub(myriad::mul(c00, BX), myriad::mul(c01, BY));
+        BigInt oy = mt.add ? myriad::add(myriad::mul(c11, BY), myriad::mul(c10, BX))
+                           : myriad::sub(myriad::mul(c11, BY), myriad::mul(c10, BX));
         bool nonneg = !ox.isNeg() && !oy.isNeg();
         check(b.ok == nonneg, "lehmer ok flag t=" + std::to_string(t) + " got=" + std::to_string(b.ok) + " exp=" + std::to_string(nonneg));
         if (nonneg) {

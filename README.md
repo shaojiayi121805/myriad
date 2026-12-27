@@ -1,6 +1,6 @@
-# dashu_bin
+# Myriad（万象）
 
-用 C++11 编写的任意精度大数单头文件库 `dashu_bin.h`，提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点）三套高层接口，并附带可选的 CUDA 乘法后端与若干独立原型模块。
+Myriad（万象）是一个用 C++11 编写的任意精度大数单头文件库（`myriad.h`），提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点）三套高层接口，并附带可选的 CUDA 乘法后端与若干独立原型模块。
 
 > **AI 生成声明**：本仓库的代码、测试程序、文档和基准数据整理主要由 AI 助手（豆包）生成、修改或完成；人类使用者负责提出需求、提供运行环境并决定是否发布。AI 生成内容可能存在错误、遗漏或与实际实现不符之处，请在依赖前自行核验。本项目按“现状”提供，不保证准确性、完整性或适用于特定用途。
 
@@ -8,7 +8,7 @@
 
 ## 功能概览
 
-- **单头文件，CPU 核心无外部依赖**：`#include "dashu_bin.h"` 即可使用；默认二进制内核以 base 2^64 limb 表示大整数，命名空间为 `gjbin`。
+- **单头文件，CPU 核心无外部依赖**：`#include "myriad.h"` 即可使用；默认二进制内核以 base 2^64 limb 表示大整数，命名空间为 `myriad`。
 - **三套高层数值类型**：
   - `BigInt`：任意精度有符号整数，支持加减乘除、取模、乘方、位操作、十进制/十六进制打印等。
   - `BigRat`：任意精度精确分数，构造和运算后自动约分，分母恒为正；支持与整数、分数和小数之间的转换。
@@ -17,9 +17,9 @@
 - **进制与解析**：`ToBase` / `FromBase` 支持 2–36 进制；`ParseAuto` / `FromAuto` 识别 `0b` / `0x` / `0o` 前缀；`EvalStr` / `EvalFrac` 提供表达式求值（支持 `+ - * / % ^`、后缀 `!` 以及 `gcd`、`lcm`、`fac`、`comb`、`isqrt`、`isprime` 等函数，详见 [docs/API.md](docs/API.md)）。
 - **大数算法与并行**：
   - 乘法按规模使用基础算法、Karatsuba、Toom-3、AVX2 double-FFT 与多素数 NTT 等路径。
-  - 默认启用线程池并行，可通过编译宏 `GJBIN_DISABLE_PAR=1` 关闭；运行期环境变量 `GJBIN_THREADS` 可限制线程数（不大于硬件并发数）。
+  - 默认启用线程池并行，可通过编译宏 `MYRIAD_DISABLE_PAR=1` 关闭；运行期环境变量 `MYRIAD_THREADS` 可限制线程数（不大于硬件并发数）。
   - 并行只对部分任务有实测收益，小任务可能因调度开销变慢，详见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
-- **可选 CUDA 后端**（`dashu_bin_cuda.cu`）：只负责大整数乘法/平方（及批量乘法），使用 3 素数 NTT + Garner CRT；**默认关闭**，需要 `-DGJBIN_ENABLE_CUDA=1` 编译并链接 CUDA 源文件，再在运行期调用 `gjbin::Gpu::Enable()`。未使用 Tensor Core、INT8 或 FP16。
+- **可选 CUDA 后端**（`myriad_cuda.cu`）：只负责大整数乘法/平方（及批量乘法），使用 3 素数 NTT + Garner CRT；**默认关闭**，需要 `-DMYRIAD_ENABLE_CUDA=1` 编译并链接 CUDA 源文件，再在运行期调用 `myriad::Gpu::Enable()`。未使用 Tensor Core、INT8 或 FP16。
 - **实验性十进制内核**：`-DGJ_DECIMAL_KERNEL=1` 可切换到早期的 base 10^9 十进制整数实现。该路径只覆盖部分 `BigInt` 接口，不提供 `BigRat` / `BigFloat`，也未纳入本次默认内核的测试与性能基准，日常使用请保持默认值 `0`。
 
 ## 快速开始
@@ -46,7 +46,7 @@ a mod 97 = 52
 
 ## 测试与数据现状
 
-本次发布前，统一主头文件（默认内核）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1` 下重新编译并运行了以下测试，全部通过，原始日志在 [`tests/logs/`](tests/logs/)：
+本次发布前，统一主头文件（默认内核）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1` 下重新编译并运行了以下测试，全部通过，原始日志在 [`tests/logs/`](tests/logs/)：
 
 | 测试程序 | 结果 |
 |---|---|
@@ -123,8 +123,8 @@ a mod 97 = 52
 
 | 路径 | 说明 |
 |---|---|
-| `dashu_bin.h` | 主头文件，命名空间 `gjbin`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具，以及可选的实验性十进制内核。 |
-| `dashu_bin_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用。 |
+| `myriad.h` | 主头文件，命名空间 `myriad`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具，以及可选的实验性十进制内核。 |
+| `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用。 |
 | `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
 | `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
 | `tests/`、`tests/logs/` | 功能/对拍源码与最近一次运行日志。 |

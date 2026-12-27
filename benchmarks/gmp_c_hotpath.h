@@ -1,7 +1,7 @@
 // ============================================================
 //  gmp_c_hotpath.h — 可选实验层：用 GMP C 接口（mpz_t / mpn）重写性能关键路径
 // ------------------------------------------------------------
-//  性质：opt-in 实验头。默认 dashu_bin.h 构建完全不依赖 GMP；只有显式
+//  性质：opt-in 实验头。默认 myriad.h 构建完全不依赖 GMP；只有显式
 //        #include "gmp_c_hotpath.h" 并链接 libgmp 的程序才会使用本层。
 //  约束：
 //    1) 不使用 mpz_class（gmpxx），不使用临时 BigInt 包装返回值；
@@ -9,23 +9,23 @@
 //    3) BigInt 输入以栈上 __mpz_struct 只读视图传入，零拷贝、不构造临时 BigInt；
 //    4) 主战场为默认二进制内核（base2^64 / GjVec d / bool neg）。
 // ============================================================
-#ifndef GJDJF_GMP_C_HOTPATH_H
-#define GJDJF_GMP_C_HOTPATH_H
+#ifndef MYRIAD_GMP_C_HOTPATH_H
+#define MYRIAD_GMP_C_HOTPATH_H
 
 #include <gmp.h>
 #include <cstring>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include "dashu_bin.h"
+#include "myriad.h"
 
 static_assert(GMP_LIMB_BITS == 64 && GMP_NAIL_BITS == 0, "gmp_c_hotpath: expects 64-bit limbs");
 static_assert(sizeof(mp_limb_t) == sizeof(uint64_t), "gmp_c_hotpath: limb size mismatch");
 
-namespace gjgmpc {
+namespace myriadgmpc {
 
-using gjbin::BigInt;
-using gjbin::u64;
+using myriad::BigInt;
+using myriad::u64;
 
 // ------------------------------------------------------------
 //  1. 平铺 C 接口（mpz_t 裸调用；输出由调用方持有复用）
@@ -116,7 +116,7 @@ inline int mag_cmp(const BigInt &a, const BigInt &b) {
         if (a.d[i] != b.d[i]) return a.d[i] < b.d[i] ? -1 : 1;
     return 0;
 }
-// out = a + b，符号/绝对值语义与 dashu 一致；直接 mpn_add/mpn_sub 写 out.d（输出复用，无临时对象）
+// out = a + b，符号/绝对值语义与 Myriad 一致；直接 mpn_add/mpn_sub 写 out.d（输出复用，无临时对象）
 inline void hot_add_mpn(BigInt &out, const BigInt &a, const BigInt &b) {
     if (&out == &a || &out == &b) { Ws w; hot_add(w, out, a, b); return; }
     size_t na = a.d.size(), nb = b.d.size();
@@ -221,7 +221,7 @@ inline void hot_gcd(Ws &w, BigInt &out, const BigInt &a, const BigInt &b) {
     __mpz_struct va, vb; src_view(va, a, true); src_view(vb, b, true);
     mpz_gcd(w.r0, &va, &vb); store_out(out, w.r0);
 }
-// 与 dashu 语义一致：g >= 0，g = a*x + b*y
+// 与 Myriad 语义一致：g >= 0，g = a*x + b*y
 inline void hot_gcdext(Ws &w, BigInt &g, BigInt &x, BigInt &y, const BigInt &a, const BigInt &b) {
     __mpz_struct va, vb; src_view(va, a, true); src_view(vb, b, true);
     mpz_gcdext(w.r0, w.r1, w.r2, &va, &vb);
@@ -248,7 +248,7 @@ inline void hot_powm(Ws &w, BigInt &out, const BigInt &base, const BigInt &exp, 
     __mpz_struct vb, ve, vm; src_view(vb, base); src_view(ve, exp); src_view(vm, m, true);
     mpz_powm(w.r0, &vb, &ve, &vm); store_out(out, w.r0);
 }
-// Isqrt(n) = floor(sqrt(|n|))，与 dashu 一致
+// Isqrt(n) = floor(sqrt(|n|))，与 Myriad 一致
 inline void hot_sqrt(Ws &w, BigInt &out, const BigInt &n) {
     __mpz_struct vn; src_view(vn, n, true);
     mpz_sqrt(w.r0, &vn); store_out(out, w.r0);
@@ -299,5 +299,5 @@ inline void hot_to_base(std::string &out, const BigInt &x, int base) {
     } else { out.assign(p); std::free(p); }
 }
 
-} // namespace gjgmpc
-#endif // GJDJF_GMP_C_HOTPATH_H
+} // namespace myriadgmpc
+#endif // MYRIAD_GMP_C_HOTPATH_H

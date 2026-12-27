@@ -1,10 +1,10 @@
-// GJ-ISA v0.1/v0.2 - 面向 dashu_v6 大整数库的 64 位定长指令集原型（v0.2 追加 m 域生产绑定）
+// GJ-ISA v0.1/v0.2 - 面向 Myriad 大整数库的 64 位定长指令集原型（v0.2 追加 m 域生产绑定）
 // 提供：固定编码、文本汇编器、参考虚拟机（标量 / 2^64 limb / BigInt 三域寄存器）
 // 说明：这是软件 ISA 原型；并行/NTT/Lehmer 专用扩展槽位在规格文档中预留，本文件不伪装已实现。
 #ifndef GJ_ISA_H
 #define GJ_ISA_H
 
-#include "../dashu_bin.h"
+#include "../myriad.h"
 #include "../jit/gj_jit.h"
 #include <cstdint>
 #include <cstring>
@@ -149,13 +149,13 @@ namespace detail {
 inline void trim(std::vector<u64> &v) { while (!v.empty() && v.back() == 0) v.pop_back(); }
 
 // v0.2 performance ISA helpers: m-vector <-> BigInt bridges (used by NTT butterfly).
-inline gjbin::BigInt bigFromU64(u64 v) {
-    gjbin::BigInt x(0);
+inline myriad::BigInt bigFromU64(u64 v) {
+    myriad::BigInt x(0);
     if (v) x.addSmallInPlace(v);
     return x;
 }
-inline gjbin::BigInt vecToBig(const std::vector<u64> &v) {
-    gjbin::BigInt x(0);
+inline myriad::BigInt vecToBig(const std::vector<u64> &v) {
+    myriad::BigInt x(0);
     for (size_t i = v.size(); i-- > 0;) {
         x.shlBitsInPlace(64);
         if (v[i]) x.addSmallInPlace(v[i]);
@@ -163,7 +163,7 @@ inline gjbin::BigInt vecToBig(const std::vector<u64> &v) {
     x.norm();
     return x;
 }
-inline std::vector<u64> bigToVec(const gjbin::BigInt &x) {
+inline std::vector<u64> bigToVec(const myriad::BigInt &x) {
     std::vector<u64> v;
     if (!x.isNeg()) {
         v.assign(x.d.begin(), x.d.end());
@@ -238,12 +238,12 @@ inline int lehmer2Ref(std::vector<u64> &ox, std::vector<u64> &oy,
         ox[n] = cx; oy[n] = cy;
         trim(ox); trim(oy); return 1;
     }
-    gjbin::i64 cx = 0, cy = 0;
+    myriad::i64 cx = 0, cy = 0;
     for (size_t i = 0; i < n; i++) {
         u128 dx = (u128)a00 * x[i] - (u128)a01 * y[i] + (u128)(__int128)cx;
-        ox[i] = (u64)dx; cx = (gjbin::i64)(u64)(dx >> 64);
+        ox[i] = (u64)dx; cx = (myriad::i64)(u64)(dx >> 64);
         u128 dy = (u128)a11 * y[i] - (u128)a10 * x[i] + (u128)(__int128)cy;
-        oy[i] = (u64)dy; cy = (gjbin::i64)(u64)(dy >> 64);
+        oy[i] = (u64)dy; cy = (myriad::i64)(u64)(dy >> 64);
     }
     ox[n] = (u64)cx; oy[n] = (u64)cy;
     int okv = (cx >= 0 && cy >= 0) ? 1 : 0;
@@ -259,7 +259,7 @@ inline std::vector<u64> addProd(const std::vector<u64> &a, const std::vector<u64
     std::vector<u64> aa(n, 0), bb(n, 0), rr(n + 1, 0);
     for (size_t i = 0; i < a.size(); i++) aa[i] = a[i];
     for (size_t i = 0; i < b.size(); i++) bb[i] = b[i];
-    u64 c = gjbin::gjbin_add_n(rr.data(), aa.data(), bb.data(), n);
+    u64 c = myriad::myriad_add_n(rr.data(), aa.data(), bb.data(), n);
     rr[n] = c; carry = (c != 0);
     trim(rr); return rr;
 }
@@ -270,14 +270,14 @@ inline std::vector<u64> subProd(const std::vector<u64> &a, const std::vector<u64
     std::vector<u64> aa(n, 0), bb(n, 0), rr(n, 0);
     for (size_t i = 0; i < a.size(); i++) aa[i] = a[i];
     for (size_t i = 0; i < b.size(); i++) bb[i] = b[i];
-    u64 br = gjbin::gjbin_sub_n(rr.data(), aa.data(), bb.data(), n);
+    u64 br = myriad::myriad_sub_n(rr.data(), aa.data(), bb.data(), n);
     borrow = (br != 0);
     trim(rr); return rr;
 }
 inline std::vector<u64> mul1Prod(const std::vector<u64> &a, u64 k) {
     if (a.empty() || k == 0) return std::vector<u64>();
     std::vector<u64> rr(a.size() + 1, 0);
-    u64 c = gjbin::gjbin_mul_1(rr.data(), a.data(), a.size(), k);
+    u64 c = myriad::myriad_mul_1(rr.data(), a.data(), a.size(), k);
     rr[a.size()] = c;
     trim(rr); return rr;
 }
@@ -286,7 +286,7 @@ inline std::vector<u64> addmul1Prod(const std::vector<u64> &a, const std::vector
     size_t L = a.size() > (b.size() + 1) ? a.size() : (b.size() + 1);
     std::vector<u64> rr(L + 2, 0);
     for (size_t i = 0; i < a.size(); i++) rr[i] = a[i];
-    u64 c = gjbin::gjbin_addmul1u(rr.data(), b.data(), b.size(), k);
+    u64 c = myriad::myriad_addmul1u(rr.data(), b.data(), b.size(), k);
     size_t pos = b.size(); u128 z = (u128)rr[pos] + c; rr[pos] = (u64)z;
     u64 cy = (u64)(z >> 64); pos++;
     while (cy) {
@@ -300,7 +300,7 @@ inline std::vector<u64> submul1Prod(const std::vector<u64> &a, const std::vector
     size_t n = a.size() > (b.size() + 1) ? a.size() : (b.size() + 1);
     std::vector<u64> rr(n + 1, 0);
     for (size_t i = 0; i < a.size(); i++) rr[i] = a[i];
-    u64 br = gjbin::gjbin_submul_ret(rr.data(), b.data(), b.size(), k);
+    u64 br = myriad::myriad_submul_ret(rr.data(), b.data(), b.size(), k);
     u64 v = rr[b.size()]; rr[b.size()] = v - br; bool bw = (v < br);
     size_t pos = b.size() + 1;
     while (bw && pos < n) {
@@ -317,7 +317,7 @@ inline std::vector<u64> mulSchoolRef(const std::vector<u64> &a, const std::vecto
     std::vector<u64> r;
     if (a.empty() || b.empty()) return r;
     r.assign(a.size() + b.size(), 0);
-    gjbin::gjbin_mul_basecase(r.data(), a.data(), a.size(), b.data(), b.size());
+    myriad::myriad_mul_basecase(r.data(), a.data(), a.size(), b.data(), b.size());
     trim(r);
     return r;
 }
@@ -381,33 +381,33 @@ inline void nttButterflyRef(const std::vector<u64> &X, const std::vector<u64> &Y
                             std::vector<u64> &ox, std::vector<u64> &oy,
                             bool &okv, bool &cfv, bool &zfv) {
     if (p < 2) { okv = false; cfv = true; zfv = true; return; }
-    gjbin::BigInt U = vecToBig(X), V = vecToBig(Y), Wb = vecToBig(W), P = bigFromU64(p);
-    gjbin::BigInt T = gjbin::mod(gjbin::mul(Wb, V), P);
-    gjbin::BigInt NU = gjbin::mod(gjbin::add(U, T), P);
-    gjbin::BigInt NV = gjbin::mod(gjbin::sub(gjbin::add(U, P), T), P);
-    if (gjbin::cmp(NU, P) >= 0 || gjbin::cmp(NV, P) >= 0) { okv = false; cfv = true; zfv = true; return; }
+    myriad::BigInt U = vecToBig(X), V = vecToBig(Y), Wb = vecToBig(W), P = bigFromU64(p);
+    myriad::BigInt T = myriad::mod(myriad::mul(Wb, V), P);
+    myriad::BigInt NU = myriad::mod(myriad::add(U, T), P);
+    myriad::BigInt NV = myriad::mod(myriad::sub(myriad::add(U, P), T), P);
+    if (myriad::cmp(NU, P) >= 0 || myriad::cmp(NV, P) >= 0) { okv = false; cfv = true; zfv = true; return; }
     ox = bigToVec(NU); oy = bigToVec(NV);
     okv = true; cfv = false; zfv = (NU.isZero() && NV.isZero());
 }
 // Montgomery multiply in bigint domain: out = a*b*R^{-1} mod m, R = 2^(64*n), m odd > 1.
-inline bool montMulBig(const gjbin::BigInt &a, const gjbin::BigInt &b, const gjbin::BigInt &m, gjbin::BigInt &out) {
+inline bool montMulBig(const myriad::BigInt &a, const myriad::BigInt &b, const myriad::BigInt &m, myriad::BigInt &out) {
     if (m.isZero() || m.isEven()) return false;
     std::vector<u64> mv = bigToVec(m);
     if (mv.empty() || (mv[0] & 1ULL) == 0) return false;
     int n = (int)mv.size();
-    gjbin::BigInt A = gjbin::mod(gjbin::Abs(a), m);
-    gjbin::BigInt B = gjbin::mod(gjbin::Abs(b), m);
+    myriad::BigInt A = myriad::mod(myriad::Abs(a), m);
+    myriad::BigInt B = myriad::mod(myriad::Abs(b), m);
     u64 m0 = mv[0], inv = 1;
     for (int i = 0; i < 6; i++) inv *= 2 - m0 * inv;
     u64 m0inv = 0ULL - inv;
-    gjbin::BigInt T = gjbin::mul(A, B);
+    myriad::BigInt T = myriad::mul(A, B);
     for (int i = 0; i < n; i++) {
         std::vector<u64> tv = bigToVec(T);
         u64 u = (tv.empty() ? 0ULL : tv[0]) * m0inv;
-        T = gjbin::add(T, gjbin::mul(gjbin::BigInt(u), m));
+        T = myriad::add(T, myriad::mul(myriad::BigInt(u), m));
         T.shrBitsInPlace(64);
     }
-    if (!T.isNeg() && gjbin::cmp(T, m) >= 0) T = gjbin::sub(T, m);
+    if (!T.isNeg() && myriad::cmp(T, m) >= 0) T = myriad::sub(T, m);
     out = T;
     return true;
 }
@@ -624,7 +624,7 @@ inline void execM(VM &vm, const Instr &in);
 
 struct VM {
     std::vector<u64> s;
-    std::vector<gjbin::BigInt> b;
+    std::vector<myriad::BigInt> b;
     std::vector<std::vector<u64> > m;
     std::vector<std::vector<u64> > heap; // handles allocated by OP_MEMALLOC
     const Module *mod = nullptr;
@@ -652,7 +652,7 @@ struct VM {
         if (pc >= mod->code.size()) { halted = true; return; }
         Instr in = mod->code[pc];
         auto S = [&](int i) -> u64& { return s[(size_t)i]; };
-        auto B = [&](int i) -> gjbin::BigInt& { return b[(size_t)i]; };
+        auto B = [&](int i) -> myriad::BigInt& { return b[(size_t)i]; };
         auto M = [&](int i) -> std::vector<u64>& { return m[(size_t)i]; };
         size_t next = pc + 1;
         switch (in.op) {
@@ -784,8 +784,8 @@ struct VM {
                 if (n) {
                     std::vector<u64> tx(n + 1, 0), ty(n + 1, 0);
                     rok = addMode
-                        ? gjbin::gjbin_lehmer2_add_eq(tx.data(), ty.data(), x.data(), y.data(), n, S(8), S(9), S(10), S(11))
-                        : gjbin::gjbin_lehmer2_eq(tx.data(), ty.data(), x.data(), y.data(), n, S(8), S(9), S(10), S(11));
+                        ? myriad::myriad_lehmer2_add_eq(tx.data(), ty.data(), x.data(), y.data(), n, S(8), S(9), S(10), S(11))
+                        : myriad::myriad_lehmer2_eq(tx.data(), ty.data(), x.data(), y.data(), n, S(8), S(9), S(10), S(11));
                     ox = tx; oy = ty; detail::trim(ox); detail::trim(oy);
                 } else rok = 1;
             } else {
@@ -808,7 +808,7 @@ struct VM {
             break;
         }
         case OP_JSCHOOL: {
-            // mD = mA * mB; JIT native template when available, otherwise gjbin basecase reference.
+            // mD = mA * mB; JIT native template when available, otherwise myriad basecase reference.
             std::vector<u64> r;
             bool used = jit.executeMul(M(in.x1), M(in.x2), r);
             if (!used) { r = detail::mulSchoolRef(M(in.x1), M(in.x2)); stat.jitFallbacks++; }
@@ -868,64 +868,64 @@ struct VM {
             ok = okv; cf = cfv; zf = zfv;
             break;
         }
-        case OP_BLD: B(in.x0) = gjbin::BigInt(mod->strs.at(in.imm)); break;
+        case OP_BLD: B(in.x0) = myriad::BigInt(mod->strs.at(in.imm)); break;
         case OP_BMOV: B(in.x0) = B(in.x1); break;
-        case OP_BADD: B(in.x0) = gjbin::add(B(in.x1), B(in.x2)); break;
-        case OP_BSUB: B(in.x0) = gjbin::sub(B(in.x1), B(in.x2)); break;
-        case OP_BMUL: B(in.x0) = gjbin::mul(B(in.x1), B(in.x2)); break;
-        case OP_BDIV: B(in.x0) = gjbin::div(B(in.x1), B(in.x2)); break;
-        case OP_BMOD: B(in.x0) = gjbin::mod(B(in.x1), B(in.x2)); break;
+        case OP_BADD: B(in.x0) = myriad::add(B(in.x1), B(in.x2)); break;
+        case OP_BSUB: B(in.x0) = myriad::sub(B(in.x1), B(in.x2)); break;
+        case OP_BMUL: B(in.x0) = myriad::mul(B(in.x1), B(in.x2)); break;
+        case OP_BDIV: B(in.x0) = myriad::div(B(in.x1), B(in.x2)); break;
+        case OP_BMOD: B(in.x0) = myriad::mod(B(in.x1), B(in.x2)); break;
         case OP_BDIVMOD: {
-            gjbin::BigInt q, r; gjbin::divmod(B(in.x2), B(in.x3), q, r);
+            myriad::BigInt q, r; myriad::divmod(B(in.x2), B(in.x3), q, r);
             B(in.x0) = q; B(in.x1) = r; break;
         }
-        case OP_BGCD: B(in.x0) = gjbin::gcd(B(in.x1), B(in.x2)); break;
+        case OP_BGCD: B(in.x0) = myriad::gcd(B(in.x1), B(in.x2)); break;
         case OP_BEGCD: {
-            gjbin::BigInt x, y;
-            gjbin::BigInt g = gjbin::egcd(B(in.x3), B(in.x4), x, y);
+            myriad::BigInt x, y;
+            myriad::BigInt g = myriad::egcd(B(in.x3), B(in.x4), x, y);
             B(in.x0) = g; B(in.x1) = x; B(in.x2) = y; break;
         }
         case OP_BMODINV: {
-            gjbin::BigInt inv;
-            ok = gjbin::modInverse(B(in.x1), B(in.x2), inv);
-            B(in.x0) = ok ? inv : gjbin::BigInt(0); zf = ok; break;
+            myriad::BigInt inv;
+            ok = myriad::modInverse(B(in.x1), B(in.x2), inv);
+            B(in.x0) = ok ? inv : myriad::BigInt(0); zf = ok; break;
         }
         case OP_BPOWMOD:
-            B(in.x0) = gjbin::powMod(B(in.x1), B(in.x2), B(in.x3)); break;
+            B(in.x0) = myriad::powMod(B(in.x1), B(in.x2), B(in.x3)); break;
         case OP_BISPRIME:
-            S(in.x0) = gjbin::isProbablePrime(B(in.x1), 25) ? 1ULL : 0ULL; break;
+            S(in.x0) = myriad::isProbablePrime(B(in.x1), 25) ? 1ULL : 0ULL; break;
         case OP_BNEXTPRIME:
-            B(in.x0) = gjbin::nextPrime(B(in.x1)); break;
+            B(in.x0) = myriad::nextPrime(B(in.x1)); break;
         case OP_BCMP: {
-            int c = gjbin::cmp(B(in.x1), B(in.x2));
+            int c = myriad::cmp(B(in.x1), B(in.x2));
             S(in.x0) = c < 0 ? (u64)-1 : (u64)(c > 0 ? 1 : 0);
             zf = (c == 0);
             break;
         }
         case OP_BSHL: {
             u64 sh = S(in.x2);
-            if (sh > 1000000ULL) { ok = false; zf = true; B(in.x0) = gjbin::BigInt(0); break; }
-            gjbin::BigInt t = B(in.x1); t.shlBitsInPlace((size_t)sh); B(in.x0) = t; break;
+            if (sh > 1000000ULL) { ok = false; zf = true; B(in.x0) = myriad::BigInt(0); break; }
+            myriad::BigInt t = B(in.x1); t.shlBitsInPlace((size_t)sh); B(in.x0) = t; break;
         }
         case OP_BSHR: {
             u64 sh = S(in.x2);
-            if (sh > 1000000ULL) { ok = false; zf = true; B(in.x0) = gjbin::BigInt(0); break; }
-            gjbin::BigInt t = B(in.x1); t.shrBitsInPlace((size_t)sh); B(in.x0) = t; break;
+            if (sh > 1000000ULL) { ok = false; zf = true; B(in.x0) = myriad::BigInt(0); break; }
+            myriad::BigInt t = B(in.x1); t.shrBitsInPlace((size_t)sh); B(in.x0) = t; break;
         }
         case OP_BNEG:
-            B(in.x0) = gjbin::negate(B(in.x1)); break;
+            B(in.x0) = myriad::negate(B(in.x1)); break;
         case OP_BADD3:
-            B(in.x0) = gjbin::add(gjbin::add(B(in.x1), B(in.x2)), B(in.x3)); break;
+            B(in.x0) = myriad::add(myriad::add(B(in.x1), B(in.x2)), B(in.x3)); break;
         case OP_BLOW: {
             u64 lo = B(in.x1).d.empty() ? 0ULL : B(in.x1).d[0];
             S(in.x0) = lo; zf = (lo == 0); break;
         }
         case OP_BFROM:
-            B(in.x0) = gjbin::BigInt(S(in.x1)); zf = (S(in.x1) == 0); break;
+            B(in.x0) = myriad::BigInt(S(in.x1)); zf = (S(in.x1) == 0); break;
         case OP_BMONT: {
-            gjbin::BigInt out;
+            myriad::BigInt out;
             bool okm = detail::montMulBig(B(in.x1), B(in.x2), B(in.x3), out);
-            if (!okm) { ok = false; cf = true; zf = true; B(in.x0) = gjbin::BigInt(0); break; }
+            if (!okm) { ok = false; cf = true; zf = true; B(in.x0) = myriad::BigInt(0); break; }
             B(in.x0) = out; ok = true; cf = false; zf = out.isZero(); break;
         }
         default:
@@ -951,9 +951,9 @@ struct VM {
 
 // ============================================================================
 // v0.2 P0: m-domain dispatch table.
-// Bound handlers call production gjbin low-level primitives directly
-// (gjbin_add_n / gjbin_sub_n / gjbin_mul_1 / gjbin_addmul1u /
-//  gjbin_submul_ret / gjbin_lehmer2_eq / gjbin_lehmer2_add_eq).
+// Bound handlers call production myriad low-level primitives directly
+// (myriad_add_n / myriad_sub_n / myriad_mul_1 / myriad_addmul1u /
+//  myriad_submul_ret / myriad_lehmer2_eq / myriad_lehmer2_add_eq).
 // Reference handlers are the C++ oracle loops used by v0.1.
 // ============================================================================
 namespace detail {
@@ -974,7 +974,7 @@ inline void mAddBound(VM &vm, const Instr &in) {
         std::vector<u64> aa(n, 0), bb(n, 0), rr(n + 1, 0);
         for (size_t i = 0; i < a.size(); i++) aa[i] = a[i];
         for (size_t i = 0; i < b.size(); i++) bb[i] = b[i];
-        u64 c = gjbin::gjbin_add_n(rr.data(), aa.data(), bb.data(), n);
+        u64 c = myriad::myriad_add_n(rr.data(), aa.data(), bb.data(), n);
         rr[n] = c;
         trim(rr); r.swap(rr);
         vm.cf = (c != 0);
@@ -995,7 +995,7 @@ inline void mSubBound(VM &vm, const Instr &in) {
         std::vector<u64> aa(n, 0), bb(n, 0), rr(n, 0);
         for (size_t i = 0; i < a.size(); i++) aa[i] = a[i];
         for (size_t i = 0; i < b.size(); i++) bb[i] = b[i];
-        u64 br = gjbin::gjbin_sub_n(rr.data(), aa.data(), bb.data(), n);
+        u64 br = myriad::myriad_sub_n(rr.data(), aa.data(), bb.data(), n);
         trim(rr); r.swap(rr);
         vm.ok = (br == 0); vm.cf = (br != 0);
     } else { vm.ok = true; vm.cf = false; }
@@ -1013,7 +1013,7 @@ inline void mMul1Bound(VM &vm, const Instr &in) {
     std::vector<u64> r;
     if (!a.empty() && k) {
         std::vector<u64> rr(a.size() + 1, 0);
-        u64 c = gjbin::gjbin_mul_1(rr.data(), a.data(), a.size(), k);
+        u64 c = myriad::myriad_mul_1(rr.data(), a.data(), a.size(), k);
         rr[a.size()] = c;
         trim(rr); r.swap(rr);
     }
@@ -1035,7 +1035,7 @@ inline void mAddmul1Bound(VM &vm, const Instr &in) {
         size_t L = a.size() > (b.size() + 1) ? a.size() : (b.size() + 1);
         std::vector<u64> rr(L + 2, 0);
         for (size_t i = 0; i < a.size(); i++) rr[i] = a[i];
-        u64 c = gjbin::gjbin_addmul1u(rr.data(), b.data(), b.size(), k);
+        u64 c = myriad::myriad_addmul1u(rr.data(), b.data(), b.size(), k);
         size_t pos = b.size();
         u128 z = (u128)rr[pos] + c; rr[pos] = (u64)z;
         u64 cy = (u64)(z >> 64); pos++;
@@ -1068,7 +1068,7 @@ inline void mSubmul1Bound(VM &vm, const Instr &in) {
         size_t n = a.size() > (b.size() + 1) ? a.size() : (b.size() + 1);
         std::vector<u64> rr(n + 1, 0);
         for (size_t i = 0; i < a.size(); i++) rr[i] = a[i];
-        u64 br = gjbin::gjbin_submul_ret(rr.data(), b.data(), b.size(), k);
+        u64 br = myriad::myriad_submul_ret(rr.data(), b.data(), b.size(), k);
         u64 v = rr[b.size()]; rr[b.size()] = v - br; bool bw = (v < br);
         size_t pos = b.size() + 1;
         while (bw && pos < n) {
@@ -1101,8 +1101,8 @@ inline void mLehmerH(VM &vm, const Instr &in) {
         if (n) {
             std::vector<u64> tx(n + 1, 0), ty(n + 1, 0);
             rok = addMode
-                ? gjbin::gjbin_lehmer2_add_eq(tx.data(), ty.data(), x.data(), y.data(), n, vm.s[8], vm.s[9], vm.s[10], vm.s[11])
-                : gjbin::gjbin_lehmer2_eq(tx.data(), ty.data(), x.data(), y.data(), n, vm.s[8], vm.s[9], vm.s[10], vm.s[11]);
+                ? myriad::myriad_lehmer2_add_eq(tx.data(), ty.data(), x.data(), y.data(), n, vm.s[8], vm.s[9], vm.s[10], vm.s[11])
+                : myriad::myriad_lehmer2_eq(tx.data(), ty.data(), x.data(), y.data(), n, vm.s[8], vm.s[9], vm.s[10], vm.s[11]);
             ox = tx; oy = ty; trim(ox); trim(oy);
         } else rok = 1;
         if (in.op == OP_MLEH2 || in.op == OP_MLEH2ADD) vm.stat.bindLehmer++;

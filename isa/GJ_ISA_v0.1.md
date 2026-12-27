@@ -1,11 +1,11 @@
 # GJ-ISA v0.1 专属指令集规格与原型
 
-面向 `dashu_bin.h` 的软件指令集原型（未修改生产头）。
+面向 `myriad.h` 的软件指令集原型（未修改生产头）。
 实现文件：`gj_isa.h`（编码器/解码器/文本汇编器/参考 VM），自测：`gj_isa_test.cpp`。
 
 > 定位说明：v0.1 是**可运行、可对拍的库级字节码 ISA**，先把寄存器模型、编码、语义和 BigInt 通路固定下来；
 > 现有生产头里的 `mul`/`gcd`/`egcd`/`modInverse`/`powMod`/`nextPrime` 已可直接被 `B*` 指令调用。
-> 专用低位汇编（`gjbin_mul_1`/`addmul1u`/`submul_ret`/r6 融合 `lehmer2_eq`）与并行/NTT/Lehmer 指令是 v0.2 绑定项，本文明确标为“未实现/预留”，不冒充已有。
+> 专用低位汇编（`myriad_mul_1`/`addmul1u`/`submul_ret`/r6 融合 `lehmer2_eq`）与并行/NTT/Lehmer 指令是 v0.2 绑定项，本文明确标为“未实现/预留”，不冒充已有。
 
 ## 1. 机器模型
 
@@ -15,7 +15,7 @@
 - **三域寄存器**（各 16 个，编号 0..15）：
   - `s0..s15`：64 位无符号标量；
   - `m0..m15`：二进制 limb 缓冲，base 2^64 小端，规范化为去掉高位 0 limb（0 为空向量）；
-  - `b0..b15`：库的 `gjbin::BigInt` 对象。
+  - `b0..b15`：库的 `myriad::BigInt` 对象。
 - **标志位**：`ZF`（结果为零/比较相等）、`CF`（进位/借位/比较小于）、`OK`（最近一次带状态操作是否成功）、`halted`。
 - **文本汇编语法**：每条指令一行；`;` 起注释；标签 `name:` 可单独成行或放在指令前；寄存器写作 `sN`/`mN`/`bN`；十进制或 `0x` 立即数；`bld` 的字符串用双引号。
 - **示例**：
@@ -93,18 +93,18 @@
 |---|---|---|---|
 | 0x30 | `bld` | bD, imm=字符串池下标 | 由十进制字符串构造 `BigInt` |
 | 0x31 | `bmov` | bD,bA | 复制 |
-| 0x32 | `badd` | bD,bA,bB | `gjbin::add` |
-| 0x33 | `bsub` | bD,bA,bB | `gjbin::sub` |
-| 0x34 | `bmul` | bD,bA,bB | `gjbin::mul`（大操作数自动走库内 Toom/NTT 及并行路径） |
-| 0x35 | `bdiv` | bD,bA,bB | `gjbin::div` |
-| 0x36 | `bmod` | bD,bA,bB | `gjbin::mod` |
-| 0x37 | `bdivmod` | bQ,bR,bA,bB | `gjbin::divmod` |
-| 0x38 | `bgcd` | bD,bA,bB | `gjbin::gcd`（Lehmer 路径） |
-| 0x39 | `begcd` | bG,bX,bY,bA,bB | `gjbin::egcd(A,B,X,Y)`，结果 G |
-| 0x3A | `bmodinv` | bInv,bA,bM | `gjbin::modInverse`；OK/ZF=成功 |
-| 0x3B | `bpowmod` | bR,bA,bE,bM | `gjbin::powMod` |
-| 0x3C | `bisprime` | sD,bA | `gjbin::isProbablePrime(A,25)` → 0/1 |
-| 0x3D | `bnextprime` | bD,bA | `gjbin::nextPrime` |
+| 0x32 | `badd` | bD,bA,bB | `myriad::add` |
+| 0x33 | `bsub` | bD,bA,bB | `myriad::sub` |
+| 0x34 | `bmul` | bD,bA,bB | `myriad::mul`（大操作数自动走库内 Toom/NTT 及并行路径） |
+| 0x35 | `bdiv` | bD,bA,bB | `myriad::div` |
+| 0x36 | `bmod` | bD,bA,bB | `myriad::mod` |
+| 0x37 | `bdivmod` | bQ,bR,bA,bB | `myriad::divmod` |
+| 0x38 | `bgcd` | bD,bA,bB | `myriad::gcd`（Lehmer 路径） |
+| 0x39 | `begcd` | bG,bX,bY,bA,bB | `myriad::egcd(A,B,X,Y)`，结果 G |
+| 0x3A | `bmodinv` | bInv,bA,bM | `myriad::modInverse`；OK/ZF=成功 |
+| 0x3B | `bpowmod` | bR,bA,bE,bM | `myriad::powMod` |
+| 0x3C | `bisprime` | sD,bA | `myriad::isProbablePrime(A,25)` → 0/1 |
+| 0x3D | `bnextprime` | bD,bA | `myriad::nextPrime` |
 
 ## 3. 已实现的验证（本机，2026-12-21）
 
@@ -118,14 +118,14 @@ g++ -O2 -std=c++14 -I.. gj_isa_test.cpp -o _gj_isa_test.exe
 1. **编码往返**：34 条 + 27 条指令逐条 `encode`→`decode` 位域一致。
 2. **标量/limb**：`mul/mulhi/udivmod`；构造 `m0=5·2^64+7`，经 `mshl/madd/mmul1/maddmul1/msubmul1/mbitlen/mshr/mgetbit/mcmp` 验证输出 `68,15,35,18446744073709551595,1`，limb 为 `[7,5]` 与 `[21,15]`，借位标志正确。
 3. **跳转循环**：10! 输出 `3628800`。
-4. **BigInt**：`badd/bmul/bgcd/begcd` 并用 `a·x+b·y` 反验（输出与宿主 `gjbin` 计算逐项一致），`bmodinv(3,17)=6`，`bpowmod(3,10,17)=8`，`bisprime(1000000007)=1`，`bnextprime(1000000007)=1000000009`。
+4. **BigInt**：`badd/bmul/bgcd/begcd` 并用 `a·x+b·y` 反验（输出与宿主 `myriad` 计算逐项一致），`bmodinv(3,17)=6`，`bpowmod(3,10,17)=8`，`bisprime(1000000007)=1`，`bnextprime(1000000007)=1000000009`。
 
 ## 4. 明确未实现 / 边界
 
 - 目前只有**内存中的文本汇编器**，没有 `.gjb` 二进制文件读写；`imm16` 限制代码/池各 ≤65535。
-- `m` 指令是**语义参考实现**（C++ 循环），还没有下沉到库的 `gjbin_add_n`/`gjbin_mul_1`/`gjbin_addmul1u`/`gjbin_submul_ret`/r6 `gjbin_lehmer2_eq/add_eq`。
+- `m` 指令是**语义参考实现**（C++ 循环），还没有下沉到库的 `myriad_add_n`/`myriad_mul_1`/`myriad_addmul1u`/`myriad_submul_ret`/r6 `myriad_lehmer2_eq/add_eq`。
 - 没有独立的并行/NTT/CRT/Lehmer 指令；`B*` 指令走生产库现有函数，因此大数乘法会自动使用库内并行（这是库自带的，不是本原型新增的）。
-- 未改 `dashu_bin.h` production header；无性能宣称，本版本目标是“指令集定义 + 可执行语义 + 正确性对拍”。
+- 未改 `myriad.h` production header；无性能宣称，本版本目标是“指令集定义 + 可执行语义 + 正确性对拍”。
 
 ## 5. v0.2 预留扩展方向（未实现，不占已实现 opcode）
 
@@ -136,7 +136,7 @@ g++ -O2 -std=c++14 -I.. gj_isa_test.cpp -o _gj_isa_test.exe
 | 0x42 | `bcrt3` | 3 模数 CRT 重组（对应 `todec_5k` 的 I/O 加速器） |
 | 0x43 | `blehstep` | Lehmer 窗口一步，对应 r6 融合 `lehmer2_eq/add_eq` |
 | 0x44 | `bpar` | 并行域标记 / `GJ_NTT::cpuParFor` 派发 |
-| 0x45 | `blowaddmul` | 直接绑定 `gjbin_addmul1u` / `gjbin_submul_ret` |
+| 0x45 | `blowaddmul` | 直接绑定 `myriad_addmul1u` / `myriad_submul_ret` |
 | 0x46 | `bstat` | 读取步骤计数/系数更新/乘加次数计数 |
 
 接口约定：`v0.2` 只新增 opcode，不改动 v0.1 已有编码与寄存器布局；所有扩展指令保持“显式绑定库实现，失败回退通用路径”的规则。

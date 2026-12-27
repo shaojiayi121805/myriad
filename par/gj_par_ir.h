@@ -1,6 +1,6 @@
 // GJ-PAR v0.5 - IR adapter: consumes gjir "parallel" attribute on bigint.mul
 // and dispatches to parallel Karatsuba on binary limbs. Optional: define
-// GJ_PAR_NO_IR for portable scheduler/core tests without dashu_bin.
+// GJ_PAR_NO_IR for portable scheduler/core tests without myriad.
 #ifndef GJ_PAR_IR_H
 #define GJ_PAR_IR_H
 
@@ -72,7 +72,7 @@ struct IrParallelReport {
 // PAR-02: parallel lowering/execution driven by IR [parallel] annotations.
 // Only single-block, parameterless functions with bigint.const/add/sub/mul/ret
 // are accepted; this is the host parallel execution path, not a bytecode change.
-inline gjbin::BigInt evalModuleParallel(const gjir::Module &m, const std::string &funcName,
+inline myriad::BigInt evalModuleParallel(const gjir::Module &m, const std::string &funcName,
                                         ParallelContext &ctx, IrParallelReport &report,
                                         std::string &err) {
     const gjir::Function *fn = nullptr;
@@ -93,13 +93,13 @@ inline gjbin::BigInt evalModuleParallel(const gjir::Module &m, const std::string
     }
     const gjir::Block &b = fn->blocks[0];
     try {
-        std::map<std::string, gjbin::BigInt> consts;
+        std::map<std::string, myriad::BigInt> consts;
         for (const auto &c : m.consts) {
-            if (c.type == gjir::Type::BigInt) consts[c.name] = gjbin::BigInt(c.literal);
+            if (c.type == gjir::Type::BigInt) consts[c.name] = myriad::BigInt(c.literal);
             else throw std::runtime_error("par-eval: unsupported constant type for " + c.name);
         }
-        std::map<std::string, gjbin::BigInt> vals;
-        auto get = [&](const std::string &tok) -> gjbin::BigInt {
+        std::map<std::string, myriad::BigInt> vals;
+        auto get = [&](const std::string &tok) -> myriad::BigInt {
             if (!tok.empty() && tok[0] == '@') {
                 auto it = consts.find(tok);
                 if (it == consts.end()) throw std::runtime_error("undefined constant " + tok);
@@ -115,14 +115,14 @@ inline gjbin::BigInt evalModuleParallel(const gjir::Module &m, const std::string
                 return get(in.args[0]);
             }
             if (in.op == "bigint.const") {
-                vals[in.result] = gjbin::BigInt(in.args.at(0));
+                vals[in.result] = myriad::BigInt(in.args.at(0));
             } else if (in.op == "bigint.add") {
-                vals[in.result] = gjbin::add(get(in.args[0]), get(in.args[1]));
+                vals[in.result] = myriad::add(get(in.args[0]), get(in.args[1]));
             } else if (in.op == "bigint.sub") {
-                vals[in.result] = gjbin::sub(get(in.args[0]), get(in.args[1]));
+                vals[in.result] = myriad::sub(get(in.args[0]), get(in.args[1]));
             } else if (in.op == "bigint.mul") {
-                gjbin::BigInt a = get(in.args[0]);
-                gjbin::BigInt c = get(in.args[1]);
+                myriad::BigInt a = get(in.args[0]);
+                myriad::BigInt c = get(in.args[1]);
                 ++report.multiplications;
                 if (gjir::hasAttr(in, "parallel")) {
                     Limbs la = limbsFromDec(a.toDec());
@@ -131,9 +131,9 @@ inline gjbin::BigInt evalModuleParallel(const gjir::Module &m, const std::string
                     Limbs r = karatsubaParallel(la, lb, ctx);
                     if (threads > 1) ++report.parallelMul;
                     else ++report.serialMul;
-                    vals[in.result] = gjbin::BigInt(decFromLimbs(r));
+                    vals[in.result] = myriad::BigInt(decFromLimbs(r));
                 } else {
-                    vals[in.result] = gjbin::mul(a, c);
+                    vals[in.result] = myriad::mul(a, c);
                     ++report.serialMul;
                 }
             } else {

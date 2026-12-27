@@ -117,7 +117,7 @@ static void benchMul(std::vector<Row> &rows) {
         bool okI = eqVec(interp.vm.m[0], want);
         double nsI = time_ns([&]() { interp.runOnce(); });
         addRow(rows, "mul", n, "interp", nsI, okI ? "OK" : "MISMATCH",
-               "VM jschool, policy=Off -> reference gjbin_mul_basecase");
+               "VM jschool, policy=Off -> reference myriad_mul_basecase");
 
         VmRunner jit("jschool m0, m1, m2\nhalt\n");
         jit.vm.jit.setPolicy(JitPolicy::Auto);
@@ -131,14 +131,14 @@ static void benchMul(std::vector<Row> &rows) {
                                    : "VM jschool, JIT unsupported -> interpreter fallback");
 
         std::vector<u64> r(2 * (size_t)n + 2, 0);
-        gjbin::gjbin_mul_basecase(r.data(), a.data(), n, b.data(), n);
+        myriad::myriad_mul_basecase(r.data(), a.data(), n, b.data(), n);
         r.resize(2 * (size_t)n);
         bool okG = eqVec(r, wantFull);
         double nsG = time_ns([&]() {
-            gjbin::gjbin_mul_basecase(r.data(), a.data(), n, b.data(), n);
+            myriad::myriad_mul_basecase(r.data(), a.data(), n, b.data(), n);
             g_sink ^= r[0] ^ r[(size_t)n - 1] ^ r[2 * (size_t)n - 1];
         });
-        addRow(rows, "mul", n, "gjbin_mul_basecase", nsG, okG ? "OK" : "MISMATCH", "raw preallocated buffers (no VM/alloc)");
+        addRow(rows, "mul", n, "myriad_mul_basecase", nsG, okG ? "OK" : "MISMATCH", "raw preallocated buffers (no VM/alloc)");
 
         std::vector<u64> gr(2 * (size_t)n + 2, 0);
         __gmpn_mul_basecase(gr.data(), (const mp_limb_t *)a.data(), (mp_size_t)n,
@@ -173,7 +173,7 @@ static void benchAddc(std::vector<Row> &rows) {
         for (int i = 0; i < n; i++) a[i] = rnd64();
         for (int i = 0; i < n; i++) b[i] = rnd64();
         a[n - 1] |= 1ULL << 63; b[n - 1] |= 1ULL << 63;
-        // Keep result within n limbs for gjbin_add_n / mpn_add_n equivalence: make top limbs small.
+        // Keep result within n limbs for myriad_add_n / mpn_add_n equivalence: make top limbs small.
         a[n - 1] = rnd64() & ((1ULL << 32) - 1); b[n - 1] = rnd64() & ((1ULL << 32) - 1);
         std::vector<u64> want; bool wantC = false;
         gjisa::detail::addcRef(a, b, false, want, wantC);
@@ -202,13 +202,13 @@ static void benchAddc(std::vector<Row> &rows) {
                                    : "VM jaddc, JIT unsupported -> interpreter fallback");
 
         std::vector<u64> r((size_t)n, 0);
-        u64 cg = gjbin::gjbin_add_n(r.data(), a.data(), b.data(), (size_t)n);
+        u64 cg = myriad::myriad_add_n(r.data(), a.data(), b.data(), (size_t)n);
         bool okG = eqVec(r, wantFull) && ((cg != 0) == wantC);
         double nsG = time_ns([&]() {
-            u64 c = gjbin::gjbin_add_n(r.data(), a.data(), b.data(), (size_t)n);
+            u64 c = myriad::myriad_add_n(r.data(), a.data(), b.data(), (size_t)n);
             g_sink ^= c ^ r[0] ^ r[(size_t)n - 1];
         });
-        addRow(rows, "addc", n, "gjbin_add_n", nsG, okG ? "OK" : "MISMATCH", "raw preallocated buffers (no VM/alloc)");
+        addRow(rows, "addc", n, "myriad_add_n", nsG, okG ? "OK" : "MISMATCH", "raw preallocated buffers (no VM/alloc)");
 
         std::vector<u64> gr((size_t)n + 1, 0);
         mp_limb_t cm = mpn_add_n((mp_limb_t *)gr.data(), (const mp_limb_t *)a.data(), (const mp_limb_t *)b.data(), (mp_size_t)n);

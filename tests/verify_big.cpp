@@ -1,7 +1,7 @@
 // BigInt 层正确性回归：native mul/sqr vs GMP mpz，随机 + 边界。
-// 编译: g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_big.cpp $GMP_PREFIX/lib/libgmp.a -o verify_big.exe
+// 编译: g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_big.cpp $GMP_PREFIX/lib/libgmp.a -o verify_big.exe
 #include <gmp.h>
-#include "dashu_bin.h"
+#include "myriad.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace gjbin;
+using namespace myriad;
 
 static std::string rndDigits(size_t n, unsigned long long seed) {
     std::mt19937_64 g(seed);

@@ -1,17 +1,17 @@
 // 随机对拍：BigRat / BigFloat 对 GMP mpq 精确参考。
 // 编译：
-//   g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 ^
+//   g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 ^
 //       -I<head_dir> -I $GMP_PREFIX/include random_gmp_test.cpp ^
 //       $GMP_PREFIX/lib/libgmp.a -o random_gmp_test.exe
 #include <gmp.h>
-#include "dashu_bin.h"
+#include "myriad.h"
 #include <cstring>
 #include <iostream>
 #include <random>
 #include <string>
 #include <vector>
 
-using namespace gjbin;
+using namespace myriad;
 
 struct Mpz {
     mpz_t z;
@@ -32,7 +32,7 @@ static int checks = 0, fails = 0;
 
 static void bigToMpz(const BigInt &x, mpz_t out) {
     if (x.d.empty()) mpz_set_ui(out, 0);
-    else mpz_import(out, x.d.size(), -1, sizeof(gjbin::u64), 0, 0, x.d.data());
+    else mpz_import(out, x.d.size(), -1, sizeof(myriad::u64), 0, 0, x.d.data());
     if (x.neg && !x.d.empty()) mpz_neg(out, out);
 }
 

@@ -7,9 +7,9 @@
 ### 0.1 测试环境
 
 - **CPU 基准**：Intel Core i5-12600KF，Windows x64，MinGW-w64 g++ 16.2.0，GMP 6.2.1。
-  - 单核构建参数：`-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1`。
-  - 线程池构建：省略 `-DGJBIN_DISABLE_PAR=1`，默认使用 16 个逻辑线程（SpinPool `MAXW=4`）；可用环境变量 `GJBIN_THREADS` 限制线程数。
-- **GPU 基准**：NVIDIA GeForce RTX 5060，8123 MiB 显存，计算能力 12.0（`sm_120`），30 SM；驱动 621.47；CUDA Toolkit 13.4.92；MSVC 14.44 主机编译器搭配 g++ 16.2.0 调用方。后端为 `dashu_bin_cuda.cu` 的 3 素数 NTT + Garner CRT 实现，未使用 Tensor Core、INT8 或 FP16。
+  - 单核构建参数：`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`。
+  - 线程池构建：省略 `-DMYRIAD_DISABLE_PAR=1`，默认使用 16 个逻辑线程（SpinPool `MAXW=4`）；可用环境变量 `MYRIAD_THREADS` 限制线程数。
+- **GPU 基准**：NVIDIA GeForce RTX 5060，8123 MiB 显存，计算能力 12.0（`sm_120`），30 SM；驱动 621.47；CUDA Toolkit 13.4.92；MSVC 14.44 主机编译器搭配 g++ 16.2.0 调用方。后端为 `myriad_cuda.cu` 的 3 素数 NTT + Garner CRT 实现，未使用 Tensor Core、INT8 或 FP16。
 - **数据版本**：单核、线程池、中档探针数据来自发布前默认二进制内核的最新记录；BigFloat A/B 数据来自大数优化分支中 `step04 -> step05a` 的最新记录。统一主头文件合并了这些改动并重新运行了功能测试，但**尚未在统一头上重跑全部性能基准**。因此这些数据代表“各改动最新实测”，不能当作统一头在完全相同构建下的逐项复跑结果。
 
 ### 0.2 读表约定
@@ -21,7 +21,7 @@
 
 ### 0.3 关于原始日志的两点说明
 
-1. `cpu_serial_vs_gmp.log` 与 `cpu_parallel_vs_gmp.log` 首行原来由旧版基准程序硬编码为 `threads=1|GJBIN_DISABLE_PAR=1`。`bench_final.cpp` 已修正为按实际编译宏输出 `parallel=...`；但**已归档的原始日志未改写**。其中并行日志实际来自未定义 `GJBIN_DISABLE_PAR` 的线程池构建（与同环境并行结果一致）。
+1. `cpu_serial_vs_gmp.log` 与 `cpu_parallel_vs_gmp.log` 首行原来由旧版基准程序硬编码为 `threads=1|GJBIN_DISABLE_PAR=1`（这是改名前旧宏名的历史记录，对应现在的 `MYRIAD_DISABLE_PAR`）。`bench_final.cpp` 已修正为按实际编译宏输出 `parallel=...`；但**已归档的原始日志未改写**。其中并行日志实际来自未定义 `MYRIAD_DISABLE_PAR` 的线程池构建（与同环境并行结果一致）。
 2. `bigfloat_step05a_ab.log` 的逐轮原始 stdout 所在临时目录在后续清理中丢失；仓库中该文件是按当轮终端输出汇总落盘的记录，已注明这一点。
 
 ## 1. CPU 单核单线程对比 GMP 6.2.1
@@ -103,7 +103,7 @@
 
 ## 4. BigFloat 精度 50 / 200 的 A/B
 
-来源：`benchmarks/results/bigfloat_step05a_ab.log`（CSV：`bigfloat_step05a.csv`）。固定口径 `-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1`，绑核 `GJ_CORE=6`（避开逻辑核 8 的 GMP 采样线），7 轮交替，每轮分别运行旧版 `base` 与候选 `cand`。
+来源：`benchmarks/results/bigfloat_step05a_ab.log`（CSV：`bigfloat_step05a.csv`）。固定口径 `-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，绑核 `GJ_CORE=6`（避开逻辑核 8 的 GMP 采样线），7 轮交替，每轮分别运行旧版 `base` 与候选 `cand`。
 
 | 负载 | 改造前 µs | 最新 µs | 变化 | GMP µs | 改造前 / GMP | 最新 / GMP | 胜轮 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -124,7 +124,7 @@
 
 ## 5. 36 进制解析/输出最新 A/B
 
-来源：`benchmarks/results/parse_base36_ab.log`。口径：`main 54C4 -> parse leaf5 AF00`，固定 `-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1`，绑核 `GJ_CPU_MASK=4`（CPU2），7 轮交替。
+来源：`benchmarks/results/parse_base36_ab.log`。口径：`main 54C4 -> parse leaf5 AF00`，固定 `-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，绑核 `GJ_CPU_MASK=4`（CPU2），7 轮交替。
 
 | 用例 | base 中位 µs | 候选中位 µs | 变化 | 候选胜轮 |
 |---|---:|---:|---:|---:|
@@ -185,7 +185,7 @@
 
 ## 8. 功能与对拍测试汇总（统一主头文件）
 
-统一主头文件（发布版本，含最新注释修改）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1` 下的实际运行结果，原始日志见 `tests/logs/unified_*.log` 与 `tests/logs/unified_summary.json`：
+统一主头文件（发布版本，含最新注释修改）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1` 下的实际运行结果，原始日志见 `tests/logs/unified_*.log` 与 `tests/logs/unified_summary.json`：
 
 | 程序 | 结果 |
 |---|---|

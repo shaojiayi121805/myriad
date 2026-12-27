@@ -1,7 +1,7 @@
 #include <iostream>
-#include "dashu_bin.h"
+#include "myriad.h"
 
-using namespace gjbin;
+using namespace myriad;
 
 int main() {
     // BigInt: arbitrary-precision integer

@@ -1,7 +1,7 @@
 // GJ-HAL v0.4: unified limb-primitive hardware abstraction layer (L1).
 // - Pure functional limb API: r/a/b/n + carry/borrow return, no VM state.
 // - Backends: scalar reference, x86-64 base asm, BMI2+ADX (GJ-ASM), AVX2
-//   (gjbin adapter), AVX-512 (independent 64-bit limb kernels + 52-bit IFMA
+//   (myriad adapter), AVX-512 (independent 64-bit limb kernels + 52-bit IFMA
 //   digit kernels), ARM64 NEON (independent 64-bit limb kernels).
 // - Runtime detection + forced switch: auto|scalar|avx2|avx512|bmi2adx|base|neon.
 //   Unknown values and unavailable backends fall back to auto; never crash.
@@ -447,7 +447,7 @@ inline u64 ifma52_addmul_1(u64 *r, const u64 *a, std::size_t n, u64 c) {
 #endif
 
 // ---------------- AVX-512 64-bit limb kernels ----------------
-// Independent 64-bit limb path (does not reuse the AVX2/gjbin provider).
+// Independent 64-bit limb path (does not reuse the AVX2/myriad provider).
 // AVX-512 has no 64x64->128 vector multiply, so 64x64->128 products are
 // built from four 32x32->64 vpmuludq products per qword lane (8 lanes at a
 // time), then the dependent carry/borrow chain is propagated in order.
@@ -906,7 +906,7 @@ inline Ops bmi2AdxOps() {
 }
 #endif
 
-// Global provider for AVX2/gjbin (set once by selectBackend when provided).
+// Global provider for AVX2/myriad (set once by selectBackend when provided).
 inline Ops &extAvx2Ops() {
     static Ops o = scalarOps();
     return o;
@@ -1046,7 +1046,7 @@ inline Hal makeHalFromSelection(Selection sel, const Capabilities &c, const Ops 
         return h;
     }
     if (sel.id == BackendId::Avx512Ifma) {
-        // AVX-512 64-bit path is self-contained; never reuse the AVX2/gjbin provider.
+        // AVX-512 64-bit path is self-contained; never reuse the AVX2/myriad provider.
 #if GJ_HAL_X86
         h.ops = detail::avx512Ops();
 #else
@@ -1095,7 +1095,7 @@ inline Hal makeHalFromSelection(Selection sel, const Capabilities &c, const Ops 
     return h;
 }
 
-// Public selector. avx2Provider supplies AVX2 add/sub/mul adapters (gjbin on x86_64).
+// Public selector. avx2Provider supplies AVX2 add/sub/mul adapters (myriad on x86_64).
 inline Selection selectBackend(const char *requested, const Capabilities &c, const Ops *avx2Provider) {
     return resolveSelection(requested, c, avx2Provider != nullptr);
 }

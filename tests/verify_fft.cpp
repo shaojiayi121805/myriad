@@ -1,14 +1,14 @@
 // 校验 FFT 裸路径在扫描各尺寸下与 GMP 逐 limb 一致（含 18-bit/N=8192 区间）。
-// 编译: g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_fft.cpp $GMP_PREFIX/lib/libgmp.a -o verify_fft.exe
+// 编译: g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_fft.cpp $GMP_PREFIX/lib/libgmp.a -o verify_fft.exe
 #include <gmp.h>
-#include "dashu_bin.h"
+#include "myriad.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <vector>
 
-using namespace gjbin;
+using namespace myriad;
 
 static bool eqMpz(const u64 *x, size_t xn, mpz_srcptr z) {
     long sz = z->_mp_size;

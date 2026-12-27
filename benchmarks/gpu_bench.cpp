@@ -1,10 +1,10 @@
-// GPU backend harness for the gjbin_cuda_* C ABI backend (dashu_bin_cuda.dll).
+// GPU backend harness for the myriad_cuda_* C ABI backend (myriad_cuda.dll).
 // Two reporting tracks (kept separate):
 //   (1) single-call latency: one multiplication, full H2D + kernel + D2H + host CRT;
 //   (2) batch throughput: many independent multiplications via Gpu::MulBatch.
-// CPU references: in-process gjbin mul (default build = thread pool; serial build = -DGJBIN_DISABLE_PAR=1)
+// CPU references: in-process myriad mul (default build = thread pool; serial build = -DMYRIAD_DISABLE_PAR=1)
 // and single-thread GMP mpz_mul. Correctness is cross-checked limb-by-limb and against GMP.
-#include "dashu_bin.h"
+#include "myriad.h"
 #include <gmp.h>
 #include <chrono>
 #include <cstdio>
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-using namespace gjbin;
+using namespace myriad;
 
 static std::string rndDigits(size_t n, unsigned long long seed) {
     std::mt19937_64 g(seed);

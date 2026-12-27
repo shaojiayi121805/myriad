@@ -11,27 +11,27 @@
 
 ```bash
 # 基础测试（以单线程口径为例）
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . tests/test_basic.cpp -o test_basic
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_basic.cpp -o test_basic
 ./test_basic
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . tests/test_bigtypes.cpp -o test_bigtypes
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_bigtypes.cpp -o test_bigtypes
 ./test_bigtypes
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . tests/verify_big.cpp -o verify_big
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/verify_big.cpp -o verify_big
 ./verify_big
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . tests/verify_fft.cpp -o verify_fft
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/verify_fft.cpp -o verify_fft
 ./verify_fft
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . tests/verify_radix.cpp -o verify_radix
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/verify_radix.cpp -o verify_radix
 ./verify_radix
 
 # 需要 GMP（把 $GMP_PREFIX 换成本机 GMP 安装前缀）
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . \
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
     -I "$GMP_PREFIX/include" tests/random_gmp_test.cpp "$GMP_PREFIX/lib/libgmp.a" -o random_gmp_test
 ./random_gmp_test
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . \
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
     -I "$GMP_PREFIX/include" tests/verify_small.cpp "$GMP_PREFIX/lib/libgmp.a" -o verify_small
 ./verify_small
 
@@ -53,7 +53,7 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . \
 
 额外构建冒烟：
 
-- 默认并行构建（不加 `-DGJBIN_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）。
+- 默认并行构建（不加 `-DMYRIAD_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）。
 - `-DGJ_DISABLE_WIN_ASM=1` 运行 `test_basic`：通过（15 checks）。
 - `-DGJ_DECIMAL_KERNEL=1` 运行 `test_basic`：**编译失败**（实验性十进制内核不提供 `addSmallInPlace` / `toHex` 等接口），日志见 `tests/logs/unified_test_basic_decimal.build.log`。
 
@@ -63,9 +63,9 @@ g++ 16.2.0 在 `-O2` 下会对头文件内 `powModWithCtxTo` 的一段 `memcpy` 
 
 ## 基准程序
 
-- `benchmarks/bench_final.cpp`：目标负载 4 轮交替基准（本库 vs GMP）；串行构建加 `-DGJBIN_DISABLE_PAR=1`，线程池构建省略该宏。需要 GMP 与 `benchmarks/gmp_c_hotpath.h`。
+- `benchmarks/bench_final.cpp`：目标负载 4 轮交替基准（本库 vs GMP）；串行构建加 `-DMYRIAD_DISABLE_PAR=1`，线程池构建省略该宏。需要 GMP 与 `benchmarks/gmp_c_hotpath.h`。
 - `benchmarks/bench_gmp_base.cpp`：GMP 基线采样程序。
 - `benchmarks/bench_highlevel_gmp.cpp`：高层类型 (BigRat/BigFloat) 与 GMP 的对比基准。
-- `benchmarks/gpu_bench.cpp`：GPU 单次延迟与批量吞吐基准；需要 `dashu_bin_cuda.cu` 编译出的动态库及 GMP。
+- `benchmarks/gpu_bench.cpp`：GPU 单次延迟与批量吞吐基准；需要 `myriad_cuda.cu` 编译出的动态库及 GMP。
 
 完整数据与口径见 [BENCHMARKS.md](BENCHMARKS.md)。

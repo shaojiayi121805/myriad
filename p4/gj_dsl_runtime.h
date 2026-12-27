@@ -25,7 +25,7 @@
 
 namespace gjrt {
 
-using BigInt = gjbin::BigInt;
+using BigInt = myriad::BigInt;
 
 // Explicit flat-frame limits. Register indices and packed FlatOp operands are
 // 16-bit fields, so 65535 is the natural hard ceiling. These guards run before
@@ -119,7 +119,7 @@ inline void rt_add(JitCtx *c, uint64_t p) noexcept {
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
         uint16_t b = (uint16_t)((p >> 32) & 0xffffu);
-        gjbin::addTo(r[dst], r[a], r[b]);
+        myriad::addTo(r[dst], r[a], r[b]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -130,7 +130,7 @@ inline void rt_sub(JitCtx *c, uint64_t p) noexcept {
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
         uint16_t b = (uint16_t)((p >> 32) & 0xffffu);
-        gjbin::subTo(r[dst], r[a], r[b]);
+        myriad::subTo(r[dst], r[a], r[b]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -141,7 +141,7 @@ inline void rt_mul(JitCtx *c, uint64_t p) noexcept {
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
         uint16_t b = (uint16_t)((p >> 32) & 0xffffu);
-        gjbin::mulTo(r[dst], r[a], r[b]);
+        myriad::mulTo(r[dst], r[a], r[b]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -151,7 +151,7 @@ inline void rt_neg(JitCtx *c, uint64_t p) noexcept {
         std::vector<BigInt> &r = *c->regs;
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
-        gjbin::negTo(r[dst], r[a]);
+        myriad::negTo(r[dst], r[a]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -166,8 +166,8 @@ inline void rt_muliaddSlow(JitCtx *c, uint64_t p, uint64_t mul, uint64_t add) no
         std::vector<BigInt> &r = *c->regs;
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
-        BigInt t = gjbin::mulSmall(r[a], mul);
-        t = gjbin::addSmall(t, add);
+        BigInt t = myriad::mulSmall(r[a], mul);
+        t = myriad::addSmall(t, add);
         r[dst] = std::move(t);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
@@ -196,7 +196,7 @@ inline void rt_powmod(JitCtx *c, uint64_t p) noexcept {
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
         uint16_t b = (uint16_t)((p >> 32) & 0xffffu);
         uint16_t m = (uint16_t)((p >> 48) & 0xffffu);
-        gjbin::powModTo(r[dst], r[a], r[b], r[m]);
+        myriad::powModTo(r[dst], r[a], r[b], r[m]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -212,7 +212,7 @@ inline void rt_powmodConst(JitCtx *c, uint64_t p) noexcept {
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
         uint16_t b = (uint16_t)((p >> 32) & 0xffffu);
         uint16_t m = (uint16_t)((p >> 48) & 0xffffu);
-        gjbin::powModTo(r[dst], cs[a], cs[b], cs[m]);
+        myriad::powModTo(r[dst], cs[a], cs[b], cs[m]);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -230,7 +230,7 @@ inline void rt_addi(JitCtx *c, uint64_t p, uint64_t imm) noexcept {
                 return;
             }
         }
-        gjbin::addSmallTo(r[dst], r[a], imm);
+        myriad::addSmallTo(r[dst], r[a], imm);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -240,7 +240,7 @@ inline void rt_subi(JitCtx *c, uint64_t p, uint64_t imm) noexcept {
         std::vector<BigInt> &r = *c->regs;
         uint16_t dst = (uint16_t)(p & 0xffffu);
         uint16_t a = (uint16_t)((p >> 16) & 0xffffu);
-        gjbin::subSmallTo(r[dst], r[a], imm);
+        myriad::subSmallTo(r[dst], r[a], imm);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -259,7 +259,7 @@ inline void rt_muli(JitCtx *c, uint64_t p, uint64_t imm) noexcept {
                 return;
             }
         }
-        gjbin::mulSmallTo(r[dst], r[a], imm);
+        myriad::mulSmallTo(r[dst], r[a], imm);
     } catch (const std::exception &e) { rt_fail(c, e.what()); }
       catch (...) { rt_fail(c, "unknown exception"); }
 }
@@ -446,9 +446,9 @@ inline void optimizeFlat(FlatProgram &fp) {
             if (ca && cb) {
                 BigInt v;
                 try {
-                    if (kind == F_ADD) v = gjbin::add(cval[op.a], cval[op.b]);
-                    else if (kind == F_SUB) v = gjbin::sub(cval[op.a], cval[op.b]);
-                    else v = gjbin::mul(cval[op.a], cval[op.b]);
+                    if (kind == F_ADD) v = myriad::add(cval[op.a], cval[op.b]);
+                    else if (kind == F_SUB) v = myriad::sub(cval[op.a], cval[op.b]);
+                    else v = myriad::mul(cval[op.a], cval[op.b]);
                 } catch (...) { clearDst(); continue; }
                 if (fp.consts.size() < 65535 && hasDst) {
                     fp.consts.push_back(v);
@@ -1390,16 +1390,16 @@ private:
             case gjdsl::Expr::Neg: {
                 BigInt a;
                 if (!evalExpr(*e.args[0], env, depth, a, err)) return false;
-                out = gjbin::negate(a);
+                out = myriad::negate(a);
                 return true;
             }
             case gjdsl::Expr::Bin: {
                 BigInt a, b;
                 if (!evalExpr(*e.args[0], env, depth, a, err)) return false;
                 if (!evalExpr(*e.args[1], env, depth, b, err)) return false;
-                if (e.op == '+') out = gjbin::add(a, b);
-                else if (e.op == '-') out = gjbin::sub(a, b);
-                else out = gjbin::mul(a, b);
+                if (e.op == '+') out = myriad::add(a, b);
+                else if (e.op == '-') out = myriad::sub(a, b);
+                else out = myriad::mul(a, b);
                 return true;
             }
             case gjdsl::Expr::Call: {
@@ -1410,10 +1410,10 @@ private:
                     av.push_back(v);
                 }
                 if (gjdsl::isBuiltinName(e.text)) {
-                    if (e.text == "powmod") out = gjbin::powMod(av[0], av[1], av[2]);
-                    else if (e.text == "add") out = gjbin::add(av[0], av[1]);
-                    else if (e.text == "sub") out = gjbin::sub(av[0], av[1]);
-                    else out = gjbin::mul(av[0], av[1]);
+                    if (e.text == "powmod") out = myriad::powMod(av[0], av[1], av[2]);
+                    else if (e.text == "add") out = myriad::add(av[0], av[1]);
+                    else if (e.text == "sub") out = myriad::sub(av[0], av[1]);
+                    else out = myriad::mul(av[0], av[1]);
                     return true;
                 }
                 auto it = funcs_.find(e.text);

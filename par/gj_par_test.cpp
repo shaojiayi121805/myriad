@@ -364,7 +364,7 @@ static void testIrAdapter() {
         ParallelContext ctx(p, 4);
         IrParallelReport rep;
         std::string err;
-        gjbin::BigInt v = evalModuleParallel(m0, "main", ctx, rep, err);
+        myriad::BigInt v = evalModuleParallel(m0, "main", ctx, rep, err);
         std::string host = gjir::evalToDec(m0, "main", err);
         CHECK(err.empty());
         CHECK(v.toDec() == host);
@@ -396,7 +396,7 @@ static void testIrAdapter() {
         ParallelContext ctx(pIR, 4);
         IrParallelReport rep;
         std::string err;
-        gjbin::BigInt v = evalModuleParallel(m, "main", ctx, rep, err);
+        myriad::BigInt v = evalModuleParallel(m, "main", ctx, rep, err);
         CHECK_MSG(err.empty(), err);
         CHECK(v.toDec() == host);
         CHECK(rep.parallelMul == 1 && rep.serialMul == 1 && rep.multiplications == 2);
@@ -406,7 +406,7 @@ static void testIrAdapter() {
         ParallelContext ctx1(pIR, 1);
         IrParallelReport rep1;
         std::string err1;
-        gjbin::BigInt v1 = evalModuleParallel(m, "main", ctx1, rep1, err1);
+        myriad::BigInt v1 = evalModuleParallel(m, "main", ctx1, rep1, err1);
         CHECK(err1.empty());
         CHECK(v1.toDec() == host);
         CHECK(rep1.parallelMul == 0 && rep1.serialMul == 2);
@@ -416,7 +416,7 @@ static void testIrAdapter() {
         ParallelContext ctxDef(p, 4);
         IrParallelReport repDef;
         std::string errDef;
-        gjbin::BigInt vDef = evalModuleParallel(m, "main", ctxDef, repDef, errDef);
+        myriad::BigInt vDef = evalModuleParallel(m, "main", ctxDef, repDef, errDef);
         CHECK(errDef.empty());
         CHECK(vDef.toDec() == host);
         CHECK(repDef.parallelMul == 0 && repDef.serialMul == 2);

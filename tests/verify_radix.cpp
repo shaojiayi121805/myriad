@@ -1,12 +1,12 @@
 // 对拍 gjradix ToBase/FromBase vs GMP mpz, 覆盖 2..36 各基数与多种尺寸/边界。
 #include <gmp.h>
-#include "dashu_bin.h"
+#include "myriad.h"
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <string>
 #include <vector>
-using namespace gjbin;
+using namespace myriad;
 
 static int fail = 0, total = 0;
 

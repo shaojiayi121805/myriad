@@ -16,7 +16,7 @@
 
 ## 已知问题与数据来源备注
 
-1. **串行/并行日志首行标签**：`cpu_serial_vs_gmp.log` 与 `cpu_parallel_vs_gmp.log` 首行均由旧版 `bench_final.cpp` 硬编码为 `threads=1|GJBIN_DISABLE_PAR=1`，不代表并行日志的真实构建。源码已修正为按编译宏输出 `parallel=off(...)` / `parallel=on(...)`；归档原始日志保持原样。并行日志实际来自未定义 `GJBIN_DISABLE_PAR` 的默认线程池构建。
+1. **串行/并行日志首行标签**：`cpu_serial_vs_gmp.log` 与 `cpu_parallel_vs_gmp.log` 首行均由旧版 `bench_final.cpp` 硬编码为 `threads=1|GJBIN_DISABLE_PAR=1`（改名前旧宏名，对应现在的 `MYRIAD_DISABLE_PAR`），不代表并行日志的真实构建。源码已修正为按编译宏输出 `parallel=off(...)` / `parallel=on(...)`；归档原始日志保持原样。并行日志实际来自未定义 `MYRIAD_DISABLE_PAR` 的默认线程池构建。
 2. **BigFloat A/B 日志**：逐轮 stdout 所在临时目录在后续清理中丢失；仓库中的 `bigfloat_step05a_ab.log` 是按当轮终端实测汇总落盘的记录，文件内已注明。
 3. **GPU 数据**：`gpu_single_call.csv` 与 `gpu_batch.csv` 由最终 GPU 报告整理；完整环境、未测项与限制见 `gpu_final_report.md`。
 4. **版本对应**：单核/并行/中档探针来自默认二进制内核最新记录，BigFloat A/B 来自大数优化分支最新记录；统一主头文件已重跑功能测试，但未重跑全部性能基准。详见仓库 `docs/BENCHMARKS.md`。

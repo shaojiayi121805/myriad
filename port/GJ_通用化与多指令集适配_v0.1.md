@@ -2,18 +2,18 @@
 
 日期：2026-12-21  
 配套原型：`gj_port.h`（CPU 特性探测 + 运行时后端分派）、`gj_port_test.cpp`、`_gj_port_test_run.txt`  
-范围：让 `dashu_bin.h` 不再绑定“当前这台 i5-12600KF / Windows x64 / GCC / AVX2”的条件；不同机器能编译、能跑、并且尽量跑在各自的硬件强项上。生产头本轮未改，原型用于把分派骨架和验证方法先固定下来。
+范围：让 `myriad.h` 不再绑定“当前这台 i5-12600KF / Windows x64 / GCC / AVX2”的条件；不同机器能编译、能跑、并且尽量跑在各自的硬件强项上。生产头本轮未改，原型用于把分派骨架和验证方法先固定下来。
 
 ## 1. 现状核查：哪些地方目前是“专机特化”
 
-以下是当前 `dashu_bin.h`（r6，944558 字节）里实际存在的专机假设：
+以下是当前 `myriad.h`（r6，944558 字节）里实际存在的专机假设：
 
 1. **全局 ISA 门槛（最危险）**
    - 约 48–54 行、7677–7686 行：`#pragma GCC target("avx2,bmi,bmi2,tune=alderlake")` 或 `"avx2,bmi,bmi2"`。
    - 这是**整个翻译单元**级别的目标指令集；只要宿主编译器吃这条 pragma，生成的基线代码就可能带 AVX2/BMI2。没有 AVX2 的 x86 机器可能在进入任何运行时分派之前就因非法指令崩溃。
 2. **AVX2 内核无运行时检查**
-   - `gjbin_add_n_fast` / `gjbin_sub_n_fast`（约 7851–7864 行）：`n >= GJBIN_AVX2_MIN(256)` 直接调用 `gjbin_add_n_avx2_core` / `gjbin_sub_n_avx2_core`，没有 CPUID/OSXSAVE 判断。
-   - `gjbin_shl_bits_avx2_core` / `gjbin_shr_bits_avx2_core` 调用点（约 8473、8503 行）也只有 `#if defined(__x86_64__) && defined(__GNUC__)` 编译期保护，没有运行期 CPU 检查。
+   - `myriad_add_n_fast` / `myriad_sub_n_fast`（约 7851–7864 行）：`n >= MYRIAD_AVX2_MIN(256)` 直接调用 `myriad_add_n_avx2_core` / `myriad_sub_n_avx2_core`，没有 CPUID/OSXSAVE 判断。
+   - `myriad_shl_bits_avx2_core` / `myriad_shr_bits_avx2_core` 调用点（约 8473、8503 行）也只有 `#if defined(__x86_64__) && defined(__GNUC__)` 编译期保护，没有运行期 CPU 检查。
    - 结论：当前在 AVX2 机器上正确且快，但在 AVX1/SSE2-only 机器上不安全。
 3. **Windows x64 + GNU 专属低层路径**
    - `gjallocTebGet/Set`（约 7577–7595 行）：硬编码 `gs:0x1480` Windows TEB TLS 槽位。
@@ -52,7 +52,7 @@
 
 关键约定：
 
-- **内核层多版本**：每个热点内核写成同一签名的多个实现（如 `gjbin_add_n_scalar / _sse2 / _avx2 / _avx512f`），由分派层选择；不把 ISA 判断散落在算法代码里。
+- **内核层多版本**：每个热点内核写成同一签名的多个实现（如 `myriad_add_n_scalar / _sse2 / _avx2 / _avx512f`），由分派层选择；不把 ISA 判断散落在算法代码里。
 - **一个 ISA 一个翻译单元（或独立 target 函数）**：GCC/Clang 可用 `__attribute__((target("..."))) noinline` 原型；正式库建议拆 `gj_kernel_avx2.cpp` / `gj_kernel_avx512.cpp` 等，避免编译器把高 ISA 指令提升进基线代码。MSVC 按 `/arch:AVX2` 等分文件编译；ARM 用 `__ARM_NEON`/SVE 宏。
 - **小操作不强制分派**：小 limb 数直接走标量内联；只有超过 `threshold[op][backend]` 才跳到特化实现，避免函数指针调用和 ISA 切换成本。
 - **分派开销**：按函数缓存函数指针（static 初始化一次）；热点循环不逐 limb 查询；对每次调用的大数运算，一次间接调用可忽略。
@@ -148,7 +148,7 @@ GJ-PORT ALL OK fails=0
 
 ## 8. 风险与边界（如实记录）
 
-- 当前原型只实现了“XOR 示例内核”的多版本分派，尚未改 `dashu_bin.h`，因此不能宣称库现在已经能在 AVX1/AVX512/ARM 上跑得好；已确认的是**现有头文件在无 AVX2 机器上存在因全局 pragma 和无检查 AVX2 调用而非法执行的实际风险**（见第 1 节）。
+- 当前原型只实现了“XOR 示例内核”的多版本分派，尚未改 `myriad.h`，因此不能宣称库现在已经能在 AVX1/AVX512/ARM 上跑得好；已确认的是**现有头文件在无 AVX2 机器上存在因全局 pragma 和无检查 AVX2 调用而非法执行的实际风险**（见第 1 节）。
 - AVX512 分支在本机只编译未运行；AVX512 的实现还需按操作确认所需子特性（F/BW/VL/DQ/IFMA），不能只看 `AVX512F` 一个名字。
 - 性能收益依机器而异：本原型 XOR 的 AVX1 在这台机器上略慢于 SSE2（可能受频率/实现影响），说明“有更高指令集版本”不等于每个内核都更快；必须按内核、按尺寸设阈值并以实测为准。
-- 本次未改生产头，符合先备份、先验证、记录只增不减的约束；后续 P0 改动前会先备份 `dashu_bin.h` 并保留旧版本文件与 SHA256。
+- 本次未改生产头，符合先备份、先验证、记录只增不减的约束；后续 P0 改动前会先备份 `myriad.h` 并保留旧版本文件与 SHA256。

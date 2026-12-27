@@ -1,6 +1,6 @@
-// 目标负载 4 轮交替基准：native dashu（默认二进制内核） vs 裸 mpz_t vs 平铺 C 封装 vs BigInt 直通 GMP C 热路径
-// 串行构建：加 -DGJBIN_DISABLE_PAR=1；并行构建：省略该宏（默认线程池开启）。
-// 编译（串行）：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include bench_final.cpp $GMP_PREFIX/lib/libgmp.a -o bench_final.exe
+// 目标负载 4 轮交替基准：native Myriad（默认二进制内核） vs 裸 mpz_t vs 平铺 C 封装 vs BigInt 直通 GMP C 热路径
+// 串行构建：加 -DMYRIAD_DISABLE_PAR=1；并行构建：省略该宏（默认线程池开启）。
+// 编译（串行）：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include bench_final.cpp $GMP_PREFIX/lib/libgmp.a -o bench_final.exe
 #include <gmp.h>
 #include "gmp_c_hotpath.h"
 #include <algorithm>
@@ -15,8 +15,8 @@
 #include <vector>
 #include <windows.h>
 
-using namespace gjbin;
-using namespace gjgmpc;
+using namespace myriad;
+using namespace myriadgmpc;
 
 static double g_freq = 0.0;
 static double now_us() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart * 1e6 / g_freq; }
@@ -388,7 +388,7 @@ int main() {
         auto gm = std::make_shared<Gz>(), ge = std::make_shared<Gz>(), gb = std::make_shared<Gz>();
         auto gz = std::make_shared<Gz>(), gf = std::make_shared<Gz>();
         importBig(*gm, *M); importBig(*ge, *E); importBig(*gb, *B);
-        // 底数先对 m 取模，避免 GMP 与 dashu 在负/超大底数上的边界差异
+        // 底数先对 m 取模，避免 GMP 与 Myriad 在负/超大底数上的边界差异
         mpz_mod(gb->z, gb->z, gm->z);
         *B = BigInt(mpzStr(gb->z, 10));
         auto outn = std::make_shared<BigInt>(), outb = std::make_shared<BigInt>();
@@ -589,7 +589,7 @@ int main() {
     }
     int n = (int)items.size();
     printf("INFO|items=%d|parallel=%s|gmp=%s\n", n,
-           GJBIN_DISABLE_PAR ? "off(GJBIN_DISABLE_PAR=1)" : "on(default thread pool)",
+           MYRIAD_DISABLE_PAR ? "off(MYRIAD_DISABLE_PAR=1)" : "on(default thread pool)",
            gmp_version);
     int totalW = 0;
     int verifyFails = 0;

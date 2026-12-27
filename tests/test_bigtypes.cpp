@@ -1,9 +1,9 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include "dashu_bin.h"
+#include "myriad.h"
 
-using namespace gjbin;
+using namespace myriad;
 
 static int fails = 0;
 static int checks = 0;

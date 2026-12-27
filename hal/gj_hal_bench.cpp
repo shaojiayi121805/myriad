@@ -1,5 +1,5 @@
 // GJ-HAL v0.4 microbenchmark (HAL-06).
-// Compares HAL backends (scalar/bmi2adx/avx2/avx512) and direct gjbin vs GMP mpn.
+// Compares HAL backends (scalar/bmi2adx/avx2/avx512) and direct myriad vs GMP mpn.
 // Emits per-measurement CSV and JSON; prints a short human summary.
 #include <cstdio>
 #include <cstdint>
@@ -12,7 +12,7 @@
 #include <fstream>
 
 #if defined(__x86_64__)
-#include "gj_hal_gjbin.h"
+#include "gj_hal_myriad.h"
 #else
 #include "gj_hal.h"
 #endif
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
 
     BoundHal autoHal =
 #if defined(__x86_64__)
-        selectHalGjbin("auto");
+        selectHalMyriad("auto");
 #else
         selectHal("auto");
 #endif
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
 
     Ops extAvx2 =
 #if defined(__x86_64__)
-        gjbinAvx2Ops();
+        myriadAvx2Ops();
 #else
         Ops();
 #endif
@@ -273,16 +273,16 @@ int main(int argc, char **argv) {
     for (auto &bb : backends) measureOps(bb.name, bb.ops);
 
 #if defined(__x86_64__)
-    // Direct gjbin baseline (same production primitives, called directly).
+    // Direct myriad baseline (same production primitives, called directly).
     {
         Ops gjb = {};
-        gjb.add_n = &gjbin::gjbin_add_n_fast;
-        gjb.sub_n = &gjbin::gjbin_sub_n_fast;
+        gjb.add_n = &myriad::myriad_add_n_fast;
+        gjb.sub_n = &myriad::myriad_sub_n_fast;
         gjb.cmp = &detail::scalar_cmp;
-        gjb.mul_1 = &gjbin::gjbin_mul_1;
-        gjb.addmul_1 = &gjbin::gjbin_addmul1u;
-        gjb.submul_1 = &gjbin::gjbin_submul_ret;
-        measureOps("gjbin", gjb);
+        gjb.mul_1 = &myriad::myriad_mul_1;
+        gjb.addmul_1 = &myriad::myriad_addmul1u;
+        gjb.submul_1 = &myriad::myriad_submul_ret;
+        measureOps("myriad", gjb);
     }
 #endif
 

@@ -1,7 +1,7 @@
 // verify_small.cpp — 小体量矩阵正确性校验（配套 bench_small.cpp 的 n=1/2/4/8 输入）
-// 对每个 n：比较 mpn_add_n / gjbin_add_n / inline / BigInt add/addTo/addTmp / hot_add / hot_add_mpn，
+// 对每个 n：比较 mpn_add_n / myriad_add_n / inline / BigInt add/addTo/addTmp / hot_add / hot_add_mpn，
 // 以及 sub / mul 的同组实现，结果逐 limb 对齐（与 bench_small 同一 mt19937_64(20261225) 数据流）。
-// 编译：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_small.cpp $GMP_PREFIX/lib/libgmp.a -o verify_small.exe
+// 编译：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I. -I $GMP_PREFIX/include verify_small.cpp $GMP_PREFIX/lib/libgmp.a -o verify_small.exe
 #include <gmp.h>
 #include "../benchmarks/gmp_c_hotpath.h"
 #include <cstdio>
@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
-using namespace gjbin;
-using namespace gjgmpc;
+using namespace myriad;
+using namespace myriadgmpc;
 
 struct Gz {
     mpz_t z;
@@ -59,7 +59,7 @@ static bool eqLimbs(const BigInt &a, const BigInt &b) {
 }
 
 int main() {
-    printf("INFO|verify_small|threads=1|GJBIN_DISABLE_PAR=1|gmp=%s\n", gmp_version);
+    printf("INFO|verify_small|threads=1|MYRIAD_DISABLE_PAR=1|gmp=%s\n", gmp_version);
     const size_t Ns[4] = {1, 2, 4, 8};
     std::mt19937_64 rng(20261225ULL);
     int fails = 0, total = 0;
@@ -84,7 +84,7 @@ int main() {
         u64 c_mpn = mpn_add_n(lr, la, lb, (mp_size_t)n);
         lr[n] = (u64)c_mpn; // mpn_add_n 的进位由返回值给出，不写入 lr[n]；这里补成完整 n+1 limb 期望值
         memset(lr2, 0, sizeof(lr2));
-        u64 c_asm = gjbin::gjbin_add_n(lr2, la, lb, n);
+        u64 c_asm = myriad::myriad_add_n(lr2, la, lb, n);
         lr2[n] = (u64)c_asm;
         unsigned mask = 0;
         if (!((c_mpn == c_asm) && memcmp(lr, lr2, (n + (c_mpn ? 1 : 0)) * sizeof(u64)) == 0)) mask |= 1u;
@@ -120,7 +120,7 @@ int main() {
         // ---- mul ----
         memset(lr, 0, sizeof(lr)); memset(lr2, 0, sizeof(lr2));
         mpn_mul(lr, la, (mp_size_t)n, lb, (mp_size_t)n);
-        gjbin::mulRaw(la, n, lb, n, lr2);
+        myriad::mulRaw(la, n, lb, n, lr2);
         ok = memcmp(lr, lr2, 2 * n * sizeof(u64)) == 0;
         BigInt r_mul = mul(A, B);
         ok = ok && eqLimbs(r_mul, lr, 2 * n, false);

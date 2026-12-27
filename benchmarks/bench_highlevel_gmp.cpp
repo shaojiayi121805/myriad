@@ -1,6 +1,6 @@
 // bench_highlevel_gmp.cpp — 高层三接口 BigInt / BigRat / BigFloat 对拍 GMP mpz / mpq / mpf
-// 构建：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I<header> bench_highlevel_gmp.cpp libgmp.a -o bench_highlevel_gmp.exe
-#include "dashu_bin.h"
+// 构建：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I<header> bench_highlevel_gmp.cpp libgmp.a -o bench_highlevel_gmp.exe
+#include "myriad.h"
 #include <gmp.h>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +14,7 @@
 #include <windows.h>
 #endif
 
-using namespace gjbin;
+using namespace myriad;
 
 static volatile unsigned long long g_sink = 0;
 static int g_core = -1;
@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
         [&] { BigFloat z = G1 / G2; g_sink += z.sig.isZero() ? 1 : 0; },
         [&] { mpf_div(n3, n1, n2); g_sink += (unsigned long long)mpf_get_prec(n3); }, 500));
 
-    printf("INFO|core=%d|pid=%d|gmp=%s|flags=-O2 -std=c++11 -DGJBIN_DISABLE_PAR=1\n", core, (int)GetCurrentProcessId(), gmp_version);
+    printf("INFO|core=%d|pid=%d|gmp=%s|flags=-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1\n", core, (int)GetCurrentProcessId(), gmp_version);
     printf("%-18s %12s %12s %8s %8s\n", "workload", "ours_us", "gmp_us", "ratio", "reps");
     for (size_t i = 0; i < rows.size(); i++) {
         const Row &r = rows[i];
