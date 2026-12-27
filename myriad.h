@@ -1953,13 +1953,14 @@ static void myriad_xor_neon_core(u64 *dst, const u64 *a, const u64 *b, size_t n)
 static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     if (n == 0) return;
     const int64x2_t vbs = vdupq_n_s64(bs);
-    const uint64x2_t vrb = vdupq_n_u64((u64)(64 - bs));
+    const int64x2_t vrb = vdupq_n_s64(64 - bs);
     dst[0] = src[0] << bs;
     size_t i = 1;
     for (; i + 2 <= n; i += 2) {
         uint64x2_t v = vld1q_u64(src + i);
         uint64x2_t p = vld1q_u64(src + i - 1);
-        uint64x2_t o = vorrq_u64(vshlq_u64(v, vbs), vshrq_u64(p, vrb));
+        // 右移 64-bs：本头文件的 NEON 内联无向量计数 vshrq_u64，用负计数 USHL 等价实现。
+        uint64x2_t o = vorrq_u64(vshlq_u64(v, vbs), vshlq_u64(p, vnegq_s64(vrb)));
         vst1q_u64(dst + i, o);
     }
     for (; i < n; i++) dst[i] = (src[i] << bs) | (src[i - 1] >> (64 - bs));
@@ -1967,13 +1968,14 @@ static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
 }
 static void myriad_shr_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     if (n == 0) return;
-    const uint64x2_t vbs = vdupq_n_u64((u64)bs);
+    const int64x2_t vbs = vdupq_n_s64(bs);
     const int64x2_t vrb = vdupq_n_s64(64 - bs);
     size_t i = 0;
     for (; i + 2 < n; i += 2) {
         uint64x2_t v = vld1q_u64(src + i);
         uint64x2_t hi = vld1q_u64(src + i + 1);
-        uint64x2_t o = vorrq_u64(vshrq_u64(v, vbs), vshlq_u64(hi, vrb));
+        // 右移 bs：负计数 USHL；左移 64-bs。
+        uint64x2_t o = vorrq_u64(vshlq_u64(v, vnegq_s64(vbs)), vshlq_u64(hi, vrb));
         vst1q_u64(dst + i, o);
     }
     for (; i + 1 < n; i++) dst[i] = (src[i] >> bs) | (src[i + 1] << (64 - bs));
