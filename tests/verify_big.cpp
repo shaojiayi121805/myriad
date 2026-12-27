@@ -43,7 +43,7 @@ static void checkMul(const std::string &tag, const BigInt &A, const BigInt &B) {
     if (B.neg) mpz_neg(gb, gb);
     mpz_mul(gr, ga, gb);
     total++;
-    if (!mpzEqBig(R, gr)) { fail++; printf("FAIL|MUL|%s|na=%zu|nb=%zu\n", tag, A.d.size(), B.d.size()); }
+    if (!mpzEqBig(R, gr)) { fail++; printf("FAIL|MUL|%s|na=%zu|nb=%zu\n", tag.c_str(), A.d.size(), B.d.size()); }
     mpz_clear(ga); mpz_clear(gb); mpz_clear(gr);
 }
 
@@ -57,9 +57,9 @@ static void checkSqr(const std::string &tag, const BigInt &A) {
     if (A.neg) mpz_neg(ga, ga);
     mpz_mul(gr, ga, ga);
     total++;
-    if (!mpzEqBig(R, gr)) { fail++; printf("FAIL|SQR|%s|na=%zu|same-object\n", tag, A.d.size()); }
+    if (!mpzEqBig(R, gr)) { fail++; printf("FAIL|SQR|%s|na=%zu|same-object\n", tag.c_str(), A.d.size()); }
     total++;
-    if (!mpzEqBig(R2, gr)) { fail++; printf("FAIL|SQR|%s|na=%zu|diff-object\n", tag, A.d.size()); }
+    if (!mpzEqBig(R2, gr)) { fail++; printf("FAIL|SQR|%s|na=%zu|diff-object\n", tag.c_str(), A.d.size()); }
     mpz_clear(ga); mpz_clear(gr);
 }
 

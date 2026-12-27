@@ -1,0 +1,25 @@
+## VM profile tier checks 2026-12-28T00:42:48+08:00
+== MYRIAD_PROFILE=auto ==
+profile=legacy arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=legacy)
+exit=0
+== MYRIAD_PROFILE=legacy ==
+profile=legacy arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=legacy)
+exit=0
+== MYRIAD_PROFILE=avx512 ==
+profile=avx512 arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=avx512)
+exit=0
+== MYRIAD_PROFILE=generic ==
+profile=generic arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=generic)
+exit=0
+== MYRIAD_PROFILE=bogus ==
+profile=legacy arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=legacy)
+exit=0
+== MYRIAD_PROFILE=avx512, MYRIAD_AVX512_MIN=777 ==
+profile=avx512 arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=avx512)
+exit=0

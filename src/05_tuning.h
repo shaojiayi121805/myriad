@@ -39,6 +39,7 @@ struct RuntimeConfig {
     unsigned cpuThreads;
     int maxThreads;
     const char *cpuArch;
+    const char *profile;
 };
 
 inline bool envPresent(const char *name) {
@@ -78,8 +79,47 @@ inline const char *archName() {
 #endif
 }
 
+// ---- 按 CPU 特征分档（profile）----
+// 档位：legacy（x86 AVX2/未细分）、avx512（x86 探测到 AVX-512）、generic（其他架构）。
+enum ProfileId { PROFILE_LEGACY = 0, PROFILE_AVX512 = 1, PROFILE_GENERIC = 2 };
+
+inline const char *profileName(ProfileId p) {
+    switch (p) {
+        case PROFILE_AVX512:  return "avx512";
+        case PROFILE_GENERIC: return "generic";
+        default:              return "legacy";
+    }
+}
+
+// MYRIAD_PROFILE=auto|legacy|avx512|generic；非法值安全回退 auto（按探测结果选档）。
+inline ProfileId resolveProfile() {
+    const char *e = std::getenv("MYRIAD_PROFILE");
+    if (e && *e) {
+        if (std::strcmp(e, "legacy") == 0) return PROFILE_LEGACY;
+        if (std::strcmp(e, "avx512") == 0) return PROFILE_AVX512;
+        if (std::strcmp(e, "generic") == 0) return PROFILE_GENERIC;
+    }
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm__) || defined(_M_ARM) || defined(__riscv)
+    return PROFILE_GENERIC;
+#else
+    if (::gjcpu::hasAvx512()) return PROFILE_AVX512;
+    return PROFILE_LEGACY;
+#endif
+}
+
+// 档位取值解析：同名环境变量优先；否则按档位取覆盖值，档位未覆盖则回落 legacy。
+inline size_t tierValue(const char *envName, size_t legacy, size_t tierAvx512,
+                        size_t tierGeneric, ProfileId p) {
+    unsigned long long v = 0;
+    if (envUnsigned(envName, v)) return (size_t)v;
+    if (p == PROFILE_AVX512) return tierAvx512;
+    if (p == PROFILE_GENERIC) return tierGeneric;
+    return legacy;
+}
+
 inline RuntimeConfig makeConfig() {
     RuntimeConfig c;
+    const ProfileId profile = resolveProfile();
     c.karaThresh = envSize("MYRIAD_KARA_THRESH", (size_t)(MYRIAD_KARA_THRESH));
     c.sqrKaraThresh = envSize("MYRIAD_SQR_KARA_THRESH", (size_t)(MYRIAD_SQR_KARA_THRESH));
     c.toomThresh = envSize("MYRIAD_TOOM_THRESH", (size_t)(MYRIAD_TOOM_THRESH));
@@ -121,14 +161,17 @@ inline RuntimeConfig makeConfig() {
     c.bfdecExpDiffMax = envSize("MYRIAD_BFDEC_EXP_DIFF_MAX", (size_t)(MYRIAD_BFDEC_EXP_DIFF_MAX));
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
-    c.avx512Min = envSize("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN));
+    c.avx512Min = tierValue("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_AVX512_MIN), (size_t)(MYRIAD_AVX512_MIN), profile);
     c.xorSse2Min = envSize("MYRIAD_XOR_SSE2_MIN", (size_t)(MYRIAD_XOR_SSE2_MIN));
     c.xorAvx1Min = envSize("MYRIAD_XOR_AVX1_MIN", (size_t)(MYRIAD_XOR_AVX1_MIN));
     c.xorAvx2Min = envSize("MYRIAD_XOR_AVX2_MIN", (size_t)(MYRIAD_XOR_AVX2_MIN));
-    c.xorAvx512Min = envSize("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN));
+    c.xorAvx512Min = tierValue("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_XOR_AVX512_MIN), (size_t)(MYRIAD_XOR_AVX512_MIN), profile);
     c.shiftSse2Min = envSize("MYRIAD_SHIFT_SSE2_MIN", (size_t)(MYRIAD_SHIFT_SSE2_MIN));
     c.shiftAvx2Min = envSize("MYRIAD_SHIFT_AVX2_MIN", (size_t)(MYRIAD_SHIFT_AVX2_MIN));
-    c.shiftAvx512Min = envSize("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN));
+    c.shiftAvx512Min = tierValue("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_SHIFT_AVX512_MIN), (size_t)(MYRIAD_SHIFT_AVX512_MIN), profile);
     c.gjCudaMinLimbs = envSize("GJ_CUDA_MIN_LIMBS", (size_t)(GJ_CUDA_MIN_LIMBS));
     c.gjCudaBatchMax = envSize("GJ_CUDA_BATCH_MAX", (size_t)(GJ_CUDA_BATCH_MAX));
     c.cudaMinLimbs = envSize("MYRIAD_CUDA_MIN_LIMBS", (size_t)(MYRIAD_CUDA_MIN_LIMBS));
@@ -142,6 +185,7 @@ inline RuntimeConfig makeConfig() {
     if (c.maxThreads < 1) c.maxThreads = 1;
     if (c.maxThreads > 256) c.maxThreads = 256;
     c.cpuArch = archName();
+    c.profile = profileName(profile);
 
     // 运行期自适应：单核/单线程（含 MYRIAD_THREADS=1）自动关闭并行分派，
     // 避免在无并行收益的环境里为线程池调度付出开销；显式环境覆盖优先。
@@ -216,5 +260,6 @@ inline size_t cudaBatchMax() { return runtime().cudaBatchMax; }
 inline unsigned cpuThreads() { return runtime().cpuThreads; }
 inline int maxThreads() { return runtime().maxThreads; }
 inline const char *cpuArch() { return runtime().cpuArch; }
+inline const char *profile() { return runtime().profile; }
 
 } // namespace tuning
