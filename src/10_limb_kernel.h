@@ -341,11 +341,13 @@ static inline void myriad_scalar_xor_bits(u64 *dst, const u64 *a, const u64 *b, 
     for (size_t i = 0; i < n; i++) dst[i] = a[i] ^ b[i];
 }
 static inline void myriad_scalar_shl_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     dst[0] = src[0] << bs;
     for (size_t i = 1; i < n; i++) dst[i] = (src[i] << bs) | (src[i - 1] >> (64 - bs));
     dst[n] = src[n - 1] >> (64 - bs);
 }
 static inline void myriad_scalar_shr_bits(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     for (size_t i = 0; i + 1 < n; i++) dst[i] = (src[i] >> bs) | (src[i + 1] << (64 - bs));
     dst[n - 1] = src[n - 1] >> bs;
 }
@@ -907,6 +909,7 @@ static inline void myriad_xor_bits(u64 *dst, const u64 *a, const u64 *b, size_t 
     myriad_scalar_xor_bits(dst, a, b, n);
 }
 static inline void myriad_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     if (bs == 0) { for (size_t i = 0; i <= n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHL_TABLE) / sizeof(GJ_SHL_TABLE[0]); k++) {
@@ -917,6 +920,7 @@ static inline void myriad_shl_bits_fast(u64 *dst, const u64 *src, size_t n, int 
     myriad_scalar_shl_bits(dst, src, n, bs);
 }
 static inline void myriad_shr_bits_fast(u64 *dst, const u64 *src, size_t n, int bs) {
+    if (n == 0) return;
     if (bs == 0) { for (size_t i = 0; i < n; i++) dst[i] = src[i]; return; }
     const int be = gjcpu::activeBackend();
     for (size_t k = 0; k < sizeof(GJ_SHR_TABLE) / sizeof(GJ_SHR_TABLE[0]); k++) {
