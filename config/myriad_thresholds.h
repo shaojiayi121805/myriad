@@ -261,11 +261,6 @@
 #define MYRIAD_NEON_MIN 64
 #endif
 
-/* ARM64 NEON 加/减下限。来源：conservative（未在真机标定，待验）。 */
-#ifndef MYRIAD_NEON_MIN
-#define MYRIAD_NEON_MIN 64
-#endif
-
 /* SSE2 xor 下限。来源：unknown。 */
 #ifndef MYRIAD_XOR_SSE2_MIN
 #define MYRIAD_XOR_SSE2_MIN 32
@@ -291,11 +286,6 @@
 #define MYRIAD_XOR_NEON_MIN 32
 #endif
 
-/* ARM64 NEON xor 下限。来源：conservative。 */
-#ifndef MYRIAD_XOR_NEON_MIN
-#define MYRIAD_XOR_NEON_MIN 32
-#endif
-
 /* SSE2 移位下限。来源：unknown。 */
 #ifndef MYRIAD_SHIFT_SSE2_MIN
 #define MYRIAD_SHIFT_SSE2_MIN 64
@@ -309,11 +299,6 @@
 /* AVX512 移位下限。来源：conservative。 */
 #ifndef MYRIAD_SHIFT_AVX512_MIN
 #define MYRIAD_SHIFT_AVX512_MIN 256
-#endif
-
-/* ARM64 NEON 移位下限。来源：conservative。 */
-#ifndef MYRIAD_SHIFT_NEON_MIN
-#define MYRIAD_SHIFT_NEON_MIN 64
 #endif
 
 /* ARM64 NEON 移位下限。来源：conservative。 */
