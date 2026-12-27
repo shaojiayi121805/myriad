@@ -1,0 +1,295 @@
+== BUG C: mul all-ones ==
+ok: mul 1000x1500 all-ones
+ok: mul 999x1500 all-ones
+ok: mul 1001x1500 all-ones
+ok: mul 1000x1499 all-ones
+ok: mul 1000x1501 all-ones
+ok: mul 1000x1000 all-ones
+ok: mul 1500x1500 all-ones
+ok: mul 500x750 all-ones
+ok: mul 400x600 all-ones
+ok: mul 384x512 all-ones
+ok: mul 560x700 all-ones
+ok: mul 960x1200 all-ones
+ok: mul random 509x601
+ok: mul random 529x571
+ok: mul random 607x49
+ok: mul random 456x974
+ok: mul random 636x179
+ok: mul random 90x380
+ok: mul random 879x495
+ok: mul random 589x720
+ok: mul random 110x635
+ok: mul random 701x445
+ok: mul random 238x911
+ok: mul random 513x31
+ok: mul random 675x937
+ok: mul random 497x483
+ok: mul random 1009x526
+ok: mul random 843x108
+ok: mul random 44x357
+ok: mul random 622x121
+ok: mul random 267x688
+ok: mul random 224x460
+ok: mul random 265x147
+ok: mul random 791x181
+ok: mul random 327x400
+ok: mul random 817x617
+ok: mul random 967x887
+ok: mul random 821x948
+ok: mul random 414x616
+ok: mul random 963x350
+ok: mul random 774x155
+ok: mul random 700x570
+== BUG D: divmod BZ arena ==
+ok: divmod na=1420 no-throw
+ok: divmod na=1420 quotient
+ok: divmod na=1420 remainder
+ok: divmod na=1420 identity
+ok: divmod na=1424 no-throw
+ok: divmod na=1424 quotient
+ok: divmod na=1424 remainder
+ok: divmod na=1424 identity
+ok: divmod na=1428 no-throw
+ok: divmod na=1428 quotient
+ok: divmod na=1428 remainder
+ok: divmod na=1428 identity
+ok: divmod na=1432 no-throw
+ok: divmod na=1432 quotient
+ok: divmod na=1432 remainder
+ok: divmod na=1432 identity
+ok: divmod na=1440 no-throw
+ok: divmod na=1440 quotient
+ok: divmod na=1440 remainder
+ok: divmod na=1440 identity
+ok: divmod na=1460 no-throw
+ok: divmod na=1460 quotient
+ok: divmod na=1460 remainder
+ok: divmod na=1460 identity
+== BUG E: gcd half-gcd boundary ==
+ok: gcd fuzz original L=2191
+ok: gcd L=2185 expect 3
+ok: gcd L=2186 expect 3
+ok: gcd L=2187 expect 3
+ok: gcd L=2188 expect 3
+ok: gcd L=2189 expect 3
+ok: gcd L=2190 expect 3
+ok: gcd L=2191 expect 3
+ok: gcd L=2192 expect 3
+ok: gcd L=2193 expect 3
+ok: gcd L=2194 expect 3
+ok: gcd L=2195 expect 3
+ok: gcd L=2196 expect 3
+ok: gcd L=2197 expect 3
+ok: gcd L=2198 expect 3
+ok: gcd L=2199 expect 3
+ok: gcd L=2200 expect 3
+ok: gcd random 2139x2158
+ok: gcd random 2214x2119
+ok: gcd random 2226x2120
+ok: gcd random 2268x2200
+ok: gcd random 2112x2297
+ok: gcd random 2145x2137
+ok: gcd random 2276x2234
+ok: gcd random 2267x2169
+ok: gcd random 2278x2289
+ok: gcd random 2116x2107
+ok: gcd random 2299x2267
+ok: gcd random 2129x2242
+ok: gcd random 2193x2218
+ok: gcd random 2289x2279
+ok: gcd random 2227x2258
+ok: gcd random 2146x2201
+ok: gcd random 2201x2178
+ok: gcd random 2149x2107
+ok: gcd random 2275x2260
+ok: gcd random 2124x2245
+== BUG F: egcd / modInverse unbalanced ==
+ok: egcd L=58 gcd
+ok: egcd L=58 Bezout
+ok: modInverse L=58 ok
+ok: egcd L=59 gcd
+ok: egcd L=59 Bezout
+ok: modInverse L=59 ok
+ok: egcd L=60 gcd
+ok: egcd L=60 Bezout
+ok: modInverse L=60 ok
+ok: egcd vs 7 gcd
+ok: modInverse vs 7
+ok: egcd vs 11 gcd
+ok: modInverse vs 11
+ok: egcd vs 13 gcd
+ok: modInverse vs 13
+ok: egcd vs 101 gcd
+ok: modInverse vs 101
+ok: egcd vs 17 gcd
+ok: egcd vs 19 gcd
+ok: modInverse vs 19
+ok: egcd vs 23 gcd
+ok: modInverse vs 23
+ok: egcd vs 29 gcd
+ok: modInverse vs 29
+ok: egcd fuzz second gcd=80
+ok: modInverse vs 80 gcd (non-invertible)
+== random soak: mul / gcd / egcd / divmod ==
+ok: mul 1093x1993
+ok: gcd 1093x1993
+ok: egcd 1093x1993
+ok: divmod 1093x1993
+ok: mul 1644x1115
+ok: gcd 1644x1115
+ok: egcd 1644x1115
+ok: divmod 1644x1115
+ok: mul 541x742
+ok: gcd 541x742
+ok: egcd 541x742
+ok: divmod 541x742
+ok: mul 787x1140
+ok: gcd 787x1140
+ok: egcd 787x1140
+ok: divmod 787x1140
+ok: mul 246x1650
+ok: gcd 246x1650
+ok: egcd 246x1650
+ok: divmod 246x1650
+ok: mul 1976x522
+ok: gcd 1976x522
+ok: egcd 1976x522
+ok: divmod 1976x522
+ok: mul 1992x1524
+ok: gcd 1992x1524
+ok: egcd 1992x1524
+ok: divmod 1992x1524
+ok: mul 419x1068
+ok: gcd 419x1068
+ok: egcd 419x1068
+ok: divmod 419x1068
+ok: mul 1669x1794
+ok: gcd 1669x1794
+ok: egcd 1669x1794
+ok: divmod 1669x1794
+ok: mul 1166x186
+ok: gcd 1166x186
+ok: egcd 1166x186
+ok: divmod 1166x186
+ok: mul 1552x1298
+ok: gcd 1552x1298
+ok: egcd 1552x1298
+ok: divmod 1552x1298
+ok: mul 1232x1841
+ok: gcd 1232x1841
+ok: egcd 1232x1841
+ok: divmod 1232x1841
+ok: mul 2003x827
+ok: gcd 2003x827
+ok: egcd 2003x827
+ok: divmod 2003x827
+ok: mul 2070x697
+ok: gcd 2070x697
+ok: egcd 2070x697
+ok: divmod 2070x697
+ok: mul 168x572
+ok: gcd 168x572
+ok: egcd 168x572
+ok: divmod 168x572
+ok: mul 942x1576
+ok: gcd 942x1576
+ok: egcd 942x1576
+ok: divmod 942x1576
+ok: mul 2159x840
+ok: gcd 2159x840
+ok: egcd 2159x840
+ok: divmod 2159x840
+ok: mul 160x547
+ok: gcd 160x547
+ok: egcd 160x547
+ok: divmod 160x547
+ok: mul 1179x83
+ok: gcd 1179x83
+ok: egcd 1179x83
+ok: divmod 1179x83
+ok: mul 1855x59
+ok: gcd 1855x59
+ok: egcd 1855x59
+ok: divmod 1855x59
+ok: mul 2326x2127
+ok: gcd 2326x2127
+ok: egcd 2326x2127
+ok: divmod 2326x2127
+ok: mul 1588x2107
+ok: gcd 1588x2107
+ok: egcd 1588x2107
+ok: divmod 1588x2107
+ok: mul 2228x2392
+ok: gcd 2228x2392
+ok: egcd 2228x2392
+ok: divmod 2228x2392
+ok: mul 598x2151
+ok: gcd 598x2151
+ok: egcd 598x2151
+ok: divmod 598x2151
+ok: mul 78x806
+ok: gcd 78x806
+ok: egcd 78x806
+ok: divmod 78x806
+ok: mul 901x1105
+ok: gcd 901x1105
+ok: egcd 901x1105
+ok: divmod 901x1105
+ok: mul 1716x1022
+ok: gcd 1716x1022
+ok: egcd 1716x1022
+ok: divmod 1716x1022
+ok: mul 614x336
+ok: gcd 614x336
+ok: egcd 614x336
+ok: divmod 614x336
+ok: mul 2242x301
+ok: gcd 2242x301
+ok: egcd 2242x301
+ok: divmod 2242x301
+ok: mul 1055x2001
+ok: gcd 1055x2001
+ok: egcd 1055x2001
+ok: divmod 1055x2001
+ok: mul 982x1722
+ok: gcd 982x1722
+ok: egcd 982x1722
+ok: divmod 982x1722
+ok: mul 261x1401
+ok: gcd 261x1401
+ok: egcd 261x1401
+ok: divmod 261x1401
+ok: mul 1136x2153
+ok: gcd 1136x2153
+ok: egcd 1136x2153
+ok: divmod 1136x2153
+ok: mul 1373x2057
+ok: gcd 1373x2057
+ok: egcd 1373x2057
+ok: divmod 1373x2057
+ok: mul 221x67
+ok: gcd 221x67
+ok: egcd 221x67
+ok: divmod 221x67
+ok: mul 1113x62
+ok: gcd 1113x62
+ok: egcd 1113x62
+ok: divmod 1113x62
+ok: mul 1515x1496
+ok: gcd 1515x1496
+ok: egcd 1515x1496
+ok: divmod 1515x1496
+ok: mul 1596x1568
+ok: gcd 1596x1568
+ok: egcd 1596x1568
+ok: divmod 1596x1568
+ok: mul 603x370
+ok: gcd 603x370
+ok: egcd 603x370
+ok: divmod 603x370
+ok: mul 1064x1011
+ok: gcd 1064x1011
+ok: egcd 1064x1011
+ok: divmod 1064x1011
+all fuzz-regression-B checks passed (289 checks)
