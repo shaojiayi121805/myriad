@@ -1,9 +1,10 @@
 # 测试说明
 
-本仓库的测试分为两类：
+本仓库的测试分为三类：
 
-1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`。
+1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`（两者均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
 2. **需要 GMP 的对拍测试**：`tests/random_gmp_test.cpp`、`tests/verify_small.cpp`（依赖 GMP 参考值，并使用 `benchmarks/gmp_c_hotpath.h`），以及部分基准程序。
+3. **需要本机 CUDA 的 GPU 压力测试**：`tests/gpu_stress.cpp`（需 `myriad_cuda.cu` 编译出的动态库与 GMP，只在本机 RTX 5060 上运行，不进入 GitHub 托管 runner CI）。
 
 > 建议在纯 ASCII 路径的临时目录中编译产物，避免部分 Windows 链接器对中文路径的兼容问题。
 
@@ -26,6 +27,26 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/v
 g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/verify_radix.cpp -o verify_radix
 ./verify_radix
 
+# 运行期分派/自适应冒烟（不依赖 GMP）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_dispatch.cpp -o test_dispatch
+for be in auto scalar sse2 avx1 avx2 avx512; do
+    MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 ./test_dispatch
+done
+
+# 离线 GPU 选择器测试（不依赖 CUDA/GMP，可在任意平台运行）
+g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
+./gpu_selector_test
+
+# 运行期分派/自适应冒烟（不依赖 GMP）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_dispatch.cpp -o test_dispatch
+for be in auto scalar sse2 avx1 avx2 avx512; do
+    MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 ./test_dispatch
+done
+
+# 离线 GPU 选择器测试（不依赖 CUDA/GMP，可在任意平台运行）
+g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
+./gpu_selector_test
+
 # 需要 GMP（把 $GMP_PREFIX 换成本机 GMP 安装前缀）
 g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
     -I "$GMP_PREFIX/include" tests/random_gmp_test.cpp "$GMP_PREFIX/lib/libgmp.a" -o random_gmp_test
@@ -45,18 +66,28 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 |---|---|
 | `test_basic` | `all basic checks passed (15 checks)` |
 | `test_bigtypes` | `checks=95 fails=0` |
+| `test_dispatch` | 后端矩阵（`auto/scalar/sse2/avx1/avx2/avx512`）+ 阈值覆盖 + 单线程自适应：全部通过（`tests/logs/adaptive_dispatch_local_20261227.log`） |
+| `gpu_selector_test` | `checks=15 fail=0`（离线选择器，`MYRIAD_ENABLE_CUDA=0`，`tests/logs/gpu_selector_local_20261227.log`） |
 | `random_gmp_test` | `checks=14328 fails=0` |
 | `verify_small` | `VERIFY_SMALL_TOTAL total=12 fail=0` |
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
+| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致未稳定复现、根因未定位 |
 
 额外构建冒烟：
 
-- 默认并行构建（不加 `-DMYRIAD_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）。
+- 默认并行构建（不加 `-DMYRIAD_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）；`MYRIAD_THREADS=1` 下同样通过。
 - `-DGJ_DISABLE_WIN_ASM=1` 运行 `test_basic`：通过（15 checks）。
-- `tests/test_dispatch.cpp` 运行期后端/阈值/单线程自适应矩阵（`MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512`，配合 `MYRIAD_NTT_THRESH=4096`、`MYRIAD_SSE2_MIN=48`、`MYRIAD_CUDA_MIN_LIMBS=8192`、`MYRIAD_THREADS=1`、`MYRIAD_MAX_THREADS=4`）：全部通过；本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`。日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
+- `tests/test_dispatch.cpp` 运行期后端/阈值/单线程自适应矩阵（`MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512`，配合 `MYRIAD_NTT_THRESH=4096`、`MYRIAD_SSE2_MIN=48`、`MYRIAD_CUDA_MIN_LIMBS=8192`、`MYRIAD_THREADS=1`、`MYRIAD_MAX_THREADS=4`）：全部通过；本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`。
 - 早期实验性十进制内核已从主分支移除；原来的 `-DGJ_DECIMAL_KERNEL=1` 编译失败记录不再适用当前源码。
+
+### CI（GitHub Actions，`.github/workflows/ci.yml`）
+
+- 作业：Linux GCC（全量测试 + 强制后端/阈值覆盖矩阵 + 单线程自适应 + 单头一致性校验）、Linux Clang、ASan+UBSan、Windows MinGW（MSYS2）、macOS Clang、ARM64（`ubuntu-24.04-arm`，目前为 `continue-on-error` 的非阻断编译/标量路径冒烟）。
+- 单头校验：`python3 scripts/build_single_header.py --check`。
+- 强制后端矩阵（`MYRIAD_FORCE_BACKEND=auto|scalar|sse2|avx1|avx2|avx512`）验证的是**运行期分派与回退逻辑**，不等于在对应 ISA 硬件上的性能实测。
+- 首次运行记录：run `52104668480`（提交 `8fcb838`）中 Linux GCC、Linux Clang、ASan+UBSan、Windows MinGW 四个作业成功；macOS 作业因 GitHub 托管 runner 容量不足在排队 15 分钟后被取消（未获得 runner，无代码执行）。最新状态以仓库 Actions 页为准。
 
 ## 编译警告说明
 
@@ -68,5 +99,6 @@ g++ 16.2.0 在 `-O2` 下会对头文件内 `powModWithCtxTo` 的一段 `memcpy` 
 - `benchmarks/bench_gmp_base.cpp`：GMP 基线采样程序。
 - `benchmarks/bench_highlevel_gmp.cpp`：高层类型 (BigRat/BigFloat) 与 GMP 的对比基准。
 - `benchmarks/gpu_bench.cpp`：GPU 单次延迟与批量吞吐基准；需要 `myriad_cuda.cu` 编译出的动态库及 GMP。
+- `tools/calibrate_thresholds.cpp`（脚本 `scripts/run_calibrate.ps1`）：独立阈值标定程序，输出人读表 / `--csv` / `--emit-header`；本机结果见 `benchmarks/results/thresholds_calibration_20261227.log` / `.csv`。
 
 完整数据与口径见 [BENCHMARKS.md](BENCHMARKS.md)。

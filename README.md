@@ -51,7 +51,8 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 - **指令集后端自动选择**：x86-64 首次使用时执行 CPUID/XGETBV，选择 `scalar` / `sse2` / `avx1` / `avx2` / `avx512` 中实际可用的最高后端；SIMD 核与标量核共用同一套正确性测试。可用 `MYRIAD_FORCE_BACKEND` 强制降级（`scalar|sse2|avx1|avx2|avx512`），不支持的请求会回退到实际最高可用后端；旧变量名 `GJ_FORCE_BACKEND` 仍兼容。
 - **阈值集中与运行期覆盖**：`config/myriad_thresholds.h` 保存编译期默认值，生成单头时内联进 `myriad.h`；`myriad::tuning` 在首次使用时读取一次同名环境变量并缓存，调用点通过 `myriad::tuning::xxx()` 读取，不再直接写死。例如 `MYRIAD_NTT_THRESH=4096`、`MYRIAD_SSE2_MIN=48`、`MYRIAD_KARA_THRESH=48`、`MYRIAD_CUDA_MIN_LIMBS=8192`、`MYRIAD_CUDA_BATCH_MAX=32`。
 - **线程数与单线程自适应**：`MYRIAD_THREADS` 限制参与运算的线程数（不超过硬件并发数）；`MYRIAD_MAX_THREADS` 控制线程池上限（默认 `min(硬件并发, 64)`）。当可用线程数为 1 且未显式覆盖并行阈值时，并行阈值自动提高到极大值，避免无收益的线程池调度；显式环境变量优先。
-- **CUDA 后端**：当前只实现 NVIDIA CUDA（大整数乘法/平方），运行期探测设备计算能力、SM 数、显存与 cooperative launch/occupancy，并在 cooperative 启动失败时回退分阶段 NTT；自动分流阈值 `MYRIAD_CUDA_MIN_LIMBS` 与批量默认分批 `MYRIAD_CUDA_BATCH_MAX` 可在运行期覆盖。未测试其他 GPU 厂商或型号，不能据此推断其表现。
+- **阈值标定**：`tools/calibrate_thresholds.cpp` 是独立标定程序（运行期不会自动执行）；本机 i5-12600KF 的标定结果见 `benchmarks/results/thresholds_calibration_20261227.log` / `.csv`。阈值盘点与接入映射见 `config/thresholds_inventory.md`、`config/thresholds_mapping.md`。默认阈值来自本机 AVX2 实测，不宣称对其他 CPU 最优。
+- **CUDA 后端**：当前只实现 NVIDIA CUDA（大整数乘法/平方）。运行期通过 `cudaDeviceProp` 探测算力、SM 数、warpSize、显存、共享内存与协作启动能力（`Gpu::Caps()` / `Gpu::Backends()` / `Gpu::Probe()`），由纯函数 `Gpu::SelectPlan` 按可用性、厂商、规模下限（`MYRIAD_CUDA_MIN_LIMBS`，运行期可覆盖）、NTT 容量上限、快路径能力逐级决定走 GPU 还是回退 CPU。后端抽象已预留 AMD/Intel/Apple 厂商枚举，但均未实现，选择器对非 NVIDIA CUDA 一律回退 CPU。未测试其他 GPU 厂商或型号，不能据此推断其表现。
 - **诚实边界**：自动选择只覆盖“当前已实现的内核 + 运行期阈值/线程自适应”，不做启动基准测试，也不宣称对其他 CPU/GPU 已经最优；CI 的强制后端矩阵验证的是分派与回退逻辑，不等于在对应硬件上的性能实测（GitHub 托管 runner 的 CPU 型号不固定，本机 i5-12600KF 无 AVX-512）。ARM64 作业目前为非阻断编译/冒烟验证。
 
 ## 测试与数据现状
@@ -67,8 +68,9 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 | `tests/verify_big.cpp` | `total=68 fail=0` |
 | `tests/verify_fft.cpp` | `total=78 fail=0` |
 | `tests/verify_radix.cpp` | `total=840 fail=0` |
+| `tests/gpu_selector_test.cpp` | `checks=15 fail=0`（离线选择器，无 CUDA/GMP） |
 
-此外，冒烟验证了：默认并行构建的 `test_basic` 通过；`-DGJ_DISABLE_WIN_ASM=1` 构建的 `test_basic` 通过；`quickstart.cpp` 编译并运行通过；新增 `tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 矩阵下的运行期后端分派、阈值环境变量覆盖与单线程自适应检查全部通过（本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`，不代表在 AVX-512 硬件上实测）。本机日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
+此外，冒烟验证了：默认并行构建的 `test_basic` 通过；`-DGJ_DISABLE_WIN_ASM=1` 构建的 `test_basic` 通过；`quickstart.cpp` 编译并运行通过；`tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 矩阵下的运行期后端分派、阈值环境变量覆盖与单线程自适应检查全部通过（本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`，不代表在 AVX-512 硬件上实测）。本机日志见 `tests/logs/adaptive_dispatch_local_20261227.log` 与 `tests/logs/gpu_selector_local_20261227.log`。GPU 压力测试 `tests/gpu_stress.cpp` 在本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（需本机 CUDA，不进无 GPU 的 CI）。
 
 ## 性能数据（摘要）
 
@@ -127,7 +129,7 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 
 批量吞吐（50,000 位/任务）：8 个任务时串行基线 2.220 ms、并发版 3.775 ms、单核 GMP 3.537 ms（相对 GMP 约 0.94×，略慢）；16 个任务时 4.306 → 6.017 ms，GMP 7.245 ms（约 1.20×）；32/64 个任务时并发版与串行基线基本持平（8.311 vs 7.946 ms、19.408 vs 19.198 ms），GMP 未测。多流多槽位并发在本机没有带来批量提升，批量吞吐是当前 GPU 后端的弱项。
 
-**正确性**：GPU 20k/50k/100k 位乘与平方、批量任务对拍 CPU 与 GMP 共 22 项全部一致（`total=22 fail=0`）；历史上边缘任务曾出现 1 次 `bad=1`，后续多轮未复现，根因尚未定位。
+**正确性**：GPU 20k/50k/100k 位乘与平方、批量任务对拍 CPU 与 GMP 共 22 项全部一致（`total=22 fail=0`）；`tests/gpu_stress.cpp` 压力测试在本机留存 11 轮、每轮 1921 对拍，共 21,131 对拍 `fail=0`（汇总见 `benchmarks/results/gpu_stress_20261227.log`，仅本机 RTX 5060 实测）。压力测试与更早记录中曾间歇出现对拍不一致（`n=32768`，GPU 结果多 1 个 limb，`firstDiff=0`，共记录 2 次），未能稳定复现，根因未定位，按未解释事件保留，不写为已修复。
 
 ## 仓库内容
 
@@ -136,11 +138,12 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 | `myriad.h` | 生成后的单头文件，命名空间 `myriad`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具。请勿手改，编辑 `src/` 后运行脚本重新生成。 |
 | `src/`、`scripts/build_single_header.py` | 单头文件的模块化源码（含 `src/05_tuning.h` 运行期自适应层）与生成/校验脚本。 |
 | `config/myriad_thresholds.h` | 算法切换阈值集中配置（编译期默认值；运行期可由同名环境变量覆盖）。 |
+| `tools/calibrate_thresholds.cpp`、`scripts/run_calibrate.ps1` | 独立阈值标定程序与运行脚本（本机结果见 `benchmarks/results/thresholds_calibration_20261227.*`）。 |
 | `.github/workflows/ci.yml` | GitHub Actions CI：Linux GCC/Clang、ASan+UBSan、Windows MinGW、macOS、非阻断 ARM64，以及强制后端/阈值覆盖矩阵。 |
-| `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用。 |
+| `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用；含设备能力探测（`myriad_cuda_caps`）。 |
 | `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
 | `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
-| `tests/`、`tests/logs/` | 功能/对拍源码与最近一次运行日志。 |
+| `tests/`、`tests/logs/` | 功能/对拍/分派与 GPU 选择器测试源码及最近一次运行日志（含 `test_dispatch.cpp`、`gpu_selector_test.cpp`、`gpu_stress.cpp`）。 |
 | `benchmarks/`、`benchmarks/results/` | 基准源码、原始日志与整理后的 CSV。 |
 | `examples/quickstart.cpp` | 展示 `BigInt` / `BigRat` / `BigFloat` 的最小示例。 |
 | 归档原型（不在本分支） | 11 个早期独立原型与实验模块（汇编、HAL、并行、平台适配、IR/ISA/JIT、生成器、硬件模型、DSL 等）已从主分支移除，其冻结快照保存在 `archive/prototypes` 分支；本分支不再包含这些目录，也未逐项重新验证这些目录中的测试。 |
@@ -152,10 +155,10 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 - 单核 `divmod`、`egcd`、`modinv`、`toBase36` 仍慢于 GMP 超过 20%；中档 125–1298 limb 乘法/平方探针噪声较大，部分点差距明显，只作量级参考。
 - 线程池仅 `divmod` / `fac` / `parseBase36` 有实测收益，其余项目多数退化或无收益。
 - `BigFloat` 不提供 NaN / Infinity 特殊值；除零、非法格式和指数越界会抛出标准异常；结果精度取两操作数 `prec` 的较大值，舍入为“恰好一半时远离零”。
-- GPU 后端只覆盖乘法/平方；2 万位单次延迟不赢单核 GMP，批量吞吐偏弱，且存在一次未复现的边缘对拍失败记录。
+- GPU 后端只覆盖乘法/平方；2 万位单次延迟不赢单核 GMP，批量吞吐偏弱；历史上存在 2 次间歇对拍不一致（见上），未稳定复现、根因未定位。
 - 运行期自适应目前限于：x86-64 指令集选择、单线程自动关闭并行分派、线程池上限跟随硬件并发，以及集中阈值/环境变量覆盖；没有自动基准搜索，也没有非 x86 专用 SIMD 内核（ARM64 等走标量 C++ 路径，CI 仅做非阻断编译/冒烟）。
-- 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA，且自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优。
-- GMP 对照基线的样本数未达预设目标（每项 39–46 个，目标 ≥300），因此所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
+- 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA（后端抽象里 AMD/Intel/Apple 仅为占位枚举、未实现，选择器对非 NVIDIA CUDA 一律回退 CPU），自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优；`MulBatch` 目前按首批操作数估算计划。
+- GMP 对照基线未达样本目标：每项仅 39–46 个合格样本（目标 ≥300）。2026-12-27 晚再次补采尝试 30 轮 pilot，仅 12/30 达到 `cpu_frac ≥ 0.97`，合格轮相对冻结基线偏差约 ×1.14，故未追加任何样本（见 `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md`）。所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
 
 ## 许可证
 

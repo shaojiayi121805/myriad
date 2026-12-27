@@ -160,11 +160,14 @@
 
 **结论**：多流 + 多槽位上下文并发在本机单卡**没有带来批量提升**（8/16 反慢，32/64 持平）；批量相对单核 GMP 仅约 0.94–1.20×，是当前 GPU 后端的明显弱项。原因是快路径常驻 cooperative-grid kernel 占满整卡，跨流/跨上下文在驱动层分时串行。未用 FP32/INT8 TOPS 折算。
 
-### 6.3 GPU 正确性与限制
+### 6.3 GPU 正确性、压力测试与自适应（仅本机 RTX 5060 实测）
 
 - 正确性对拍：20k/50k/100k 位乘法与平方对拍 CPU 逐 limb 与 GMP；边缘 16 任务（30k/50k/70k 不等长混合、奇数任务平方）与批量主组 8/16/32/64 × 50,000 位均无 mismatch；各轮 `total=22 fail=0`。
-- 残留风险：上一轮曾出现 1 次边缘组 `bad=1`，多轮未复现，根因未定位。
-- 未测：H2D/D2H 与 kernel 拆分计时；batched kernel / 一次上传多任务；多卡/MPS/MIG；旧 `gjcuda_*` 后端未实现。
+- 压力测试：`tests/gpu_stress.cpp` 单轮 1921 对拍（CPU 逐 limb + GMP 双对拍，覆盖随机长度、边界、批量与混合长度）。本机留存 11 轮、共 21,131 对拍 `fail=0`，留存汇总见 `benchmarks/results/gpu_stress_20261227.log`（原始逐轮日志未入库）；每轮 `gpuErr≈55` 为小规模低于 GPU 阈值的预期 CPU 回退，由 CPU 兜底，不属于错误。
+- **未解释事件（不写为已修复）**：压力测试与更早记录中曾间歇出现对拍不一致共 2 次（`n=32768`：3634×5191 得 8825 limb vs CPU 8824；5191 平方得 10382 vs 10381，`firstDiff=0`，CPU 与 GMP 双对拍均与 GPU 不一致）。之后多轮（含 11 轮留存）与聚焦探针（100 次）未能复现，根因未定位；未定位前不改动 NTT 数学路径，按已知残留风险保留。
+- 运行期自适应（`src/86_gpu_adaptive.h`）：`Gpu::Probe()` 经 `myriad_cuda_caps` 查询算力、SM 数、warpSize、显存、共享内存、协作启动能力，折算 `maxNttLog` 容量上限与 `fastPathOk` 门限；`Gpu::SelectPlan(caps, na, nb)` 为纯函数，按可用 → 厂商 → 规模下限（`tuning::cudaMinLimbs()`）→ NTT 容量 → 快路径逐级判定。`Mul`/`MulBatch` 经 `SelectPlan` 把关，`MulBatch` 目前按首批两操作数估算计划（混合长度逐任务门限未细分）。
+- 多厂商抽象：`namespace GpuVendor` 已列 NVIDIA_CUDA / AMD_ROCM / INTEL / APPLE / OTHER，但仅 NVIDIA CUDA 有真实实现；其余为占位枚举，`Probe()` 返回不可用，选择器一律回退 CPU。15 项离线选择器断言见 `tests/gpu_selector_test.cpp`（无 CUDA/GMP）。
+- 未测：其他 GPU 厂商或型号；H2D/D2H 与 kernel 拆分计时；batched kernel / 一次上传多任务；多卡/MPS/MIG；旧 `gjcuda_*` 后端未实现。
 - 只覆盖乘法/平方，不覆盖除法、GCD、进制转换等。
 
 ## 7. GMP 冻结基线（为什么不能当严格验收基准）
@@ -179,31 +182,37 @@
 - 目标矩阵 23/23 项均有记录，但每项通过样本只有 **39–46 个**，目标是每项 **≥300**，**0/23 项达标**；样本 CV 约 6.1%–18%，状态标为“初步可用（高质层，样本 <300）”。
 - 小矩阵 36 格，每格 41–46 个样本，CV 15%–36%。
 - 发布前尝试补采 pilot：15 轮 `cpu_frac` 最小 0.843、中位 0.912、最大 0.948，达到 ≥0.97 门槛的轮数为 **0/15**，因此没有追加新的 finalhi 数据块，冻结基线保持不变。
+- 2026-12-27 再次补采尝试（见 `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md`）：30 轮 pilot 中仅 12/30 达到 `cpu_frac ≥ 0.97`（最小 0.927、中位 0.965、最大 0.998）；合格轮相对冻结基线的加权几何均值为 ×1.142（逐项 1.090–1.321），说明当前机器状态与冻结基线存在系统性偏移，故**未追加任何样本**，4 个冻结 CSV 未改动。结论：GMP 基线维持“降级口径”，见下。
 - 哨兵指标 `sent_ns_min` 为 0.892 ns（冻结值 0.891 ns），对这类抢占/兄弟核干扰不敏感，不能用这些样本充数。
 
 因此，本仓库所有与 GMP 的对比都应理解为**当前机器、当前样本规模下的初步观测**，不是严格统计验收结果。
 
-## 8. 功能与对拍测试汇总（统一主头文件）
+## 8. 功能与对拍测试汇总（统一主头文件 `myriad.h`，由 `src/` 拼接生成）
 
-统一主头文件（发布版本，含最新注释修改）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1` 下的实际运行结果，原始日志见 `tests/logs/unified_*.log` 与 `tests/logs/unified_summary.json`：
+统一主头文件（`myriad.h`，由 `scripts/build_single_header.py` 从 `src/` 与 `config/myriad_thresholds.h` 生成）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1` 下的实际运行结果，原始日志见 `tests/logs/unified_*.log` 与 `tests/logs/unified_summary.json`（发布初版在拆分前测得；拆分与自适应合并后于本机复测，见 `tests/logs/adaptive_dispatch_local_20261227.log`、`tests/logs/gpu_selector_local_20261227.log`）：
 
 | 程序 | 结果 |
 |---|---|
 | `test_basic` | `all basic checks passed (15 checks)` |
 | `test_bigtypes` | `checks=95 fails=0` |
+| `test_dispatch` | 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512）+ 阈值覆盖 + 单线程自适应全部通过 |
+| `gpu_selector_test` | `checks=15 fail=0`（离线，无 CUDA/GMP） |
 | `random_gmp_test` | `checks=14328 fails=0` |
 | `verify_small` | `VERIFY_SMALL_TOTAL total=12 fail=0` |
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
+| `gpu_stress`（本机 CUDA） | 11 轮 × 1921 = 21,131 对拍 `fail=0`；历史 2 次间歇不一致未复现 |
 
 编译/构建冒烟：
 
 - `examples/quickstart.cpp`：编译与运行通过，输出见 README。
 - 默认并行构建 `tests/test_basic.cpp`：`all basic checks passed (15 checks)`。
 - `-DGJ_DISABLE_WIN_ASM=1` 构建 `tests/test_basic.cpp`：`all basic checks passed (15 checks)`。
-- 运行期自适应与后端矩阵（本机测出）：`tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 下全部通过；本机 i5-12600KF 无 AVX-512，`avx512` 请求按设计回退到 `avx2`。日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
+- 运行期自适应与后端矩阵（本机测出）：`tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 下全部通过；本机 i5-12600KF 无 AVX-512，`avx512` 请求按设计回退到 `avx2`。CI 的强制后端矩阵验证的是分派/回退逻辑，不等于在对应硬件上的性能实测。
 - 早期实验性十进制内核已从主分支删除；`-DGJ_DECIMAL_KERNEL=1` 的历史编译失败记录不再适用当前源码。
+
+阈值标定（新增于本次发布，本机 i5-12600KF 实测）：`tools/calibrate_thresholds.cpp` 标定结果见 `benchmarks/results/thresholds_calibration_20261227.log` / `.csv`，探针细节见 `benchmarks/results/thresholds_probe_20261227.log`；运行时使用的默认值集中在 `config/myriad_thresholds.h`（`src/05_tuning.h` 提供 `myriad::tuning::*()` 访问并支持同名环境变量覆盖），不宣称对其他 CPU 最优。
 
 历史记录（不计入本次可复现结果）：早期候选头曾记录 `boundary36` 130/130，但对应源码未找到，故不作为当前证据。
 
@@ -219,8 +228,12 @@
 | `benchmarks/results/gpu_single_call.csv` | GPU 单次完整延迟 4 档 |
 | `benchmarks/results/gpu_batch.csv` | GPU 批量吞吐 4 档 |
 | `benchmarks/results/gpu_final_report.md` | GPU 最终报告摘录（环境、口径、未测项与风险） |
-| `benchmarks/results/gmp_baseline/*.csv` | GMP 冻结基线汇总与逐样本原始数据 |
-| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志 |
+| `benchmarks/results/gpu_stress_20261227.log` | GPU 压力测试 11 轮留存汇总（脱敏；`fail=0`、2 次历史间歇不一致说明） |
+| `benchmarks/results/gmp_baseline/*.csv` | GMP 冻结基线汇总与逐样本原始数据（未改动） |
+| `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md` | GMP 基线 2026-12-27 补采 pilot 说明（30 轮中 12/30 合格、×1.142、未追加样本） |
+| `benchmarks/results/thresholds_calibration_20261227.log` / `.csv` | 阈值标定程序本机输出（人读表 / CSV） |
+| `benchmarks/results/thresholds_probe_20261227.log` | 阈值标定探针原始记录 |
+| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`） |
 
 ## 10. 未达标项与诚实结论
 
@@ -228,6 +241,7 @@
 2. 中档 125–1298 limb 探针噪声大，部分点倍率很高；中档平方未达“≤1.05–1.10×”目标。
 3. 线程池仅 `divmod` / `fac` / `parse` 有实测收益，其余项目无收益或退化；没有新增并行代码合入，仅保留可复现的线程数开关。
 4. BigFloat 相对旧版有改善，但绝对值仍比 GMP 慢 5.3–14.2 倍。
-5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升），且有一次未复现的边缘对拍失败。
-6. GMP 冻结基线样本数未达目标（每项 39–46，目标 ≥300），只能视为初步基线。
-7. 统一主头文件本次只重跑了功能测试，未重跑全部性能基准；不同表数据来自合并前各改动的最新记录。
+5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升）；压力测试留存 11 轮 21,131 对拍 `fail=0`，但历史 2 次间歇对拍不一致未能复现、根因未定位，不写为已修复；仅本机 RTX 5060 实测，其他 GPU 厂商仅为占位枚举。
+6. GMP 冻结基线样本数未达目标（每项 39–46，目标 ≥300；2026-12-27 补采 pilot 仅 12/30 合格、偏差 ×1.14，未追加样本），只能视为初步基线。
+7. 统一主头文件本次只重跑了功能测试与新增分派/选择器测试，未重跑全部性能基准；不同表数据来自合并前各改动的最新记录。
+8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优；ARM64 等非 x86 架构无专用 SIMD 内核，CI 仅做非阻断编译/标量路径冒烟。

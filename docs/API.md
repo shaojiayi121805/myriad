@@ -212,9 +212,14 @@ if (myriad::Gpu::Available()) {
 - `bool Enabled()`、`void Enable()`、`void Disable()`、`void SetEnabled(bool)`、`void ResetState()`、`void Release()`；
 - `std::string Info()`：设备信息，无 GPU 时返回 `"GPU: none"`；
 - `bool Mul(const BigInt&, const BigInt&, BigInt&)` / `BigInt Mul(const BigInt&, const BigInt&)`：单次 GPU 乘法，失败回退 CPU；
-- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，返回成功个数（空输入返回 -1），失败项由 CPU 兜底。
+- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，返回成功个数（空输入返回 -1），失败项由 CPU 兜底；
+- 设备能力与后端查询（`MYRIAD_ENABLE_CUDA=0` 时也声明，只返回 NONE 占位）：
+  - `struct GpuCaps`：`vendor`、`name`、`ccMajor/ccMinor`、`smCount`、`warpSize`、`integrated`、`totalGlobalMemMB`、`sharedMemPerBlock`、`sharedMemPerBlockOptin`、`coopLaunch`、`maxThreadsPerSM`、`maxNttLog`、`fastPathOk`、`usable`、`note`；
+  - `std::vector<GpuCaps> Backends()`、`bool Probe()`、`GpuCaps ActiveCaps()`；
+  - `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb)`：纯函数选择器（不链接 CUDA、可离线单测），按 `usable` → 厂商（仅 `GpuVendor::VendorNvidiaCuda` 可用）→ 规模下限（`tuning::cudaMinLimbs()`）→ `maxNttLog` 容量 → `fastPathOk` 逐级判定，否则返回回退 CPU 及原因；
+  - `namespace GpuVendor`：`VendorNone`、`VendorNvidiaCuda`、`VendorAmdRocm`、`VendorIntel`、`VendorApple`、`VendorOther`。**除 NVIDIA CUDA 外均为枚举占位：未实现、未验证，探测返回不可用，选择器一律回退 CPU**。
 
-底层 C ABI（声明在头文件的 `extern "C"` 区，由 `myriad_cuda.cu` 导出）：`myriad_cuda_probe`、`myriad_cuda_info`、`myriad_cuda_set_enabled`、`myriad_cuda_enabled`、`myriad_cuda_last_error`、`myriad_cuda_release`、`myriad_cuda_release_all`、`myriad_cuda_env_info`、`myriad_cuda_pool_info`、`myriad_cuda_mul`、`myriad_cuda_mul_direct`、`myriad_cuda_batch_mul`，以及全局开关 `myriad_cuda_g_enabled`。
+底层 C ABI（声明在头文件的 `extern "C"` 区，由 `myriad_cuda.cu` 导出）：`myriad_cuda_probe`、`myriad_cuda_info`、`myriad_cuda_caps`（算力、SM 数、warpSize、显存、共享内存、协作启动、`maxNttLog`、`fastPathOk`、`usable`）、`myriad_cuda_set_enabled`、`myriad_cuda_enabled`、`myriad_cuda_last_error`、`myriad_cuda_release`、`myriad_cuda_release_all`、`myriad_cuda_env_info`、`myriad_cuda_pool_info`、`myriad_cuda_mul`、`myriad_cuda_mul_direct`、`myriad_cuda_batch_mul`，以及全局开关 `myriad_cuda_g_enabled`。
 
 CUDA 相关编译宏：
 
@@ -243,8 +248,7 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 
 除上表外，`config/myriad_thresholds.h` 中的每个 `MYRIAD_*` 阈值宏都可用同名环境变量在运行期覆盖（首次使用时读取并缓存）；`GJ_*` 历史阈值宏保留同名环境变量兼容。单线程（`MYRIAD_THREADS=1` 或硬件并发为 1）且未显式设置并行阈值环境变量时，`MYRIAD_PAR_MIN`、`MYRIAD_KPAR_MIN`、`MYRIAD_PARSE_PAR_MIN_K`、`MYRIAD_DEC_PAR_MIN` 自动提高到极大值以关闭并行分派。完整阈值清单与默认值见 `config/myriad_thresholds.h` 与 `src/05_tuning.h`。
 
-注意：当前只为 x86-64 编写了 SIMD 内核；ARM64 等其他架构走标量 C++ 路径，由编译器自动向量化，不提供 NEON/SVE 专用内核。
-| `MYRIAD_THREADS`（环境变量） | 未设置 | 限制线程池目标线程数（`<=0` 或未设置用硬件并发，超过硬件并发时截断） |
+注意：当前只为 x86-64 编写了 SIMD 内核；ARM64 等其他架构走标量 C++ 路径，由编译器自动向量化，不提供 NEON/SVE 专用内核。运行期阈值/线程自适应的实现见 `src/05_tuning.h`（`namespace myriad::tuning`），独立标定程序为 `tools/calibrate_thresholds.cpp`（运行期不会自动执行标定）。
 
 > 注：`GJ_ENABLE_EXTENDED=0` 的裁剪编译在项目历史待办中曾被记录为存在问题，本次发布没有对裁剪组合逐项验证；遇到编译错误请优先保持默认值。
 
