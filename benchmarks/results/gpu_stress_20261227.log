@@ -1,0 +1,92 @@
+# gpu_stress 压力测试汇总（2026-12-27，本机 RTX 5060，sm_120，CUDA 13.4）
+# 口径：每个任务先与本库 CPU mul 逐 limb 比对，再与 GMP mpz_mul 比对；
+# gpuErr 为 GPU 调用失败/回退计数（小规模低于阈值，结果由 CPU 兜底，不计为数学不一致）。
+# 单轮 total=1921 对拍；下列留存轮次 fail=0。原始逐行日志在仓库外归档。
+
+===== run1.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+pool after run: created=4 idle=4 maxCtx=4 acquires=3084
+=== SUMMARY total=1921 fail=0 gpuErr=1 ===
+
+===== stress_r10.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r11.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r12.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r13.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r3.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r4.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r7.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r8.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_r9.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+
+===== stress_runA.log =====
+Available=1
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 mig=0 poolMax=4 coop=1
+BACKEND|vendor=1|cc=12.0|sm=30|warp=32|memMB=8123|shMem=49152|coop=1|thr=1536|maxNttLog=21|fast=1|usable=1|note=NVIDIA CUDA（本机实测后端）
+pool after run: created=1 idle=1 maxCtx=4 acquires=2398
+=== SUMMARY total=1921 fail=0 gpuErr=55 ===
+

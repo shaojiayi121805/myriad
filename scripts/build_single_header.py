@@ -26,6 +26,7 @@ MODULES = [
     "70_worker_pool.h",
     "75_prime.h",
     "80_expr.h",
+    "86_gpu_adaptive.h",
     "85_gpu_runtime.h",
     "90_compat.h",
     "92_radix.h",

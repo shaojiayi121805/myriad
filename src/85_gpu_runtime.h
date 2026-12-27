@@ -40,6 +40,8 @@ inline std::string Info() {
 // 正式 GPU 乘法：成功返回 true 并写 out（负数），失败返回 false，由调用方回退 CPU。
 inline bool Mul(const BigInt &a, const BigInt &b, BigInt &out) {
     if (!gpu_detail::deviceOk()) return false;
+    GpuPlan plan = SelectPlan(ActiveCaps(), a.d.size(), b.d.size());
+    if (!plan.useGpu) return false;
     bool square = (&a == &b);
     BigInt r;
     if (!gpu_detail::callMul(a, b, square, true, r)) return false;
@@ -65,7 +67,8 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
     int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
     if (chunk < 1) chunk = 1;
     if (chunk > 64) chunk = 64;
-    const bool gpu = gpu_detail::deviceOk();
+    const bool gpu = gpu_detail::deviceOk() &&
+        SelectPlan(ActiveCaps(), A[0].d.size(), B[0].d.size()).useGpu;
 
     // 按变换长度 n 分组
     std::vector<int> ns(m, 0), ids;

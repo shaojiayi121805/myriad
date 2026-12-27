@@ -1155,6 +1155,57 @@ struct GpuPool {
 static GpuPool &gpuPool() { static GpuPool *p = new GpuPool(); return *p; }
 static int poolMaxCtx() { GpuPool &p = gpuPool(); std::lock_guard<std::mutex> lk(p.mu); return p.maxCtx; }
 
+// ---------------- 设备能力（动态探测，不写死型号/算力参数） ----------------
+static struct {
+    int filled, usable, ccMajor, ccMinor, smCount, warpSize, integrated,
+        coop, thr, maxNttLog, fastPathOk;
+    long long memMB;
+    size_t shMem, shMemOptin;
+} g_devCaps;
+
+// 依据显存池容量动态估算本机可承载的最大 NTT 变换长度（2 的幂对数）。
+// 单任务逐 n 的设备缓冲估算（u32 工作区 + 输入 limb + 结果 limb，字节）：
+//   dA/dB/dTW ≈ 3*n*4*3 ；输入 ≈ 2*(n/2)*8 ；结果 dLo/dHi ≈ 2n*8 + 2n*4
+// 合计约 68*n 字节；按 70% 全局显存 / 池内上下文数分摊，留保守余量。
+static int fillDevCaps(void) {
+    int cnt = 0;
+    if (cudaGetDeviceCount(&cnt) != cudaSuccess || cnt <= 0) {
+        g_devCaps.filled = 1; g_devCaps.usable = 0; return -1;
+    }
+    cudaDeviceProp prop;
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) {
+        g_devCaps.filled = 1; g_devCaps.usable = 0; return -2;
+    }
+    g_devCaps.ccMajor = prop.major;
+    g_devCaps.ccMinor = prop.minor;
+    g_devCaps.smCount = prop.multiProcessorCount;
+    g_devCaps.warpSize = prop.warpSize;
+    g_devCaps.integrated = prop.integrated;
+    g_devCaps.memMB = (long long)(prop.totalGlobalMem / 1024 / 1024);
+    g_devCaps.shMem = prop.sharedMemPerBlock;
+    g_devCaps.shMemOptin = prop.sharedMemPerBlockOptin;
+    g_devCaps.thr = prop.maxThreadsPerMultiProcessor;
+    int coop = 0;
+    cudaError_t ce = cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, 0);
+    if (ce != cudaSuccess) { cudaGetLastError(); coop = 0; }
+    g_devCaps.coop = detectMps() ? 0 : coop;
+
+    int pool = poolMaxCtx(); if (pool < 1) pool = 4;
+    long long budget = (long long)(prop.totalGlobalMem * 70 / 100);
+    long long perCtx = budget / pool;
+    int k = 2;
+    for (; k <= 21; ++k) {
+        if (68LL * (1LL << k) > perCtx) break;
+    }
+    g_devCaps.maxNttLog = k - 1;
+    if (g_devCaps.maxNttLog < 2) g_devCaps.maxNttLog = 2;
+    g_devCaps.fastPathOk = g_devCaps.coop > 0 && g_devCaps.thr >= 256 &&
+                           prop.sharedMemPerBlock >= 16384 && prop.major >= 6;
+    g_devCaps.usable = (prop.major >= 2) ? 1 : 0;
+    g_devCaps.filled = 1;
+    return 0;
+}
+
 static GpuCtx *poolAcquire(void) {
     GpuPool &p = gpuPool();
     std::unique_lock<std::mutex> lk(p.mu);
@@ -1314,7 +1365,7 @@ static int ensure_ctx(GpuCtx *c, int n) {
                 c->maxBlocks = occ * sm;
                 int m = c->maxBlocks / 3;   // grid.y = 3 primes, all blocks must be resident
                 c->maxNC = m;
-                c->fastReady = (c->coop > 0 && c->maxNC > 0) ? 1 : 0;
+                c->fastReady = (g_devCaps.fastPathOk && c->coop > 0 && c->maxNC > 0) ? 1 : 0;
             }
         }
     }
@@ -1443,11 +1494,14 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
 // 结果写到 out[0..outLen) 64 位 limb；square!=0 时只用 a。返回 0 成功；负值为错误码。
 static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, bool square,
                         u64 *out, int *outLen) {
+    if (!g_devCaps.filled) fillDevCaps();
+    if (!g_devCaps.usable) return -1;
     if (!a || !b || !out || !outLen || la <= 0 || lb <= 0) return -2;
     int needw = 2 * (la + lb) - 1;           // 32 位字卷积结果长度
     int n = 1, logN = 0;
     while (n < needw) { n <<= 1; logN++; }
     if (logN > MAX_NTT_LOG) return -20;      // 交给 CPU（CPU 同样有 2^21 上限）
+    if (logN > g_devCaps.maxNttLog) return -20; // 超出本机显存可承载的 NTT 容量
     if (n < 4) { n = 4; logN = 2; }
 
     int rc = ensure_ctx(c, n);
@@ -1578,6 +1632,26 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
 #endif
 
 extern "C" {
+
+MYRIAD_CUDA_API int myriad_cuda_caps(int *ccMajor, int *ccMinor, int *smCount, int *warpSize,
+                    int *integrated, long long *memMB, size_t *shMem, size_t *shMemOptin,
+                    int *coop, int *thr, int *maxNttLog, int *fastPathOk, int *usable) {
+    if (!g_devCaps.filled) fillDevCaps();
+    if (ccMajor) *ccMajor = g_devCaps.ccMajor;
+    if (ccMinor) *ccMinor = g_devCaps.ccMinor;
+    if (smCount) *smCount = g_devCaps.smCount;
+    if (warpSize) *warpSize = g_devCaps.warpSize;
+    if (integrated) *integrated = g_devCaps.integrated;
+    if (memMB) *memMB = g_devCaps.memMB;
+    if (shMem) *shMem = g_devCaps.shMem;
+    if (shMemOptin) *shMemOptin = g_devCaps.shMemOptin;
+    if (coop) *coop = g_devCaps.coop;
+    if (thr) *thr = g_devCaps.thr;
+    if (maxNttLog) *maxNttLog = g_devCaps.maxNttLog;
+    if (fastPathOk) *fastPathOk = g_devCaps.fastPathOk;
+    if (usable) *usable = g_devCaps.usable;
+    return g_devCaps.usable ? 0 : -1;
+}
 
 MYRIAD_CUDA_API int myriad_cuda_probe(void) {
     int cnt = 0;
