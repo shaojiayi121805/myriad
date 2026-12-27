@@ -10,7 +10,7 @@
   - 单核构建参数：`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`。
   - 线程池构建：省略 `-DMYRIAD_DISABLE_PAR=1`；下表数据测试时使用 16 个逻辑线程（当时代码上限硬编码为 16）。当前代码默认线程池上限为 `min(硬件并发, 64)`，可用 `MYRIAD_MAX_THREADS` / `MYRIAD_THREADS` 限制；本次未在 32/64 核机器上重测线程池性能。
 - **GPU 基准**：NVIDIA GeForce RTX 5060，8123 MiB 显存，计算能力 12.0（`sm_120`），30 SM；驱动 621.47；CUDA Toolkit 13.4.92；MSVC 14.44 主机编译器搭配 g++ 16.2.0 调用方。后端为 `myriad_cuda.cu` 的 3 素数 NTT + Garner CRT 实现，未使用 Tensor Core、INT8 或 FP16。
-- **数据版本**：单核、线程池、中档探针数据来自发布前默认二进制内核的最新记录；BigFloat A/B 数据来自大数优化分支中 `step04 -> step05a` 的最新记录。统一主头文件合并了这些改动并重新运行了功能测试，但**尚未在统一头上重跑全部性能基准**。因此这些数据代表“各改动最新实测”，不能当作统一头在完全相同构建下的逐项复跑结果。
+- **数据版本**：单核、线程池、中档探针数据来自发布前默认二进制内核的最新记录；BigFloat A/B 数据来自本轮性能优化分支（基线 main `25887f8`）在候选统一头 `myriad.h` 上重新执行的 7 轮交替实测，见 `bigfloat_perf_ab_20261227.log` / `.csv`。此前 `step04 -> step05a` 的记录保留在 `bigfloat_step05a_ab.log` 作为历史数据。除 BigFloat 外，**尚未在最新统一头上重跑全部性能基准**；这些数据代表“各改动最新实测”，不能当作统一头在完全相同构建下的逐项复跑结果。
 
 ### 0.2 读表约定
 
@@ -103,24 +103,25 @@
 
 ## 4. BigFloat 精度 50 / 200 的 A/B
 
-来源：`benchmarks/results/bigfloat_step05a_ab.log`（CSV：`bigfloat_step05a.csv`）。固定口径 `-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，绑核 `GJ_CORE=6`（避开逻辑核 8 的 GMP 采样线），7 轮交替，每轮分别运行旧版 `base` 与候选 `cand`。
+来源：`benchmarks/results/bigfloat_perf_ab_20261227.log`（CSV：`bigfloat_perf_ab_20261227.csv`），均为**本机测出**。固定口径 `-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，绑核 `GJ_CORE=6`，7 轮交替，每轮分别运行基线（main `25887f8`）与候选（本轮性能优化分支生成的 `myriad.h`）各一次，逐轮原始输出保存在日志中。测试期间机器有其他高负载任务，属于非独占环境，亚微秒级读数噪声较大。
 
 | 负载 | 改造前 µs | 最新 µs | 变化 | GMP µs | 改造前 / GMP | 最新 / GMP | 胜轮 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `fadd_50` | 0.1000 | 0.0900 | -13.4% | 0.01 | 6.56 | 5.83 | 4/7 |
-| `fmul_50` | 0.1700 | 0.1600 | -7.9% | 0.02 | 9.21 | 8.53 | 5/7 |
-| `fdiv_50` | 0.3600 | 0.3300 | -7.6% | 0.06 | 5.59 | 5.60 | 6/7 |
-| `fadd_200` | 0.2800 | 0.2500 | -7.6% | 0.02 | 14.65 | 14.22 | 6/7 |
-| `fmul_200` | 0.4100 | 0.3700 | -8.8% | 0.07 | 5.84 | 5.26 | 6/7 |
-| `fdiv_200` | 1.4100 | 1.3600 | -3.9% | 0.16 | 8.33 | 8.30 | 5/7 |
+| `fadd_50` | 0.0880 | 0.0548 | -37.7% | 0.01 | 6.09 | 3.79 | 5/7 |
+| `fmul_50` | 0.1484 | 0.1507 | +1.5% | 0.02 | 8.53 | 8.66 | 3/7 |
+| `fdiv_50` | 0.3286 | 0.3024 | -8.0% | 0.06 | 5.44 | 5.00 | 5/7 |
+| `fadd_200` | 0.2333 | 0.1776 | -23.9% | 0.02 | 14.45 | 11.00 | 6/7 |
+| `fmul_200` | 0.3658 | 0.3209 | -12.3% | 0.06 | 5.92 | 5.19 | 4/7 |
+| `fdiv_200` | 1.3096 | 0.6732 | -48.6% | 0.15 | 8.66 | 4.45 | 7/7 |
 
-**结论**：十进制分块快路径相对旧版改善约 3.9%–13.4%，但绝对值仍比 GMP 慢 5.3–14.2 倍（绝对耗时都在亚微秒到微秒级，比值对计时分辨率与噪声敏感）。
+**结论**：本轮收益最明确的是 200 位除法（中位 −48.6%，7/7 轮胜出）；其余项目除 `fmul_50` 外中位下降约 8%–38%。`fmul_50` 中位 +1.5%（3/7 胜），按持平/未验证处理，不据此宣称稳定加速。绝对值仍比 GMP 慢约 3.8–11 倍（耗时都在亚微秒到微秒级，比值对负载与计时噪声敏感）。
 
-**正确性对拍**（另见 `tests/logs/`）：
+**本轮改动对应的正确性验证**（日志 `tests/logs/bigfloat_perf_20261227.log`）：
 
 - `tests/test_bigtypes.cpp`：`checks=95 fails=0`。
-- `tests/random_gmp_test.cpp`：`checks=14328 fails=0`（与 GMP 随机对拍）。
-- BigFloat 随机 `+ - * /` 共 21,000 例逐字节一致；3 个种子 × 2,000 例差异测试 `diffs=0 ALL_EQUAL=True`（日志 `tests/logs/bigfloat_diff_3seeds.log`）。
+- 同一差分驱动分别对基线 `25887f8` 与候选 `myriad.h` 编译，覆盖随机加、减、乘、除与固定边界矩阵（tie、进位链、近零抵消、大指数差等）；种子 7、99、12345 各 5000 组随机用例，输出逐行一致（共 15000 组随机 + 3 份固定边界）。
+
+**历史记录**：此前 `step04 -> step05a` 的 7 轮记录见 `bigfloat_step05a_ab.log`，其基线更早（中位改善约 3.9%–13.4%），本文最新表已由本轮以 `25887f8` 为基线的重测取代；旧记录仍保留用于追溯。
 
 ## 5. 36 进制解析/输出最新 A/B
 
@@ -224,7 +225,8 @@
 | `benchmarks/results/cpu_serial_vs_gmp.log` / `.csv` | 单核 10 项原始日志与整理表 |
 | `benchmarks/results/cpu_parallel_vs_gmp.log` / `.csv` | 线程池 10 项原始日志与整理表（含并行加速） |
 | `benchmarks/results/mid_size_mul_sqr_probe.log` / `.csv` | 中档 125–1298 limb MUL/SQR 探针 |
-| `benchmarks/results/bigfloat_step05a_ab.log` / `.csv` | BigFloat 6 项 7 轮 A/B |
+| `benchmarks/results/bigfloat_perf_ab_20261227.log` / `.csv` | BigFloat 6 项最新 7 轮 A/B（基线 main `25887f8`，含逐轮原始输出） |
+| `benchmarks/results/bigfloat_step05a_ab.log` / `.csv` | BigFloat 此前 `step04 -> step05a` 的 7 轮历史记录 |
 | `benchmarks/results/parse_base36_ab.log` | 进制转换 3 项 7 轮 A/B |
 | `benchmarks/results/gpu_single_call.csv` | GPU 单次完整延迟 4 档 |
 | `benchmarks/results/gpu_batch.csv` | GPU 批量吞吐 4 档 |
@@ -234,15 +236,15 @@
 | `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md` | GMP 基线 2026-12-27 补采 pilot 说明（30 轮中 12/30 合格、×1.142、未追加样本） |
 | `benchmarks/results/thresholds_calibration_20261227.log` / `.csv` | 阈值标定程序本机输出（人读表 / CSV） |
 | `benchmarks/results/thresholds_probe_20261227.log` | 阈值标定探针原始记录 |
-| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`、`gpu_transition_local_20261227.log`） |
+| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`、`gpu_transition_local_20261227.log`、`bigfloat_perf_20261227.log`） |
 
 ## 10. 未达标项与诚实结论
 
 1. 单核 `divmod_100k_50k`、`egcd_20k`、`modinv_20k`、`toBase36_20k` 仍慢于 GMP 超过 20%；`parseBase36_20k` 波动大，不记为稳定达标；`fac_100000` 1.146× 处于边界。
 2. 中档 125–1298 limb 探针噪声大，部分点倍率很高；中档平方未达“≤1.05–1.10×”目标。
 3. 线程池仅 `divmod` / `fac` / `parse` 有实测收益，其余项目无收益或退化；没有新增并行代码合入，仅保留可复现的线程数开关。
-4. BigFloat 相对旧版有改善，但绝对值仍比 GMP 慢 5.3–14.2 倍。
+4. BigFloat 本轮以 `25887f8` 为基线重测：200 位除法收益最明确（中位 −48.6%，7/7 轮胜出），其余项目除 `fmul_50` 外中位下降约 8%–38%；`fmul_50` 中位 +1.5%（3/7 胜）按持平/未验证处理。绝对值仍比 GMP 慢约 3.8–11 倍（非独占高负载环境，读数有噪声）。
 5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升）；压力测试留存 11 轮 21,131 对拍 `fail=0`；历史 2 次间歇对拍不一致已在 legacy 回退路径复现同签名并定位为旋转因子表重建时的 H2D 拷贝未与计算流同步，已修复并补充回归测试（见 6.3）；原始 2 次日志无法事后重放确认具体路径；仅本机 RTX 5060 实测，其他 GPU 厂商仅为占位枚举。
 6. GMP 冻结基线样本数未达目标（每项 39–46，目标 ≥300；2026-12-27 补采 pilot 仅 12/30 合格、偏差 ×1.14，未追加样本），只能视为初步基线。
-7. 统一主头文件本次只重跑了功能测试与新增分派/选择器测试，未重跑全部性能基准；不同表数据来自合并前各改动的最新记录。
+7. 统一主头文件本次重跑了 BigFloat 的 6 项 A/B 与功能/差分测试；除 BigFloat 外的其它性能表仍来自合并前各改动的最新记录，未在最新统一头上重跑。
 8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优；ARM64 等非 x86 架构无专用 SIMD 内核，CI 仅做非阻断编译/标量路径冒烟。

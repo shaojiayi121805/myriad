@@ -1,0 +1,21 @@
+# BigFloat 性能优化回归记录（本机测出，2026-12-27）
+
+环境：Intel i5-12600KF / Windows x64 / g++ 16.2.0 / GMP 6.2.1。
+口径：-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1；候选为工作分支（基线 main 25887f8），两套代码使用相同编译参数分别构建。
+说明：测试期间机器存在其他高负载任务，本文件只记录功能与差分结果；性能数据见 benchmarks/results/bigfloat_perf_ab_20261227.log（同为非独占环境，读数受负载噪声影响）。
+
+## 1. 单元测试
+
+编译：g++ ... tests/test_bigtypes.cpp -o test_bigtypes.exe
+结果：checks=95 fails=0（退出码 0）。
+
+## 2. 与优化前版本的随机差分
+
+驱动：同一份 bf_diff_v1.cpp 分别对基线（main 25887f8 的 myriad.h）和候选（本轮 myriad.h）编译，输出逐行比对。
+覆盖：每轮 5000 组随机 BigFloat 加、减、乘、除结果，加固定边界矩阵（tie、进位链、近零抵消、大指数差等），种子 7、99、12345。
+
+- seed 7，5000 组随机 + 固定边界：逐行一致（IDENTICAL）
+- seed 99，5000 组随机 + 固定边界：逐行一致（IDENTICAL）
+- seed 12345，5000 组随机 + 固定边界：逐行一致（IDENTICAL）
+
+合计 15000 组随机用例 + 3 份固定边界输出全部与 25887f8 一致。
