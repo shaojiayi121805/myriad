@@ -354,4 +354,36 @@
 #define MYRIAD_BFDEC_DC_MAX 56
 #endif
 
+/* --------------------------------------------------------------------------
+ * 九、按 CPU 特征分档默认值（profile tiers）
+ *
+ * 机制：src/05_tuning.h 运行期先按 CPUID/架构选档（MYRIAD_PROFILE 可强制），
+ * 同名环境变量覆盖档位值，编译期 -D 显式宏仍生效。档位只承载“有实测依据”的
+ * 覆盖值；未覆盖项回落到第一节~第八节的 legacy 默认值（i5-12600KF AVX2 经验/
+ * 实测）。
+ *
+ * 档位取值（截至 2026-12-27）：
+ *   legacy  —— x86 AVX2 / 未细分环境；沿用 legacy 默认值。
+ *   avx512  —— x86 且探测到 AVX-512 时选用；**尚未在真实 AVX-512 机型标定**，
+ *              下列覆盖值暂沿用 legacy，标注“未实测”，待真实 AVX-512 数据回填。
+ *   generic —— aarch64 / riscv / 其他架构；无 x86 专用 SIMD 内核，沿用 legacy。
+ *
+ * 优先级：同名环境变量 > 编译期 -D 宏 > 档位覆盖值 > legacy 默认值。
+ * ------------------------------------------------------------------------ */
+
+/* avx512 档：加/减下限。未实测，沿用 legacy MYRIAD_AVX512_MIN。 */
+#ifndef MYRIAD_PROFILE_AVX512_MIN
+#define MYRIAD_PROFILE_AVX512_MIN MYRIAD_AVX512_MIN
+#endif
+
+/* avx512 档：xor 下限。未实测，沿用 legacy MYRIAD_XOR_AVX512_MIN。 */
+#ifndef MYRIAD_PROFILE_XOR_AVX512_MIN
+#define MYRIAD_PROFILE_XOR_AVX512_MIN MYRIAD_XOR_AVX512_MIN
+#endif
+
+/* avx512 档：移位下限。未实测，沿用 legacy MYRIAD_SHIFT_AVX512_MIN。 */
+#ifndef MYRIAD_PROFILE_SHIFT_AVX512_MIN
+#define MYRIAD_PROFILE_SHIFT_AVX512_MIN MYRIAD_SHIFT_AVX512_MIN
+#endif
+
 #endif /* MYRIAD_THRESHOLDS_H */
