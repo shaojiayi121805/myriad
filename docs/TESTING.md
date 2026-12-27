@@ -35,9 +35,6 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . \
     -I "$GMP_PREFIX/include" tests/verify_small.cpp "$GMP_PREFIX/lib/libgmp.a" -o verify_small
 ./verify_small
 
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1 -I . \
-    -I "$GMP_PREFIX/include" tests/verify_small.cpp "$GMP_PREFIX/lib/libgmp.a" -o verify_small
-./verify_small
 ```
 
 ## 本次发布实际验证结果
