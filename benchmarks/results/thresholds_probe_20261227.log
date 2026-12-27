@@ -1,0 +1,11 @@
+
+== probe：已记录阈值附近公开运算耗时（观测用，非路径交点）==
+macro                         limbs   digits       mul_us       sqr_us
+MYRIAD_KARA_THRESH               48      932        0.800        0.700
+MYRIAD_SQR_KARA_THRESH           56     1087        1.100        1.100
+MYRIAD_TOOM_THRESH              384     7407       27.400       32.900
+MYRIAD_TOOM_MUL_THRESH          560    10799       76.100       44.800
+MYRIAD_FFT_THRESH               960    18507       98.100       55.200
+MYRIAD_NTT_THRESH              2048    39472      211.900      114.400
+GJ_BZ_THRESHOLD                2000    38548      173.000      131.800
+GJ_DIVNEWTON_MIN               2000    38548      178.400      120.000
