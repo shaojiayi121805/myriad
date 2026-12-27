@@ -2,8 +2,8 @@
 
 本仓库的测试分为三类：
 
-1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`（两者均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
-2. **需要 GMP 的对拍测试**：`tests/random_gmp_test.cpp`、`tests/verify_small.cpp`（依赖 GMP 参考值，并使用 `benchmarks/gmp_c_hotpath.h`），以及部分基准程序。
+1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、CPU 分档 `tests/test_profiles.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`、回归 `tests/test_regressions.cpp`、fuzz 回归 A 组 `tests/test_fuzz_regressions.cpp`、ARM64 NEON 对拍 `tests/test_neon_arm64.cpp`（非 ARM64 上自动 skip；以上均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
+2. **需要 GMP 的对拍测试**：`tests/random_gmp_test.cpp`、`tests/verify_small.cpp`（依赖 GMP 参考值，并使用 `benchmarks/gmp_c_hotpath.h`）、fuzz 回归 B 组 `tests/test_fuzz_regressions_b.cpp`、BigFloat 评审回归 `tests/test_bigfloat_review.cpp`（含 8 线程并发读压测），以及部分基准程序。
 3. **需要本机 CUDA 的 GPU 压力与回归测试**：`tests/gpu_stress.cpp`、`tests/gpu_transition_test.cpp`（需 `myriad_cuda.cu` 编译出的动态库与 GMP，只在本机 RTX 5060 上运行，不进入 GitHub 托管 runner CI）。`gpu_transition_test.cpp` 专门覆盖 NTT 长度切换后的旋转因子表重建竞态回归，可用 `MYRIAD_CUDA_FORCE_MPS=1` 强制 legacy 回退路径验证。
 
 > 建议在纯 ASCII 路径的临时目录中编译产物，避免部分 Windows 链接器对中文路径的兼容问题。
@@ -37,15 +37,21 @@ done
 g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
 ./gpu_selector_test
 
-# 运行期分派/自适应冒烟（不依赖 GMP）
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_dispatch.cpp -o test_dispatch
-for be in auto scalar sse2 avx1 avx2 avx512; do
-    MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 ./test_dispatch
-done
+# 回归测试（不依赖 GMP/CUDA，覆盖模幂栈表与素数幂截断路径）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_regressions.cpp -o test_regressions
+./test_regressions
 
-# 离线 GPU 选择器测试（不依赖 CUDA/GMP，可在任意平台运行）
-g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
-./gpu_selector_test
+# fuzz 回归 A 组（不依赖 GMP：素数判定/nextPrime、偶数模 powMod）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_fuzz_regressions.cpp -o test_fuzz_regressions
+./test_fuzz_regressions
+
+# CPU 分档（不依赖 GMP）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_profiles.cpp -o test_profiles
+./test_profiles
+
+# ARM64 NEON 内核（仅在 aarch64+NEON 上真跑，其它架构 skip）
+g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_neon_arm64.cpp -o test_neon_arm64
+./test_neon_arm64
 
 # 需要 GMP（把 $GMP_PREFIX 换成本机 GMP 安装前缀）
 g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
@@ -55,6 +61,16 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
     -I "$GMP_PREFIX/include" tests/verify_small.cpp "$GMP_PREFIX/lib/libgmp.a" -o verify_small
 ./verify_small
+
+# fuzz 回归 B 组（需要 GMP：Karatsuba/Toom 乘法、divmod BZ arena、半 GCD、egcd/modInverse）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
+    -I "$GMP_PREFIX/include" tests/test_fuzz_regressions_b.cpp "$GMP_PREFIX/lib/libgmp.a" -o test_fuzz_regressions_b
+./test_fuzz_regressions_b
+
+# BigFloat 评审回归（需要 GMP：toDouble/str 往返/极端指数/大精度除法/并发读）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
+    -I "$GMP_PREFIX/include" tests/test_bigfloat_review.cpp "$GMP_PREFIX/lib/libgmp.a" -o test_bigfloat_review
+./test_bigfloat_review
 
 ```
 
@@ -73,8 +89,16 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
-| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致已在 legacy 回退路径同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
+| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致（原始失败日志未留存）已按同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
 | `gpu_transition_test`（需本机 CUDA） | legacy 回退路径 500 轮 / 1000 对拍 `fail=0`；默认 fast 路径 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
+| `test_regressions` | 模幂栈表正确性 + 素数幂 >u64 不截断：`9 checks pass`（无 GMP/CUDA） |
+| `test_fuzz_regressions` | 素数判定/nextPrime、偶数模 powMod 回归：`checks=24 failed=0`（无 GMP） |
+| `test_fuzz_regressions_b` | Karatsuba/Toom 乘法、divmod BZ arena、半 GCD、egcd/modInverse：`289 checks` 全过（需 GMP） |
+| `test_bigfloat_review` | BigFloat 评审回归（含 8 线程并发读）：`checks=1724 fails=0`（需 GMP） |
+| `test_profiles` | CPU 分档解析：`profile checks passed`（无 GMP） |
+| `test_neon_arm64` | ARM64 runner 真机：`6936 checks 0 fail`；x86 上按预期 skip |
+
+2026-12-28 合并本轮修复后的 main 全量回归（Windows x64，Zig/clang 22，`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，日志 `tests/logs/merged_main_full_tests_20261228.log`）：`test_basic`/`test_bigtypes`/`test_regressions`/`test_profiles`/`test_fuzz_regressions`/`test_bigfloat_review`/`test_fuzz_regressions_b`/`gpu_selector_test`/`verify_small`/`verify_big`/`verify_fft`/`verify_radix`/`random_gmp_test` 与 `test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全部 `rc=0`，`ALL_OK=True`；`test_neon_arm64` 在 x86 上按预期 skip（ARM64 真机结果见上）。
 
 额外构建冒烟：
 
@@ -85,7 +109,7 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 ### CI（GitHub Actions，`.github/workflows/ci.yml`）
 
-- 作业（主工作流 `ci.yml`）：Linux GCC（全量测试 + 强制后端/阈值覆盖矩阵 + 单线程自适应 + 单头一致性校验）、Linux Clang、ASan+UBSan、Windows MinGW（MSYS2）、ARM64（`ubuntu-24.04-arm`，`continue-on-error` 的非阻断编译/标量路径冒烟）。
+- 作业（主工作流 `ci.yml`）：Linux GCC（全量测试 + 强制后端/阈值覆盖矩阵 + 单线程自适应 + 单头一致性校验）、Linux Clang、ASan+UBSan、Windows MinGW（MSYS2）、ARM64（`ubuntu-24.04-arm`，自 2026-12-28 起为**阻断作业**，实跑 `test_neon_arm64`/标量回退与 NEON 微基准）。2026-12-28 起 Linux GCC 与 Windows MinGW 作业新增 `test_fuzz_regressions`、`test_profiles`、`test_fuzz_regressions_b`、`test_bigfloat_review`，Clang 与 ASan+UBSan 作业新增 `test_fuzz_regressions`、`test_profiles`，ARM64 作业新增 `test_fuzz_regressions`、`test_profiles`。
 - macOS 作业单独位于 `.github/workflows/macos-ci.yml`（`macos-15-intel`）：**离开主 CI 不代表通过**。GitHub 托管 macOS runner 自 2026-11 起容量紧张，本仓库此前 6 次尝试（run `52104668480`/`52108896748`/`52113276962` 用 `macos-latest`，`52115200491`/`52119854429` 用 `macos-15-intel` 含 1 次 rerun，`52127095514` 试验 `continue-on-error`）全部在排队 15 分钟后被取消（`runner_id=0`、`steps=[]`，annotation："The job was not acquired by Runner of type hosted even after multiple attempts"）。实测 `continue-on-error` 对被取消的作业无效（该 run 结论仍为 failure），故拆为独立工作流：runner 可用时照常产出真实 macOS 结果；未获得 runner 时该工作流显示 cancelled，**macOS 属“未验证”**，待托管 runner 可用或接入自托管 macOS runner 后重跑。
 - 单头校验：`python3 scripts/build_single_header.py --check`。
 - 强制后端矩阵（`MYRIAD_FORCE_BACKEND=auto|scalar|sse2|avx1|avx2|avx512`）验证的是**运行期分派与回退逻辑**，不等于在对应 ISA 硬件上的性能实测。
@@ -93,7 +117,7 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 ## 编译警告说明
 
-g++ 16.2.0 在 `-O2` 下会对头文件内 `powModWithCtxTo` 的一段 `memcpy` 给出 `-Wstringop-overread` 警告（`tab[32*32]` 的静态分析误报/边界提示）。本次测试在存在该警告的情况下编译并运行通过；尚未消除该警告，详见 `tests/logs/unified_test_basic.build.log`。
+早期 g++ 16.2.0 在 `-O2` 下曾对头文件内 `powModWithCtxTo` 的栈上窗口表给出一次 `-Wstringop-overread` 告警（`tab[32*32]` 一维扁平下标静态分析误报，归档于 `tests/logs/unified_test_basic.build.log`）。本轮已将该栈表改为二维 `u64 tab[TS][32]` 并对窗口槽位做显式边界标注，行为不变；zig/clang 与 g++ 11.4 复核未复现该告警，其余未使用变量/符号比较等存量告警不在本轮处理范围。
 
 ## 基准程序
 
@@ -102,5 +126,7 @@ g++ 16.2.0 在 `-O2` 下会对头文件内 `powModWithCtxTo` 的一段 `memcpy` 
 - `benchmarks/bench_highlevel_gmp.cpp`：高层类型 (BigRat/BigFloat) 与 GMP 的对比基准。
 - `benchmarks/gpu_bench.cpp`：GPU 单次延迟与批量吞吐基准；需要 `myriad_cuda.cu` 编译出的动态库及 GMP。
 - `tools/calibrate_thresholds.cpp`（脚本 `scripts/run_calibrate.ps1`）：独立阈值标定程序，输出人读表 / `--csv` / `--emit-header`；本机结果见 `benchmarks/results/thresholds_calibration_20261227.log` / `.csv`。
+- `tests/soak_24h.cpp`（脚本 `scripts/run_soak_24h.ps1`）：单线程绑核 24h 差分 soak（不依赖 GMP），是否通过以日志出现 `SOAK_END` 且 `fail=0` 为准；本仓库目前没有 24h 完整通过记录（60 秒冒烟：43,963 轮 / 5,231,597 次自检 / `fail=0`）。脚本默认把日志写到 `$env:TEMP`，构建目录也使用 `$env:TEMP` 下的 ASCII 子目录（可用 `-Log`/`-Exe` 覆盖）。
+- `benchmarks/eval_ours_300.cpp`（脚本 `scripts/run_baseline_300.ps1`）：≥300 样本我方基线评测器（GMP 仅用于校验）。脚本编译依赖环境变量 `GMP_PREFIX`（含 `include` 与 `lib/libgmp.a`），编译器默认为 PATH 上的 `g++`（可用 `-Gxx` 指定；不要用 zig，`zig -O2` 会把哨兵计时循环优化掉）。300 轮实测结果：冻结规则下每项接受样本 0（详见 `docs/BENCHMARKS.md` 第 10 节）。
 
 完整数据与口径见 [BENCHMARKS.md](BENCHMARKS.md)。

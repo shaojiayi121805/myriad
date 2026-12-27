@@ -1,0 +1,12 @@
+{
+  "pid": 32684,
+  "start_time": "2026-12-28 01:24:19",
+  "rounds": 300,
+  "core": 12,
+  "tag": "ours300",
+  "compiler": "g++ (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r3) 16.2.0",
+  "compiler_version": "g++.exe (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r3) 16.2.0",
+  "exe_path": "eval_ours_300.exe",
+  "log_path": "benchmarks/results/gmp_baseline_300/eval_ours_300.log",
+  "err_path": "benchmarks/results/gmp_baseline_300/eval_ours_300.err.log"
+}

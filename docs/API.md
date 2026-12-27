@@ -164,9 +164,12 @@ public:
 ```
 
 - 算术：`operator+ - * /`、一元 `-`；比较 `== != < <= > >=`；`absBigFloat`；支持 `std::cout << f`。
-- **精度与舍入**：二元加/减/乘/除的结果精度取两操作数 `prec` 的较大值；`normalize()` 将有效数字舍入到 `prec` 位，恰好一半时远离零。
-- **异常**：`prec < 1` 抛出 `std::invalid_argument`；除数为零抛出 `std::runtime_error`；指数越界（内部 `EXP_LIMIT = 4e18`、转换/幂运算的 `POW10_LIMIT = 1e6`）抛出 `std::overflow_error`。
-- **不支持特殊值**：没有 NaN、Infinity、负零语义；零统一表示为 `sig == 0`、`exp10 == 0`。
+- **能力边界**：当前只提供四则运算、比较、与 `BigInt` / `BigRat` / 字符串 / `double` 的互转；**未提供** `sqrt` / `exp` / `log` / `pow` / 三角函数，也未提供 `floor` / `ceil` / `fmod` / 取模 / 幂运算接口。舍入模式唯一：恰好一半时远离零（`HalfAwayFromZero`），不支持其它舍入模式或按指定精度二次舍入。
+- **精度与舍入**：精度按对象保存（无全局精度上下文）；二元加/减/乘/除的结果精度取两操作数 `prec` 的较大值；由 `BigInt` / `BigRat` / 字符串构造时即按 `prec` 舍入；`normalize()` 将有效数字舍入到 `prec` 位。`sig` / `exp10` / `prec` 虽为公开字段，但**直接对其赋值不受支持**：绕过 `normalize()` 可能破坏「有效位数 ≤ `prec`」的内部不变量；需要改精度请用 `setPrecision(int)`。
+- **异常**：`prec < 1` 抛出 `std::invalid_argument`；解析 `NaN` / `inf` / `Infinity` 抛出 `std::invalid_argument`；除数为零抛出 `std::runtime_error`；指数越界（内部 `EXP_LIMIT = 4e18`、转换/幂运算的 `POW10_LIMIT = 1e6`）抛出 `std::overflow_error`。
+- **指数与转换上限**：`exp10` 可落在 `EXP_LIMIT` 内（例如可构造 `1e2000000`），但 `toBigRat()` / `truncToBigInt()` 以及依赖 `10^k` 的路径在 `|exp10|` 超过 `POW10_LIMIT = 1e6` 时抛 `std::overflow_error`；该范围内只有十进制 I/O 与四则运算可用。
+- **不支持特殊值**：没有 NaN、Infinity、负零语义；零统一表示为 `sig == 0`、`exp10 == 0`。`toDouble()` 对超出 double 范围的值返回 `±inf`，对下溢值返回 `0.0`，不再抛异常。
+- **字符串输出**：`str()` 在整数侧指数大于 32、或小数侧尾随零位数大于 200 时回退科学计数法，避免为超大指数分配超长字符串；回退前后 `parse(str(x)) == x` 保持一致。
 - 别名：`BigDec`、`BigDecimal`。
 
 ### 三类型互转
@@ -258,4 +261,4 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 - 除数为零（`BigInt` 除法/取模、`BigRat` 分母为零、`BigFloat` 除法）：`std::runtime_error`。
 - `EvalStr` / `EvalFrac` 不向外抛异常，失败返回以 `"ERR: "` 开头的字符串。
 - 结果超过库内部上限（`pow10` / 指数）：`std::overflow_error`。
-- `BigInt` / `BigRat` / `BigFloat` 对象各自独立使用时通常可并发；但线程池、TLS 缓存与 GPU 上下文池是共享设施，当前没有做全面的多线程并发写入同一对象的保证，跨线程共享对象请自行加锁。
+- `BigInt` / `BigRat` / `BigFloat` 对象各自独立使用时通常可并发；多个线程**只读**共享同一个 `BigFloat` 对象（`str()` / `toScientific()` / `toDouble()` / 比较 / 四则读取等）是线程安全的，其十进制分块缓存由对象内互斥量保护；但多线程**同时写**同一个对象（赋值、`parse` / `normalize` / `setPrecision` 等）仍需调用方自行加锁。线程池、TLS 缓存与 GPU 上下文池是共享设施，跨线程共享可变对象请自行加锁。

@@ -10,10 +10,8 @@ permissions:
 # 说明：GitHub 托管 runner 的 CPU 型号不固定。这里的“强制后端矩阵”用于验证
 # 运行期分派与回退逻辑（例如在不支持 AVX-512 的机器上强制 avx512 应回退到
 # 实际可用的最高后端），不等同于在对应 ISA 硬件上做性能实测。
-# ARM64 作业使用 GitHub 公开仓库提供的 ubuntu-24.04-arm runner，当前为
-# 非阻断（continue-on-error），用于尽早发现非 x86 编译/路径问题。
-# macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
-# 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
+# ARM64 作业使用 GitHub 公开仓库提供的 ubuntu-24.04-arm runner 实跑 NEON 内核与
+# 标量回退（2026-12-28 起已由 best-effort 转为阻断作业）。
 # macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
 # 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
 
@@ -33,10 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_regressions test_fuzz_regressions test_profiles; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
-          for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
+          for t in random_gmp_test verify_small verify_big verify_fft verify_radix test_fuzz_regressions_b test_bigfloat_review; do
             g++ $FLAGS tests/$t.cpp -lgmp -o /tmp/$t && /tmp/$t
           done
       - name: Runtime backend matrix, tuning overrides and single-thread adaptation
@@ -45,7 +43,7 @@ jobs:
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
           g++ $FLAGS tests/test_dispatch.cpp -o /tmp/test_dispatch
-          for be in auto scalar sse2 avx1 avx2 avx512; do
+          for be in auto scalar sse2 avx1 avx2 avx512 neon; do
             echo "== MYRIAD_FORCE_BACKEND=$be =="
             MYRIAD_FORCE_BACKEND=$be \
             MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 \
@@ -80,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
+          for t in test_basic test_bigtypes test_dispatch gpu_selector_test test_regressions test_fuzz_regressions test_profiles; do
             clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           clang++ $FLAGS tests/random_gmp_test.cpp -lgmp -o /tmp/random_gmp_test && /tmp/random_gmp_test
@@ -96,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O1 -g -std=c++11 -DMYRIAD_DISABLE_PAR=1 -fsanitize=address,undefined -fno-omit-frame-pointer -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_dispatch test_regressions test_fuzz_regressions test_profiles; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           g++ $FLAGS examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
@@ -119,16 +117,16 @@ jobs:
           set -euo pipefail
           export PATH="/mingw64/bin:$PATH"
           FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes gpu_selector_test; do
+          for t in test_basic test_bigtypes gpu_selector_test test_regressions test_fuzz_regressions test_profiles; do
             g++ $FLAGS tests/$t.cpp -o $t.exe && ./$t.exe
           done
-          for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
+          for t in random_gmp_test verify_small verify_big verify_fft verify_radix test_fuzz_regressions_b test_bigfloat_review; do
             g++ $FLAGS tests/$t.cpp -lgmp -o $t.exe && ./$t.exe
           done
           g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. examples/quickstart.cpp -o quickstart.exe
           ./quickstart.exe
           g++ $FLAGS tests/test_dispatch.cpp -o test_dispatch.exe
-          for be in auto scalar sse2 avx1 avx2 avx512; do
+          for be in auto scalar sse2 avx1 avx2 avx512 neon; do
             echo "== MYRIAD_FORCE_BACKEND=$be =="
             MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 \
             MYRIAD_NTT_THRESH=4096 MYRIAD_SSE2_MIN=48 MYRIAD_CUDA_MIN_LIMBS=8192 \
@@ -136,21 +134,41 @@ jobs:
           done
 
   linux-arm64:
-    name: Linux / ARM64 (best-effort)
+    name: Linux / ARM64
     runs-on: ubuntu-24.04-arm
-    continue-on-error: true
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Check single-header generation
         shell: bash
         run: python3 scripts/build_single_header.py --check
-      - name: Build and run portable scalar path tests
+      - name: Build and run portable tests (auto + scalar + NEON disabled)
         shell: bash
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
+          for t in test_basic test_bigtypes test_dispatch test_neon_arm64 gpu_selector_test test_regressions test_fuzz_regressions test_profiles; do
             g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
+          # 强制标量 / 强制 neon（不支持时应安全回退）分派对拍。
+          for be in scalar neon; do
+            echo "== MYRIAD_FORCE_BACKEND=$be =="
+            MYRIAD_FORCE_BACKEND=$be /tmp/test_dispatch
+          done
+          # 编译期关闭 NEON：整条标量路径仍须通过。
+          g++ $FLAGS -DMYRIAD_DISABLE_NEON=1 tests/test_neon_arm64.cpp -o /tmp/test_neon_no_neon
+          /tmp/test_neon_no_neon
+          g++ $FLAGS -DMYRIAD_DISABLE_NEON=1 tests/test_basic.cpp -o /tmp/test_basic_no_neon
+          /tmp/test_basic_no_neon
           g++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
+
+      - name: ARM64 limb primitive microbenchmark (scalar vs neon)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
+          g++ $FLAGS benchmarks/bench_arm_neon.cpp -o /tmp/bench_arm_neon
+          echo "== backend=scalar =="
+          MYRIAD_FORCE_BACKEND=scalar /tmp/bench_arm_neon
+          echo "== backend=auto/neon =="
+          /tmp/bench_arm_neon

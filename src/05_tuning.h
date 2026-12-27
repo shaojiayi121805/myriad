@@ -8,11 +8,12 @@
 //      之后编译期常量热路径直接读缓存的 RuntimeConfig，不做启动基准测试。
 //   3. 根据当前进程可用 CPU 线程数做保守自适应：单线程/单核自动关闭并行分派，
 //      线程池上限跟随硬件（旧代码硬编码 16，会浪费 32/64 核机器）。
-//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV 选最高可用指令集，并可用
-//      MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）=scalar|sse2|avx1|avx2|avx512
-//      强制降级；不支持的目标会安全回退到实际可用最高后端。
-//   注意：当前只为 x86_64 编写了 SIMD 内核；其他架构（含 ARM64）走标量 C++ 路径，
-//   由编译器自动向量化，本文不宣称已有 NEON/SVE 专用内核。
+//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV（x86）或编译期架构判定（ARM64）
+//      选最高可用指令集，并可用 MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）
+//      =scalar|sse2|avx1|avx2|avx512|neon 强制降级；不支持的目标会安全回退到
+//      实际可用最高后端。
+//   注意：ARM64 仅实现了 NEON 基础 limb 原语（加/减/xor/移位）；未实现 SVE、
+//   NEON 乘法内联核与高层 NTT/FFT 的 ARM 特化，其余路径走标量 C++。
 namespace tuning {
 
 struct RuntimeConfig {
@@ -30,15 +31,16 @@ struct RuntimeConfig {
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
     size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
     // SIMD 分派阈值
-    size_t sse2Min, avx2Min, avx512Min;
-    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min;
-    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min;
+    size_t sse2Min, avx2Min, avx512Min, neonMin;
+    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
+    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min, shiftNeonMin;
     // CUDA 自动分流 / 批量
     size_t gjCudaMinLimbs, gjCudaBatchMax, cudaMinLimbs, cudaBatchMax;
     // 运行环境
     unsigned cpuThreads;
     int maxThreads;
     const char *cpuArch;
+    const char *profile;
 };
 
 inline bool envPresent(const char *name) {
@@ -78,8 +80,47 @@ inline const char *archName() {
 #endif
 }
 
+// ---- 按 CPU 特征分档（profile）----
+// 档位：legacy（x86 AVX2/未细分）、avx512（x86 探测到 AVX-512）、generic（其他架构）。
+enum ProfileId { PROFILE_LEGACY = 0, PROFILE_AVX512 = 1, PROFILE_GENERIC = 2 };
+
+inline const char *profileName(ProfileId p) {
+    switch (p) {
+        case PROFILE_AVX512:  return "avx512";
+        case PROFILE_GENERIC: return "generic";
+        default:              return "legacy";
+    }
+}
+
+// MYRIAD_PROFILE=auto|legacy|avx512|generic；非法值安全回退 auto（按探测结果选档）。
+inline ProfileId resolveProfile() {
+    const char *e = std::getenv("MYRIAD_PROFILE");
+    if (e && *e) {
+        if (std::strcmp(e, "legacy") == 0) return PROFILE_LEGACY;
+        if (std::strcmp(e, "avx512") == 0) return PROFILE_AVX512;
+        if (std::strcmp(e, "generic") == 0) return PROFILE_GENERIC;
+    }
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm__) || defined(_M_ARM) || defined(__riscv)
+    return PROFILE_GENERIC;
+#else
+    if (::gjcpu::hasAvx512()) return PROFILE_AVX512;
+    return PROFILE_LEGACY;
+#endif
+}
+
+// 档位取值解析：同名环境变量优先；否则按档位取覆盖值，档位未覆盖则回落 legacy。
+inline size_t tierValue(const char *envName, size_t legacy, size_t tierAvx512,
+                        size_t tierGeneric, ProfileId p) {
+    unsigned long long v = 0;
+    if (envUnsigned(envName, v)) return (size_t)v;
+    if (p == PROFILE_AVX512) return tierAvx512;
+    if (p == PROFILE_GENERIC) return tierGeneric;
+    return legacy;
+}
+
 inline RuntimeConfig makeConfig() {
     RuntimeConfig c;
+    const ProfileId profile = resolveProfile();
     c.karaThresh = envSize("MYRIAD_KARA_THRESH", (size_t)(MYRIAD_KARA_THRESH));
     c.sqrKaraThresh = envSize("MYRIAD_SQR_KARA_THRESH", (size_t)(MYRIAD_SQR_KARA_THRESH));
     c.toomThresh = envSize("MYRIAD_TOOM_THRESH", (size_t)(MYRIAD_TOOM_THRESH));
@@ -121,14 +162,20 @@ inline RuntimeConfig makeConfig() {
     c.bfdecExpDiffMax = envSize("MYRIAD_BFDEC_EXP_DIFF_MAX", (size_t)(MYRIAD_BFDEC_EXP_DIFF_MAX));
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
-    c.avx512Min = envSize("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN));
+c.avx512Min = tierValue("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_AVX512_MIN), (size_t)(MYRIAD_AVX512_MIN), profile);
+    c.neonMin = envSize("MYRIAD_NEON_MIN", (size_t)(MYRIAD_NEON_MIN));
     c.xorSse2Min = envSize("MYRIAD_XOR_SSE2_MIN", (size_t)(MYRIAD_XOR_SSE2_MIN));
     c.xorAvx1Min = envSize("MYRIAD_XOR_AVX1_MIN", (size_t)(MYRIAD_XOR_AVX1_MIN));
     c.xorAvx2Min = envSize("MYRIAD_XOR_AVX2_MIN", (size_t)(MYRIAD_XOR_AVX2_MIN));
-    c.xorAvx512Min = envSize("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN));
+    c.xorAvx512Min = tierValue("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_XOR_AVX512_MIN), (size_t)(MYRIAD_XOR_AVX512_MIN), profile);
+    c.xorNeonMin = envSize("MYRIAD_XOR_NEON_MIN", (size_t)(MYRIAD_XOR_NEON_MIN));
     c.shiftSse2Min = envSize("MYRIAD_SHIFT_SSE2_MIN", (size_t)(MYRIAD_SHIFT_SSE2_MIN));
     c.shiftAvx2Min = envSize("MYRIAD_SHIFT_AVX2_MIN", (size_t)(MYRIAD_SHIFT_AVX2_MIN));
-    c.shiftAvx512Min = envSize("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN));
+    c.shiftAvx512Min = tierValue("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN),
+                            (size_t)(MYRIAD_PROFILE_SHIFT_AVX512_MIN), (size_t)(MYRIAD_SHIFT_AVX512_MIN), profile);
+    c.shiftNeonMin = envSize("MYRIAD_SHIFT_NEON_MIN", (size_t)(MYRIAD_SHIFT_NEON_MIN));
     c.gjCudaMinLimbs = envSize("GJ_CUDA_MIN_LIMBS", (size_t)(GJ_CUDA_MIN_LIMBS));
     c.gjCudaBatchMax = envSize("GJ_CUDA_BATCH_MAX", (size_t)(GJ_CUDA_BATCH_MAX));
     c.cudaMinLimbs = envSize("MYRIAD_CUDA_MIN_LIMBS", (size_t)(MYRIAD_CUDA_MIN_LIMBS));
@@ -142,6 +189,7 @@ inline RuntimeConfig makeConfig() {
     if (c.maxThreads < 1) c.maxThreads = 1;
     if (c.maxThreads > 256) c.maxThreads = 256;
     c.cpuArch = archName();
+    c.profile = profileName(profile);
 
     // 运行期自适应：单核/单线程（含 MYRIAD_THREADS=1）自动关闭并行分派，
     // 避免在无并行收益的环境里为线程池调度付出开销；显式环境覆盖优先。
@@ -202,13 +250,16 @@ inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
 inline size_t sse2Min() { return runtime().sse2Min; }
 inline size_t avx2Min() { return runtime().avx2Min; }
 inline size_t avx512Min() { return runtime().avx512Min; }
+inline size_t neonMin() { return runtime().neonMin; }
 inline size_t xorSse2Min() { return runtime().xorSse2Min; }
 inline size_t xorAvx1Min() { return runtime().xorAvx1Min; }
 inline size_t xorAvx2Min() { return runtime().xorAvx2Min; }
 inline size_t xorAvx512Min() { return runtime().xorAvx512Min; }
+inline size_t xorNeonMin() { return runtime().xorNeonMin; }
 inline size_t shiftSse2Min() { return runtime().shiftSse2Min; }
 inline size_t shiftAvx2Min() { return runtime().shiftAvx2Min; }
 inline size_t shiftAvx512Min() { return runtime().shiftAvx512Min; }
+inline size_t shiftNeonMin() { return runtime().shiftNeonMin; }
 inline size_t gjCudaMinLimbs() { return runtime().gjCudaMinLimbs; }
 inline size_t gjCudaBatchMax() { return runtime().gjCudaBatchMax; }
 inline size_t cudaMinLimbs() { return runtime().cudaMinLimbs; }
@@ -216,5 +267,6 @@ inline size_t cudaBatchMax() { return runtime().cudaBatchMax; }
 inline unsigned cpuThreads() { return runtime().cpuThreads; }
 inline int maxThreads() { return runtime().maxThreads; }
 inline const char *cpuArch() { return runtime().cpuArch; }
+inline const char *profile() { return runtime().profile; }
 
 } // namespace tuning

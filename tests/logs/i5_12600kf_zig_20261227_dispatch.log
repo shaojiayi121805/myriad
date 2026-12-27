@@ -1,0 +1,37 @@
+## Windows i5-12600KF Zig/clang backend matrix 2026-12-27
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx2 requested=auto caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=auto -> active=avx2
+dispatch/tuning checks passed (backend=avx2)
+
+exit=0
+arch=x86_64 cpu_threads=16 max_threads=16 backend=scalar requested=scalar caps=0x0 sse2=0 avx1=0 avx2=0 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=scalar -> active=scalar
+dispatch/tuning checks passed (backend=scalar)
+
+exit=0
+arch=x86_64 cpu_threads=16 max_threads=16 backend=sse2 requested=sse2 caps=0x10 sse2=1 avx1=0 avx2=0 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=sse2 -> active=sse2
+dispatch/tuning checks passed (backend=sse2)
+
+exit=0
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx1 requested=avx1 caps=0x11 sse2=1 avx1=1 avx2=0 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=avx1 -> active=avx1
+dispatch/tuning checks passed (backend=avx1)
+
+exit=0
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx2 requested=avx2 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=avx2 -> active=avx2
+dispatch/tuning checks passed (backend=avx2)
+
+exit=0
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx2 requested=avx512 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=avx512 -> active=avx2
+dispatch/tuning checks passed (backend=avx2)
+
+exit=0

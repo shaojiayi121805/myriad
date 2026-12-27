@@ -1,0 +1,79 @@
+=== built test_basic ===
+--- run test_basic exit=0 ---
+all basic checks passed (15 checks)
+
+=== built test_bigtypes ===
+--- run test_bigtypes exit=0 ---
+checks=95 fails=0
+
+=== built test_dispatch ===
+--- run test_dispatch exit=0 ---
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx2 requested=auto caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=auto -> active=avx2
+dispatch/tuning checks passed (backend=avx2)
+
+=== built verify_small ===
+--- run verify_small exit=0 ---
+INFO|verify_small|threads=1|MYRIAD_DISABLE_PAR=1|gmp=6.2.1
+VERIFY_SMALL|n=1|add|OK
+VERIFY_SMALL|n=1|sub|OK
+VERIFY_SMALL|n=1|mul|OK
+VERIFY_SMALL_SAMPLE|n=1|add0=577f5c3b1f20f338|sub0=2c2ef24a5a9e1b76|mul0=a3e2b572191e5077|mullast=71519727628789d2
+VERIFY_SMALL|n=2|add|OK
+VERIFY_SMALL|n=2|sub|OK
+VERIFY_SMALL|n=2|mul|OK
+VERIFY_SMALL_SAMPLE|n=2|add0=f7905a9eaf8f89ee|sub0=dfa3df612cbe93f0|mul0=c42d370f161dc611|mullast=52837111221616d1
+VERIFY_SMALL|n=4|add|OK
+VERIFY_SMALL|n=4|sub|OK
+VERIFY_SMALL|n=4|mul|OK
+VERIFY_SMALL_SAMPLE|n=4|add0=7774c687c8f0a734|sub0=c960964986404bd2|mul0=76f83ec255d00a93|mullast=7fe0eea72c9e482d
+VERIFY_SMALL|n=8|add|OK
+VERIFY_SMALL|n=8|sub|OK
+VERIFY_SMALL|n=8|mul|OK
+VERIFY_SMALL_SAMPLE|n=8|add0=71573e1a9987aca6|sub0=ddb1ea5edf8600d0|mul0=4159d66baf70b4a9|mullast=0fbeb6c76b2d96b0
+VERIFY_SMALL_TOTAL|total=12|fail=0
+
+=== built verify_big ===
+--- run verify_big exit=0 ---
+VERIFY_BIG|total=68|fail=0
+
+=== built verify_fft ===
+--- run verify_fft exit=0 ---
+OK|n=1
+OK|n=2
+OK|n=8
+OK|n=16
+OK|n=48
+OK|n=56
+OK|n=100
+OK|n=256
+OK|n=320
+OK|n=384
+OK|n=448
+OK|n=512
+OK|n=640
+OK|n=768
+OK|n=896
+OK|n=1024
+OK|n=1039
+OK|n=1152
+OK|n=1280
+OK|n=1408
+OK|n=1536
+OK|n=1664
+OK|n=1792
+OK|n=2048
+OK|n=2560
+OK|n=5191
+VERIFY_FFT_TOTAL|total=78|fail=0
+
+=== built verify_radix ===
+--- run verify_radix exit=0 ---
+VERIFY_RADIX|total=840|fail=0
+
+=== built random_gmp_test ===
+--- run random_gmp_test exit=0 ---
+checks=14328 fails=0
+
+ALL REGRESSION PASS

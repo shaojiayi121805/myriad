@@ -1,0 +1,55 @@
+macro	default	status
+GJ_NTT_THRESHOLD	224	default; not measured
+MYRIAD_KARA_THRESH	48	default; not measured
+MYRIAD_SQR_KARA_THRESH	56	default; not measured
+MYRIAD_TOOM_THRESH	384	default; not measured
+MYRIAD_TOOM_MUL_THRESH	560	default; not measured
+MYRIAD_TOOM4_THRESH	1000000000	default; disabled by design
+MYRIAD_KPAR_MIN	112	default; parallel, not measured
+MYRIAD_KPAR_MAX	220	default; parallel, not measured
+MYRIAD_NTT_THRESH	2048	default; source: measured on i5-12600KF
+MYRIAD_FFT_THRESH	960	default; source: measured on i5-12600KF
+MYRIAD_FFT_MAX_N	262144	correctness boundary
+GJ_MPN_KARA_TH	24	default; internal, not measured
+GJ_BZ_THRESHOLD	2000	default; not measured
+GJ_BZ_BASE	32	parameter
+MYRIAD_BZ_BASE	131	parameter
+GJ_DIVNEWTON_MIN	2000	default; not measured
+MYRIAD_DIV_DC_MIN	48	default; not measured
+MYRIAD_EGCD_HALF_STOP	192	default; not measured
+MYRIAD_EGCD_HALF_MIN	2300	default; not measured
+MYRIAD_EGCD_HALF_NUM	52	ratio
+MYRIAD_EGCD_HALF_DEN	100	ratio
+MYRIAD_HGCD_BASE	192	default; not measured
+MYRIAD_HGCD_ONE_STEP_MIN	1950	default; source: measured
+MYRIAD_HGCD_FIXED_SWITCH	2190	default; source: measured
+MYRIAD_HGCD_ONE_NUM	3	ratio
+MYRIAD_HGCD_ONE_DEN	4	ratio
+MYRIAD_HGCD_TARGET_NUM	54	ratio
+MYRIAD_HGCD_TARGET_DEN	100	ratio
+MYRIAD_GCD_FIXED_MAX	4380	default; source: measured
+MYRIAD_PAR_MIN	200	default; parallel, not measured
+MYRIAD_PAR_MAX	1500	default; parallel, not measured
+MYRIAD_PARSE_PAR_MIN_K	10	default; parallel, not measured
+MYRIAD_DEC_PAR_MIN	160	default; parallel, not measured
+MYRIAD_PARSE_LEAF	6	default; not measured
+MYRIAD_DEC_LEAF	20	default; not measured
+DEC_REC_MIN_CHUNKS	3	default; inline literal to be promoted
+MYRIAD_SSE2_MIN	64	default; source: measured
+MYRIAD_AVX2_MIN	1024	default; source: measured
+MYRIAD_AVX512_MIN	256	conservative; unverified on real AVX512
+MYRIAD_XOR_SSE2_MIN	32	default; not measured
+MYRIAD_XOR_AVX1_MIN	32	default; not measured
+MYRIAD_XOR_AVX2_MIN	64	default; not measured
+MYRIAD_XOR_AVX512_MIN	64	conservative; unverified
+MYRIAD_SHIFT_SSE2_MIN	64	default; not measured
+MYRIAD_SHIFT_AVX2_MIN	1024	default; not measured
+MYRIAD_SHIFT_AVX512_MIN	256	conservative; unverified
+GJ_CUDA_MIN_LIMBS	4096	default; no GPU on host
+GJ_CUDA_BATCH_MAX	32	default; no GPU on host
+MYRIAD_CUDA_MIN_LIMBS	16384	default; no GPU on host
+MYRIAD_CUDA_BATCH_MAX	32	default; no GPU on host
+MYRIAD_BFDEC_PREC_MAX	200	default; functional gate
+MYRIAD_BFDEC_DIV_PREC_MAX	120	default; functional gate
+MYRIAD_BFDEC_EXP_DIFF_MAX	420	default; functional gate
+MYRIAD_BFDEC_DC_MAX	56	capacity boundary

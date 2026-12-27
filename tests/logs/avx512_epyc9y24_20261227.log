@@ -1,0 +1,33 @@
+# 期望机型 EPYC 9Y24 / AVX-512 真机执行记录 —— 未生成（负证据）
+
+**结论：本轮未在任何真实 AVX-512 机型上执行 AVX-512 路径。**
+
+## 实测环境与任务设定的差异（证据）
+
+任务预期云主机为 “AMD EPYC 9Y24（Zen5，支持 avx512f/dq/ifma/bw/vl/adx）”。
+本轮实际分配到的云主机（env_id=vm）经 `/proc/cpuinfo` 与 `lscpu` 实测为：
+
+- Model name: AMD EPYC 7Y83 64-Core Processor（family 25, model 1, Zen3）
+- 2 vCPU / 2 vSocket，KVM 全虚拟化；g++ 11.4.0，GMP 6.2.1
+- 指令集 flags：……avx bmi1 avx2 bmi2 erms ... adx ……（**不含 avx512f / avx512dq /
+  avx512ifma / avx512bw / avx512vl 中的任何一项**）
+
+guest 可见的 CPUID 未暴露 AVX-512 位，客户机无法执行 ZMM/AVX-512 指令；该差异
+无法从客户机侧解除（KVM 暴露的功能集由宿主决定）。
+
+## 本轮在该 VM 上实际完成的记录
+
+真实后端矩阵、核心测试与 GMP 对拍记录见同目录：
+- `epyc7y83_20261227_dispatch.log` —— 后端矩阵 auto/scalar/sse2/avx1/avx2/avx512
+  （avx512 请求按设计安全回退 avx2，`avx512=0`）、test_basic / test_bigtypes / test_profiles。
+- `epyc7y83_20261227_verify.log` —— verify_small / verify_big / verify_fft / verify_radix /
+  random_gmp_test（GMP 对拍）。
+- `epyc7y83_20261227_profiles.log` —— 分档选择 / 环境覆盖 / 非法回退矩阵。
+
+## 缺口
+
+- AVX-512 内核路径仍属“只编译、未在真实 AVX-512 硬件上执行”；`MYRIAD_AVX512_MIN`、
+  `MYRIAD_XOR_AVX512_MIN`、`MYRIAD_SHIFT_AVX512_MIN` 未在真实 AVX-512 机型标定，沿用
+  legacy 默认值，状态标注“未实测”。
+- 待补：在具备 avx512f/dq/bw/vl 的真机（Intel 或 Zen5）上重跑上述矩阵与标定，再回填
+  avx512 档位数值。

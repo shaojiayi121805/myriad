@@ -88,11 +88,18 @@ int main() {
     int fails = 0;
     const char *beName = gjcpu::backendName();
     std::printf("arch=%s cpu_threads=%u max_threads=%d backend=%s requested=%s caps=0x%x "
-                "sse2=%d avx1=%d avx2=%d avx512=%d\n",
+                "sse2=%d avx1=%d avx2=%d avx512=%d neon=%d\n",
                 myriad::tuning::cpuArch(), myriad::tuning::cpuThreads(),
                 myriad::tuning::maxThreads(), beName, gjcpu::requestedBackend(),
                 gjcpu::caps(), (int)gjcpu::hasSse2(), (int)gjcpu::hasAvx1(),
-                (int)gjcpu::hasAvx2(), (int)gjcpu::hasAvx512());
+                (int)gjcpu::hasAvx2(), (int)gjcpu::hasAvx512(), (int)gjcpu::hasNeon());
+    {
+        static const char *known[] = {"scalar", "sse2", "avx1", "avx2", "avx512", "neon"};
+        bool ok = false;
+        for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+            if (std::strcmp(beName, known[i]) == 0) ok = true;
+        if (!ok) { std::printf("FAIL unknown backend=%s\n", beName); fails++; }
+    }
     std::printf("tuning: kara=%zu ntt=%zu parMin=%zu sse2Min=%zu avx2Min=%zu cudaMin=%zu\n",
                 myriad::tuning::karaThresh(), myriad::tuning::nttThresh(),
                 myriad::tuning::parMin(), myriad::tuning::sse2Min(),
