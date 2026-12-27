@@ -20,7 +20,8 @@ public:
 
     WorkerPool() : job(nullptr), nt(1), pending(0), gen(0), stop(false) {
         int n = gjThreadTarget();
-        if (n > 16) n = 16;
+        int cap = ::myriad::tuning::maxThreads();
+        if (n > cap) n = cap;
         // 一个任务一个线程处理, 避免创建全部
         for (int t = 1; t < n; t++) ws.emplace_back([this, t]() { workerLoop(t); });
     }

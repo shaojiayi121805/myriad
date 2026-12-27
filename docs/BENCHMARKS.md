@@ -8,7 +8,7 @@
 
 - **CPU 基准**：Intel Core i5-12600KF，Windows x64，MinGW-w64 g++ 16.2.0，GMP 6.2.1。
   - 单核构建参数：`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`。
-  - 线程池构建：省略 `-DMYRIAD_DISABLE_PAR=1`，默认使用 16 个逻辑线程（SpinPool `MAXW=4`）；可用环境变量 `MYRIAD_THREADS` 限制线程数。
+  - 线程池构建：省略 `-DMYRIAD_DISABLE_PAR=1`；下表数据测试时使用 16 个逻辑线程（当时代码上限硬编码为 16）。当前代码默认线程池上限为 `min(硬件并发, 64)`，可用 `MYRIAD_MAX_THREADS` / `MYRIAD_THREADS` 限制；本次未在 32/64 核机器上重测线程池性能。
 - **GPU 基准**：NVIDIA GeForce RTX 5060，8123 MiB 显存，计算能力 12.0（`sm_120`），30 SM；驱动 621.47；CUDA Toolkit 13.4.92；MSVC 14.44 主机编译器搭配 g++ 16.2.0 调用方。后端为 `myriad_cuda.cu` 的 3 素数 NTT + Garner CRT 实现，未使用 Tensor Core、INT8 或 FP16。
 - **数据版本**：单核、线程池、中档探针数据来自发布前默认二进制内核的最新记录；BigFloat A/B 数据来自大数优化分支中 `step04 -> step05a` 的最新记录。统一主头文件合并了这些改动并重新运行了功能测试，但**尚未在统一头上重跑全部性能基准**。因此这些数据代表“各改动最新实测”，不能当作统一头在完全相同构建下的逐项复跑结果。
 
@@ -202,7 +202,8 @@
 - `examples/quickstart.cpp`：编译与运行通过，输出见 README。
 - 默认并行构建 `tests/test_basic.cpp`：`all basic checks passed (15 checks)`。
 - `-DGJ_DISABLE_WIN_ASM=1` 构建 `tests/test_basic.cpp`：`all basic checks passed (15 checks)`。
-- `-DGJ_DECIMAL_KERNEL=1` 构建 `tests/test_basic.cpp`：**编译失败**（实验性十进制内核缺少 `addSmallInPlace` / `toHex`，API 只是默认内核的子集）；该结果已如实保留在 `tests/logs/unified_test_basic_decimal.build.log`，未计为通过。
+- 运行期自适应与后端矩阵（本机测出）：`tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 下全部通过；本机 i5-12600KF 无 AVX-512，`avx512` 请求按设计回退到 `avx2`。日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
+- 早期实验性十进制内核已从主分支删除；`-DGJ_DECIMAL_KERNEL=1` 的历史编译失败记录不再适用当前源码。
 
 历史记录（不计入本次可复现结果）：早期候选头曾记录 `boundary36` 130/130，但对应源码未找到，故不作为当前证据。
 

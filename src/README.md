@@ -7,7 +7,8 @@ python3 scripts/build_single_header.py          # 重新生成 myriad.h
 python3 scripts/build_single_header.py --check  # 校验 myriad.h 是否与 src/ 同步
 ```
 
-- `00_prelude.h`：文件头注释、头文件保护宏、标准库/平台头文件与线程局部存储。
+- `00_prelude.h`：文件头注释、头文件保护宏、标准库/平台头文件、线程局部存储与 x86 CPUID 后端探测；其中 `#include "../config/myriad_thresholds.h"` 在生成单头时被内联替换为集中阈值默认值。
+- `05_tuning.h`：运行期自适应配置 `myriad::tuning`：集中阈值的环境变量覆盖、单线程自动关闭并行阈值、线程池上限跟随硬件并发（`MYRIAD_MAX_THREADS`）、CPU 架构名。
 - `10_limb_kernel.h`：底层 limb 原语、平台分派与 SIMD 整数内核。
 - `20_bigint.h`：`BigInt` 类定义、构造/规范化、十进制辅助与移位。
 - `30_mul_schoolbook_asm.h`：schoolbook 乘法与 Win64 汇编乘法内核。

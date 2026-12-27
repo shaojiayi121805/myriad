@@ -5,26 +5,6 @@
 //  Karatsuba (中等规模) + NTT 三模卷积 (大规模)
 //  limb 为 2^64 进制数；NTT 时拆成 32 位字，3 模数 CRT 还原
 // ------------------------------------------------------------
-#ifndef MYRIAD_TOOM_THRESH
-#define MYRIAD_TOOM_THRESH 384
-#endif
-#ifndef MYRIAD_TOOM4_THRESH
-// Toom-4 correctness is verified, but 7-way split (two waves on 5 fast executors)
-// measured slower than Toom-3 on the target machine; opt in by overriding.
-#define MYRIAD_TOOM4_THRESH 1000000000
-#endif
-#ifndef MYRIAD_TOOM_MUL_THRESH
-#define MYRIAD_TOOM_MUL_THRESH 560
-#endif
-#ifndef MYRIAD_KARA_THRESH
-#define MYRIAD_KARA_THRESH 48
-#endif
-#ifndef MYRIAD_KPAR_MIN
-#define MYRIAD_KPAR_MIN 112
-#endif
-#ifndef MYRIAD_KPAR_MAX
-#define MYRIAD_KPAR_MAX 220
-#endif
 // Build-time hard switch: when set to 1 no worker threads are created and all
 // parallel dispatch helpers take their serial path. Unlike tuning PAR_MIN,
 // this also covers unbalanced chunked multiplication and allocation shapes.
@@ -32,29 +12,6 @@
 #define MYRIAD_DISABLE_PAR 0
 #endif
 
-#ifndef MYRIAD_SQR_KARA_THRESH
-#define MYRIAD_SQR_KARA_THRESH 56
-#endif
-#ifndef MYRIAD_NTT_THRESH
-// Microbench (2026-12-24): NTT loses to Toom/Karatsuba below ~2048 limbs
-// (e.g. 1024-balance 114us vs 92us without NTT); AVX2 FFT takes over at 2048+.
-// Routing [1024,2048) to NTT slowed both standalone mul and GCD matrix products.
-#define MYRIAD_NTT_THRESH 2048
-#endif   // NTT 阈值：达到该规模由代价模型决定是否走 NTT
-
-// AVX2 double-FFT multiplication (17-bit digits, radix-4 DIF/DIT, half-size real inverse).
-// Guarded at runtime by gjcpu::hasAvx2() and by the calibrated cost model in gjfft::fftWins().
-#ifndef MYRIAD_FFT_THRESH
-// Single-thread crossover measured on i5-12600KF (pinned CPU, MYRIAD_DISABLE_PAR=1):
-// in the N=8192 band FFT beats Toom/Kara from ~1000 limbs up; below ~900 Toom wins.
-// The cost model in gjfft::fftWins() still decides per size against measured FFT cost.
-#define MYRIAD_FFT_THRESH 960
-#endif
-#ifndef MYRIAD_FFT_MAX_N
-// 17-bit digits stay exact up to N=262144 (all-ones worst case coefficient
-// < 2^51, verified against GMP); beyond that fall back to NTT/Toom.
-#define MYRIAD_FFT_MAX_N 262144
-#endif
 #ifndef MYRIAD_DISABLE_FFT_AVX2
 #define MYRIAD_DISABLE_FFT_AVX2 0
 #endif
@@ -76,7 +33,7 @@ namespace gjmul {
 // 运行期节点判定：当前子问题是否直接用 NTT。若长度超出模数支持的 3*2^21，
 // nttWins 会返回 false，调用方继续按 Toom/Karatsuba 拆分，直到子树落入范围。
 inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square) {
-    if (na < MYRIAD_NTT_THRESH || nb < MYRIAD_NTT_THRESH) return false;
+    if (na < ::myriad::tuning::nttThresh() || nb < ::myriad::tuning::nttThresh()) return false;
     if (!gjntt::nttWins(na, nb, square)) return false;
     gjntt::nttMulRaw(a, na, b, nb, r, square);
     return true;
@@ -209,9 +166,9 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
         if (n == 26) { myriad_kara_a26(a, b, r, sc); return; }
         if (n == 52) { myriad_kara_a52(a, b, r, sc); return; }
     }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { karaEqParImpl(a, b, n, r, sc); return; }
-    if (n <= MYRIAD_KARA_THRESH) { mulRaw(a, n, b, n, r); return; }
-    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, b, n, r, false)) return;
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) { karaEqParImpl(a, b, n, r, sc); return; }
+    if (n <= ::myriad::tuning::karaThresh()) { mulRaw(a, n, b, n, r); return; }
+    if (n >= ::myriad::tuning::nttThresh() && tryNttNode(a, n, b, n, r, false)) return;
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     // 算出的两个子积 p0/p2，低位直接写 r[0..2h)，高位直接写 r[2h..2n)
@@ -507,12 +464,6 @@ inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u6
 }
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc);
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc);
-#ifndef MYRIAD_PAR_MIN
-#define MYRIAD_PAR_MIN 200
-#endif
-#ifndef MYRIAD_PAR_MAX
-#define MYRIAD_PAR_MAX 1500
-#endif
 struct ParJob {
     void (*fn)(int, void *);
     void *ctx;
@@ -761,7 +712,7 @@ inline void toom3SqrTask(int i, void *vp) {
     sqrKaraA(c->ea[i], c->EL, c->P[i], c->cs[i]);
 }
 inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -823,7 +774,7 @@ inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     toomInterp(P, pm1neg, W, t, 2 * n, r, save);
 }
 inline void toom3SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -1109,7 +1060,7 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
     size_t C = mulKaraNeed(EL, EL) + 16;
     bool negA[7], negB[7], Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, negA);
@@ -1142,7 +1093,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
     size_t C = sqrKaraNeed(EL) + 16;
     bool Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, Pneg);
@@ -1163,7 +1114,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
 
 inline bool toom3UnequalEligible(size_t na, size_t nb) {
     if (na >= nb) return false;
-    if (na < MYRIAD_TOOM_MUL_THRESH) return false;
+    if (na < ::myriad::tuning::toomMulThresh()) return false;
     if (nb <= na + (na >> 2)) return false;
     if (nb > 2 * na) return false;
     return true;
@@ -1173,7 +1124,7 @@ inline size_t toom3UnequalNeed(size_t na, size_t nb) {
     size_t EL = t + 2;
     size_t W = 2 * EL + 4;
     size_t child = mulKaraNeed(EL, EL) + 16;
-    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= ::myriad::tuning::parMin();
     return 13 * W + 12 * EL + (par ? 5 * child : child) + 64;
 }
 struct Toom3UneqCtx {
@@ -1196,7 +1147,7 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= ::myriad::tuning::parMin();
     size_t C = mulKaraNeed(EL, EL) + 16;
     static const int pts[5] = {0, 1, -1, 2, 4};
     bool pm1neg = false;
@@ -1222,9 +1173,9 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
 static inline bool toom3EqWins(size_t n);
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
-    if (na >= MYRIAD_NTT_THRESH && tryNttNode(a, na, b, nb, r, false)) return;
-    if (na == nb && na >= MYRIAD_TOOM4_THRESH) { toom4MulA(a, na, b, r, sc); return; }
+    if (na <= ::myriad::tuning::karaThresh()) { mulRaw(a, na, b, nb, r); return; }
+    if (na >= ::myriad::tuning::nttThresh() && tryNttNode(a, na, b, nb, r, false)) return;
+    if (na == nb && na >= ::myriad::tuning::toom4Thresh()) { toom4MulA(a, na, b, r, sc); return; }
     if (na == nb && toom3EqWins(na)) { toom3MulA(a, na, b, r, sc); return; }
     if (na == nb) { karaEqA(a, b, na, r, sc); return; }
     if (toom3UnequalEligible(na, nb)) { toom3MulUnequalA(a, na, b, nb, r, sc); return; }
@@ -1268,11 +1219,11 @@ inline void sqrKaraParImpl(const u64 *a, size_t n, u64 *r, u64 *sc) {
     addInto(r + h, 2 * n - h, p1, 2 * m);
 }
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
-    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, a, n, r, true)) return;
-    if (n >= MYRIAD_TOOM4_THRESH) { toom4SqrA(a, n, r, sc); return; }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { sqrKaraParImpl(a, n, r, sc); return; }
-    if (n >= MYRIAD_TOOM_THRESH) { toom3SqrA(a, n, r, sc); return; }
+    if (n <= ::myriad::tuning::sqrKaraThresh()) { sqrRaw(a, n, r); return; }
+    if (n >= ::myriad::tuning::nttThresh() && tryNttNode(a, n, a, n, r, true)) return;
+    if (n >= ::myriad::tuning::toom4Thresh()) { toom4SqrA(a, n, r, sc); return; }
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) { sqrKaraParImpl(a, n, r, sc); return; }
+    if (n >= ::myriad::tuning::toomThresh()) { toom3SqrA(a, n, r, sc); return; }
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     u64 *p1 = sc;
@@ -1299,38 +1250,38 @@ inline GjVec &karaScratch() {
 // <=32-limb Karatsuba leaves); 430..530 loses because those children then
 // land on slower ~40-limb leaves.  Larger sizes use the normal threshold.
 static inline bool toom3EqWins(size_t n) {
-    if (n >= MYRIAD_TOOM_MUL_THRESH) return true;
+    if (n >= ::myriad::tuning::toomMulThresh()) return true;
     if (n >= 150 && n <= 190) return true;
     if (n >= 300 && n <= 380) return true;
-    if (n >= 450 && n < MYRIAD_TOOM_MUL_THRESH) return true;
+    if (n >= 450 && n < ::myriad::tuning::toomMulThresh()) return true;
     return false;
 }
 
 inline size_t mulKaraNeed(size_t na, size_t nb) {
     if (na > nb) std::swap(na, nb);
-    if (na <= MYRIAD_KARA_THRESH) return 0;
+    if (na <= ::myriad::tuning::karaThresh()) return 0;
     if (na == nb) {
-        if (na >= MYRIAD_TOOM4_THRESH) {
-            bool par = !MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX;
+        if (na >= ::myriad::tuning::toom4Thresh()) {
+            bool par = !MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::parMin() && na <= ::myriad::tuning::parMax();
             return toom4Need(na, false, par);
         }
         if (toom3EqWins(na)) {
             size_t t = (na + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-            if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX) {
+            if (!MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::parMin() && na <= ::myriad::tuning::parMax()) {
                 size_t C = mulKaraNeed(EL, EL) + 16;
                 return 13 * W + 12 * EL + 5 * C + 64;
             }
             return 13 * W + 4 * EL + mulKaraNeed(EL, EL) + 64;
         }
         size_t h = na >> 1, t = na - h, m = t + 1;
-        if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_KPAR_MIN && na <= MYRIAD_KPAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::kparMin() && na <= ::myriad::tuning::kparMax()) {
             size_t m2 = na - h + 1;
             return (2 * m2 + 2) + 2 * m2 + 3 * (mulKaraNeed(m2, m2) + 16) + 64;
         }
         size_t cm = 0;
-        if (h > MYRIAD_KARA_THRESH) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
-        if (t > MYRIAD_KARA_THRESH) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
-        if (m > MYRIAD_KARA_THRESH) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
+        if (h > ::myriad::tuning::karaThresh()) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
+        if (t > ::myriad::tuning::karaThresh()) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
+        if (m > ::myriad::tuning::karaThresh()) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
         return (2 * m + 2) + 2 * m + cm + 64;
     }
     if (toom3UnequalEligible(na, nb)) return toom3UnequalNeed(na, nb);
@@ -1343,18 +1294,18 @@ inline size_t mulKaraNeed(size_t na, size_t nb) {
     return need;
 }
 inline size_t sqrKaraNeed(size_t n) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) return 0;
-    if (n >= MYRIAD_TOOM4_THRESH) {
-        bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    if (n <= ::myriad::tuning::sqrKaraThresh()) return 0;
+    if (n >= ::myriad::tuning::toom4Thresh()) {
+        bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
         return toom4Need(n, true, par);
     }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) {
         size_t h = n >> 1, t = n - h, m = t + 1;
         return (2 * m + 2) + m + 3 * (sqrKaraNeed(m) + 16) + 64;
     }
-    if (n >= MYRIAD_TOOM_THRESH) {
+    if (n >= ::myriad::tuning::toomThresh()) {
         size_t t = (n + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-        if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
             size_t C = sqrKaraNeed(EL) + 16;
             return 13 * W + 7 * EL + 5 * C + 64;
         }
@@ -1406,7 +1357,7 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
 }
 inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
+    if (na <= ::myriad::tuning::karaThresh()) { mulRaw(a, na, b, nb, r); return; }
     // 拆分后若小内核 130x131，则各块直接走该更小的等长 Karatsuba 路径。
     // 块长不等，分别用 memset/addInto 合并递归。
     if (nb > na && nb <= na + (na >> 2)) {
@@ -1442,7 +1393,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
 
 // 平方的 Karatsuba 版 (arena, 递归缓冲复用)
 inline void sqrKara(const u64 *a, size_t n, u64 *r) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
+    if (n <= ::myriad::tuning::sqrKaraThresh()) { sqrRaw(a, n, r); return; }
     size_t need = sqrKaraNeed(n);
     GjVec &sc = karaScratch();
     if (sc.size() < need) sc.resize(need, 0);
@@ -2029,7 +1980,7 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     ctx.A = &A; ctx.B = &B; ctx.square = square; ctx.n = n;
     ctx.mixed = mixed; ctx.m = m;
     ctx.C[0] = &C1; ctx.C[1] = &C2; ctx.C[2] = &C3;
-    bool usePar = !MYRIAD_DISABLE_PAR && (na + nb >= (size_t)MYRIAD_PAR_MIN);
+    bool usePar = !MYRIAD_DISABLE_PAR && (na + nb >= (size_t)::myriad::tuning::parMin());
     if (usePar) gjmul::spinPool().run(3, nttConvTask, &ctx);
     else { nttConvTask(0, &ctx); nttConvTask(1, &ctx); nttConvTask(2, &ctx); }
     X.resize(need);
@@ -2665,7 +2616,7 @@ static inline int fftChooseBits(size_t na, size_t nb) {
         size_t need = da + db - 1;
         size_t n = 1;
         while (n < need) n <<= 1;
-        if (n > (size_t)MYRIAD_FFT_MAX_N) continue;
+        if (n > (size_t)::myriad::tuning::fftMaxN()) continue;
         u64 maxCoeff = (((u64)1 << b) - 1) * (((u64)1 << b) - 1) * (u64)(da < db ? da : db);
         u64 kMaxCoeff = (n >= (size_t)262144) ? ((u64)1 << 48) : ((u64)1 << 49);
         if (maxCoeff > kMaxCoeff) continue;
@@ -3492,14 +3443,14 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
 // 32768, making FFT faster than Toom there.
 static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
-    if (lo < MYRIAD_FFT_THRESH) return false;
+    if (lo < ::myriad::tuning::fftThresh()) return false;
     int bits = fftChooseBits(na, nb);
     size_t da = (na * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t need = da + db - 1;
     size_t n = 1;
     while (n < need) n <<= 1;
-    if (n < 8192 || n > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (n < 8192 || n > (size_t)::myriad::tuning::fftMaxN()) return false;
     // Square FFT is not a fixed fraction of the general FFT cost: fftSqrRaw does
     // one M-point forward + one M-point inverse (no N-point forward), so its
     // fixed packing/unpacking share changes with N.  This table is measured
@@ -3538,7 +3489,7 @@ static bool fftMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb,
     size_t need = da + db - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)::myriad::tuning::fftMaxN()) return false;
     if (outCap < na + nb) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -3627,7 +3578,7 @@ static bool fftSqrRaw(const u64 *a, size_t na, u64 *out, size_t outCap) {
     size_t need = 2 * da - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)::myriad::tuning::fftMaxN()) return false;
     if (outCap < na + na) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -3767,7 +3718,7 @@ inline int transformLen(size_t na, size_t nb) {
 inline bool autoWants(size_t na, size_t nb) {
     if (!usable()) return false;
     int n = transformLen(na, nb);
-    return n >= (int)MYRIAD_CUDA_MIN_LIMBS && n <= (1 << 21);
+    return n >= (int)::myriad::tuning::cudaMinLimbs() && n <= (1 << 21);
 }
 
 // 若 GPU 第一次乘法就 direct=true 时，可能快速关闭；Gpu::Mul 显式调用时覆盖
@@ -3822,19 +3773,19 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
         r.d.clear();
     }
 #endif
-    if (same && lo < MYRIAD_KARA_THRESH) {
+    if (same && lo < ::myriad::tuning::karaThresh()) {
         r.d.resize(na + nb);
         sqrRaw(a.d.data(), na, r.d.data());
-    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, true)) {
         r.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, r.d.data(), true);
     } else {
         r.d.assign(na + nb, 0);
         if (same) {
             gjmul::sqrKara(a.d.data(), na, r.d.data());
-        } else if (lo < MYRIAD_KARA_THRESH) {
+        } else if (lo < ::myriad::tuning::karaThresh()) {
             mulRaw(a.d.data(), na, b.d.data(), nb, r.d.data());
-        } else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false)) {
+        } else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false)) {
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, r.d.data(), false);
         } else {
             gjmul::mulKara(a.d.data(), na, b.d.data(), nb, r.d.data());
@@ -4031,17 +3982,17 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
         out.d.clear();
     }
 #endif
-    if (same && lo < MYRIAD_KARA_THRESH) {
+    if (same && lo < ::myriad::tuning::karaThresh()) {
         out.d.resize(na + nb);
         sqrRaw(a.d.data(), na, out.d.data());
-    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, true)) {
         out.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, out.d.data(), true);
     } else {
         out.d.assign(na + nb, 0);
         if (same) gjmul::sqrKara(a.d.data(), na, out.d.data());
-        else if (lo < MYRIAD_KARA_THRESH) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
-        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        else if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
+        else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, out.d.data(), false);
         else gjmul::mulKara(a.d.data(), na, b.d.data(), nb, out.d.data());
     }

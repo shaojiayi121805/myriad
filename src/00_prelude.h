@@ -482,7 +482,8 @@ inline unsigned detectMask() {
 }
 inline const char *requestedEnv() {
     static const std::string f = []() -> std::string {
-        const char *e = std::getenv("GJ_FORCE_BACKEND");
+        const char *e = std::getenv("MYRIAD_FORCE_BACKEND");
+        if (!e || !*e) e = std::getenv("GJ_FORCE_BACKEND");
         return e ? std::string(e) : std::string();
     }();
     return f.c_str();
@@ -550,6 +551,9 @@ inline const char *requestedBackend() {
 }
 } // namespace gjcpu
 
+// 集中阈值配置（构建单头时由 scripts/build_single_header.py 内联展开）
+#include "../config/myriad_thresholds.h"
+
 // ------------------------------------------------------------
 //  CUDA / GPU 并行：按 limb 存，默认不启用
 // ------------------------------------------------------------
@@ -561,6 +565,7 @@ inline const char *requestedBackend() {
 //                    普通运算（* / sqr / powMod ...）不会走 GPU 自动分流。
 //                    需要时用 myriad::Gpu::Enable()（或 SetEnabled(true)）
 //                    手动打开；Disable() 则实时切回 CPU。
+//                    实际分流门限可用环境变量 MYRIAD_CUDA_MIN_LIMBS 在运行期覆盖（见 src/05_tuning.h）。
 // MYRIAD_CUDA_MIN_LIMBS : 自动分流的最小长度（NTT 变换长度 n，u32 字，2 的幂），
 //                    默认 16384（约 5 万位十进制）。本机 RTX 5060 实测
 //                    （含完整 H2D + kernel + D2H + 主机 CRT）：
@@ -572,12 +577,6 @@ inline const char *requestedBackend() {
 // ------------------------------------------------------------
 #ifndef MYRIAD_ENABLE_CUDA
 #define MYRIAD_ENABLE_CUDA 0
-#endif
-#ifndef MYRIAD_CUDA_MIN_LIMBS
-#define MYRIAD_CUDA_MIN_LIMBS 16384
-#endif
-#ifndef MYRIAD_CUDA_BATCH_MAX
-#define MYRIAD_CUDA_BATCH_MAX 32
 #endif
 
 #if MYRIAD_ENABLE_CUDA

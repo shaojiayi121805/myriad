@@ -244,7 +244,7 @@ inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long 
 // ------------------------------------------------------------
 // 固定容量十进制分块工具：base 10^8，用于 BigFloat 小精度快路径。
 namespace gjbfdec {
-const int DC_MAX = 56;
+const int DC_MAX = MYRIAD_BFDEC_DC_MAX;
 typedef uint32_t dc_t;
 const uint64_t DC_BASE = 100000000ULL;
 const uint64_t dcP10[8] = {
@@ -664,7 +664,7 @@ uint64_t calcDecKey() const {
         return h;
     }
     bool buildDecCache() const {
-        if (prec < 1 || prec > 200) return false;
+        if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
         if (sig.isZero()) { dcn = 0; return true; }
         GjVec tmp = sig.d;
         int n = 0;
@@ -683,7 +683,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool ensureDecCache() const {
-        if (prec < 1 || prec > 200) return false;
+        if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
         uint64_t k = calcDecKey();
         if (dcReady && dcKey == k) return true;
         if (!buildDecCache()) { dcReady = false; return false; }
@@ -718,13 +718,13 @@ uint64_t calcDecKey() const {
         dcKey = calcDecKey(); dcReady = true;
     }
     bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], B[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
         int na = 0, nb = 0, nc = 0;
         long long ea = exp10, eb = b.exp10;
         long long diff = ea >= eb ? ea - eb : eb - ea;
-        if (diff > 420) return false;
+        if (diff > ::myriad::tuning::bfdecExpDiffMax()) return false;
         if (ea >= eb) {
             if (!gjtypes::gjbfdec::dcScale10(dc, dcn, diff, A, na)) return false;
             nb = b.dcn; for (int i = 0; i < nb; i++) B[i] = b.dc[i];
@@ -759,7 +759,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastMul(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t C[gjtypes::gjbfdec::DC_MAX]; int nc = 0;
         if (!gjtypes::gjbfdec::dcMul(dc, dcn, b.dc, b.dcn, C, nc)) return false;
@@ -771,7 +771,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastDiv(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 120) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecDivPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         if (dcn == 0 || b.dcn == 0) return false;
         int da = gjtypes::gjbfdec::dcDigits(dc, dcn), db = gjtypes::gjbfdec::dcDigits(b.dc, b.dcn);

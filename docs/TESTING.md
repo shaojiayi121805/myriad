@@ -55,7 +55,8 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 - 默认并行构建（不加 `-DMYRIAD_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）。
 - `-DGJ_DISABLE_WIN_ASM=1` 运行 `test_basic`：通过（15 checks）。
-- `-DGJ_DECIMAL_KERNEL=1` 运行 `test_basic`：**编译失败**（实验性十进制内核不提供 `addSmallInPlace` / `toHex` 等接口），日志见 `tests/logs/unified_test_basic_decimal.build.log`。
+- `tests/test_dispatch.cpp` 运行期后端/阈值/单线程自适应矩阵（`MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512`，配合 `MYRIAD_NTT_THRESH=4096`、`MYRIAD_SSE2_MIN=48`、`MYRIAD_CUDA_MIN_LIMBS=8192`、`MYRIAD_THREADS=1`、`MYRIAD_MAX_THREADS=4`）：全部通过；本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`。日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
+- 早期实验性十进制内核已从主分支移除；原来的 `-DGJ_DECIMAL_KERNEL=1` 编译失败记录不再适用当前源码。
 
 ## 编译警告说明
 

@@ -482,7 +482,8 @@ inline unsigned detectMask() {
 }
 inline const char *requestedEnv() {
     static const std::string f = []() -> std::string {
-        const char *e = std::getenv("GJ_FORCE_BACKEND");
+        const char *e = std::getenv("MYRIAD_FORCE_BACKEND");
+        if (!e || !*e) e = std::getenv("GJ_FORCE_BACKEND");
         return e ? std::string(e) : std::string();
     }();
     return f.c_str();
@@ -550,6 +551,350 @@ inline const char *requestedBackend() {
 }
 } // namespace gjcpu
 
+// 集中阈值配置（构建单头时由 scripts/build_single_header.py 内联展开）
+/* ============================================================================
+ * myriad_thresholds.h — Myriad 算法切换阈值集中配置
+ *
+ * 设计约束：
+ *   1. 本头中的默认值是当前 myriad.h 的编译期默认阈值（历史经验值，部分来自
+ *      i5-12600KF 本机实测）；不改环境变量时运行行为与接入前一致。
+ *   2. 每个阈值都用 #ifndef 保护：可用编译器命令行 -D<MACRO>=<value> 在编译期
+ *      覆盖默认值。
+ *   3. 构建单头时 scripts/build_single_header.py 会把本头内联进 myriad.h；
+ *      src/05_tuning.h 在首次使用时读取一次环境变量（变量名与宏同名，如
+ *      MYRIAD_NTT_THRESH=4096）覆盖默认值，调用点通过 myriad::tuning::xxx()
+ *      读取缓存后的配置，不再直接写死单个机器的数值。
+ *   4. 阈值不自动做启动基准测试；自动部分仅包括 CPUID/XGETBV 指令集选择、
+ *      单线程时关闭并行阈值、线程池上限跟随硬件并发（可用 MYRIAD_MAX_THREADS 覆盖）。
+ *      行号 -> 宏 的原始映射见 config/thresholds_mapping.md（行号已漂移，以符号为准）。
+ *
+ * 单位：
+ *   limb  = 内部 64 位 limb；chunks = 十进制分块数；ratio = 分子/分母比例。
+ *
+ * 来源标注：
+ *   measured    —— 源码注释明示在某机器（多为 i5-12600KF）或 microbench 实测；
+ *   conservative—— 注释标注待验 / 保守估计；
+ *   unknown     —— 注释未注明来源，按保守默认保留。
+ *
+ * 注意：本头只放“算法路径切换 / 分派门限”。容量上限、正确性边界、代价模型
+ * 系数不在本头内，清单见 config/thresholds_inventory.md。
+ * ========================================================================== */
+#ifndef MYRIAD_THRESHOLDS_H
+#define MYRIAD_THRESHOLDS_H
+
+/* --------------------------------------------------------------------------
+ * 一、乘法 / 平方路径切换阈值（单位：limb）
+ * ------------------------------------------------------------------------ */
+
+/* 旧 GJ 命名空间 NTT 路由下限。来源：unknown。 */
+#ifndef GJ_NTT_THRESHOLD
+#define GJ_NTT_THRESHOLD 224
+#endif
+
+/* 普通乘法 Karatsuba 递归下限。来源：unknown。 */
+#ifndef MYRIAD_KARA_THRESH
+#define MYRIAD_KARA_THRESH 48
+#endif
+
+/* 平方 Karatsuba 递归下限。来源：unknown。 */
+#ifndef MYRIAD_SQR_KARA_THRESH
+#define MYRIAD_SQR_KARA_THRESH 56
+#endif
+
+/* Toom-3 切换阈值。来源：unknown。 */
+#ifndef MYRIAD_TOOM_THRESH
+#define MYRIAD_TOOM_THRESH 384
+#endif
+
+/* Toom-3 均衡乘上界（toom3EqWins）。来源：unknown。 */
+#ifndef MYRIAD_TOOM_MUL_THRESH
+#define MYRIAD_TOOM_MUL_THRESH 560
+#endif
+
+/* Toom-4 启用阈值。默认极大值即禁用：7 路拆分在目标机慢于 Toom-3，
+ * 需手动覆盖才开启。来源：measured。 */
+#ifndef MYRIAD_TOOM4_THRESH
+#define MYRIAD_TOOM4_THRESH 1000000000
+#endif
+
+/* Karatsuba 并行拆分下限。来源：unknown。 */
+#ifndef MYRIAD_KPAR_MIN
+#define MYRIAD_KPAR_MIN 112
+#endif
+
+/* Karatsuba 并行拆分上限。来源：unknown。 */
+#ifndef MYRIAD_KPAR_MAX
+#define MYRIAD_KPAR_MAX 220
+#endif
+
+/* NTT 路由下限；达到该规模后由代价模型决定是否走 NTT。
+ * 来源：measured（2026-12-24 microbench：1024 以下 NTT 劣于 Toom/Kara）。 */
+#ifndef MYRIAD_NTT_THRESH
+#define MYRIAD_NTT_THRESH 2048
+#endif
+
+/* AVX2 double-FFT 路由下限。
+ * 来源：measured（i5-12600KF 绑核、MYRIAD_DISABLE_PAR=1，
+ * 8192 点带 ~1000 limb 起 FFT 胜出）。 */
+#ifndef MYRIAD_FFT_THRESH
+#define MYRIAD_FFT_THRESH 960
+#endif
+
+/* FFT 计划最大 N（17-bit 数字精确性上界，超出回退 NTT/Toom）。
+ * 属正确性边界，非性能阈值。来源：measured（最坏系数 <2^51，已对 GMP 验证）。 */
+#ifndef MYRIAD_FFT_MAX_N
+#define MYRIAD_FFT_MAX_N 262144
+#endif
+
+/* MPN 内部模乘 Karatsuba 阈值（源码内名 KARA_TH）。来源：unknown。 */
+#ifndef GJ_MPN_KARA_TH
+#define GJ_MPN_KARA_TH 24
+#endif
+
+/* --------------------------------------------------------------------------
+ * 二、除法阈值
+ * ------------------------------------------------------------------------ */
+
+/* Burnikel-Ziegler 除法门限（单位：limb）。来源：unknown。 */
+#ifndef GJ_BZ_THRESHOLD
+#define GJ_BZ_THRESHOLD 2000
+#endif
+
+/* BZ 基（参数，非切换阈值）。来源：unknown。 */
+#ifndef GJ_BZ_BASE
+#define GJ_BZ_BASE 32
+#endif
+
+/* gjdiv 分治除法 BZ 基（参数，非切换阈值）。来源：unknown。 */
+#ifndef MYRIAD_BZ_BASE
+#define MYRIAD_BZ_BASE 131
+#endif
+
+/* Newton 迭代除法最小规模（单位：limb）。来源：unknown。 */
+#ifndef GJ_DIVNEWTON_MIN
+#define GJ_DIVNEWTON_MIN 2000
+#endif
+
+/* 分治除法最小规模（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_DIV_DC_MIN
+#define MYRIAD_DIV_DC_MIN 48
+#endif
+
+/* --------------------------------------------------------------------------
+ * 三、GCD / 扩展 GCD 阈值
+ * ------------------------------------------------------------------------ */
+
+/* 半 GCD 递归停止规模（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_EGCD_HALF_STOP
+#define MYRIAD_EGCD_HALF_STOP 192
+#endif
+
+/* 半 GCD 加速启用下限（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_EGCD_HALF_MIN
+#define MYRIAD_EGCD_HALF_MIN 2300
+#endif
+
+/* 半 GCD 缩减目标分子（/DEN）。来源：unknown。 */
+#ifndef MYRIAD_EGCD_HALF_NUM
+#define MYRIAD_EGCD_HALF_NUM 52
+#endif
+
+/* 半 GCD 缩减目标分母。来源：unknown。 */
+#ifndef MYRIAD_EGCD_HALF_DEN
+#define MYRIAD_EGCD_HALF_DEN 100
+#endif
+
+/* hgcd 基数 / 停止规模（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_HGCD_BASE
+#define MYRIAD_HGCD_BASE 192
+#endif
+
+/* 单步 hgcd 启用下限（单位：limb）。
+ * 来源：measured（40k 规模调优，缩减到 ~0.75n 后接固定 Lehmer 尾）。 */
+#ifndef MYRIAD_HGCD_ONE_STEP_MIN
+#define MYRIAD_HGCD_ONE_STEP_MIN 1950
+#endif
+
+/* 固定 Lehmer 尾切换点（单位：limb）。
+ * 注意：myriad.h 25090/25112/25126/25130 等处仍有 2190 内联字面量，
+ * 接入时一并替换为本宏。来源：measured。 */
+#ifndef MYRIAD_HGCD_FIXED_SWITCH
+#define MYRIAD_HGCD_FIXED_SWITCH 2190
+#endif
+
+/* 单步缩减目标分子（/DEN，~0.75n）。来源：measured。 */
+#ifndef MYRIAD_HGCD_ONE_NUM
+#define MYRIAD_HGCD_ONE_NUM 3
+#endif
+
+/* 单步缩减目标分母。来源：measured。 */
+#ifndef MYRIAD_HGCD_ONE_DEN
+#define MYRIAD_HGCD_ONE_DEN 4
+#endif
+
+/* hgcd 主循环缩减目标分子（/DEN）。来源：measured。 */
+#ifndef MYRIAD_HGCD_TARGET_NUM
+#define MYRIAD_HGCD_TARGET_NUM 54
+#endif
+
+/* hgcd 主循环缩减目标分母。来源：measured。 */
+#ifndef MYRIAD_HGCD_TARGET_DEN
+#define MYRIAD_HGCD_TARGET_DEN 100
+#endif
+
+/* GCD 固定尾部分派上界（单位：limb）。来源：measured。 */
+#ifndef MYRIAD_GCD_FIXED_MAX
+#define MYRIAD_GCD_FIXED_MAX 4380
+#endif
+
+/* --------------------------------------------------------------------------
+ * 四、并行阈值
+ * ------------------------------------------------------------------------ */
+
+/* 通用并行下限（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_PAR_MIN
+#define MYRIAD_PAR_MIN 200
+#endif
+
+/* 通用并行上限（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_PAR_MAX
+#define MYRIAD_PAR_MAX 1500
+#endif
+
+/* 字符串解析并行下限（k：2^k 个 19 位块）。来源：unknown。 */
+#ifndef MYRIAD_PARSE_PAR_MIN_K
+#define MYRIAD_PARSE_PAR_MIN_K 10
+#endif
+
+/* 十进制格式化并行下限（单位：chunks）。来源：unknown。 */
+#ifndef MYRIAD_DEC_PAR_MIN
+#define MYRIAD_DEC_PAR_MIN 160
+#endif
+
+/* --------------------------------------------------------------------------
+ * 五、解析 / 格式化叶阈值
+ * ------------------------------------------------------------------------ */
+
+/* 解析递归叶阈值（k：2^k 块）。来源：unknown。 */
+#ifndef MYRIAD_PARSE_LEAF
+#define MYRIAD_PARSE_LEAF 6
+#endif
+
+/* 格式化递归叶阈值（单位：chunks）。来源：unknown。 */
+#ifndef MYRIAD_DEC_LEAF
+#define MYRIAD_DEC_LEAF 20
+#endif
+
+/* 格式化递归下限（chunks <= 3，当前 myriad.h 为内联字面量）。
+ * 来源：unknown。 */
+#ifndef DEC_REC_MIN_CHUNKS
+#define DEC_REC_MIN_CHUNKS 3
+#endif
+
+/* --------------------------------------------------------------------------
+ * 六、SIMD 后端分派阈值（单位：limb）
+ * ------------------------------------------------------------------------ */
+
+/* SSE2 加/减下限。来源：measured（SSE2 加/减慢于 Win64 asm 标量）。 */
+#ifndef MYRIAD_SSE2_MIN
+#define MYRIAD_SSE2_MIN 64
+#endif
+
+/* AVX2 加/减下限。来源：measured（n<=512 与标量往返，n>=1024 起稳定胜出）。 */
+#ifndef MYRIAD_AVX2_MIN
+#define MYRIAD_AVX2_MIN 1024
+#endif
+
+/* AVX512 加/减下限。来源：conservative（未在真实 AVX512 机实测，待验）。 */
+#ifndef MYRIAD_AVX512_MIN
+#define MYRIAD_AVX512_MIN 256
+#endif
+
+/* SSE2 xor 下限。来源：unknown。 */
+#ifndef MYRIAD_XOR_SSE2_MIN
+#define MYRIAD_XOR_SSE2_MIN 32
+#endif
+
+/* AVX1 xor 下限。来源：unknown。 */
+#ifndef MYRIAD_XOR_AVX1_MIN
+#define MYRIAD_XOR_AVX1_MIN 32
+#endif
+
+/* AVX2 xor 下限。来源：unknown。 */
+#ifndef MYRIAD_XOR_AVX2_MIN
+#define MYRIAD_XOR_AVX2_MIN 64
+#endif
+
+/* AVX512 xor 下限。来源：conservative。 */
+#ifndef MYRIAD_XOR_AVX512_MIN
+#define MYRIAD_XOR_AVX512_MIN 64
+#endif
+
+/* SSE2 移位下限。来源：unknown。 */
+#ifndef MYRIAD_SHIFT_SSE2_MIN
+#define MYRIAD_SHIFT_SSE2_MIN 64
+#endif
+
+/* AVX2 移位下限。来源：unknown。 */
+#ifndef MYRIAD_SHIFT_AVX2_MIN
+#define MYRIAD_SHIFT_AVX2_MIN 1024
+#endif
+
+/* AVX512 移位下限。来源：conservative。 */
+#ifndef MYRIAD_SHIFT_AVX512_MIN
+#define MYRIAD_SHIFT_AVX512_MIN 256
+#endif
+
+/* --------------------------------------------------------------------------
+ * 七、GPU / CUDA 阈值
+ * ------------------------------------------------------------------------ */
+
+/* 旧 GJ 命名空间 GPU 乘法下限（单位：limb）。来源：unknown。 */
+#ifndef GJ_CUDA_MIN_LIMBS
+#define GJ_CUDA_MIN_LIMBS 4096
+#endif
+
+/* 旧 GJ 命名空间批量接口分批上限（单位：count）。来源：unknown。 */
+#ifndef GJ_CUDA_BATCH_MAX
+#define GJ_CUDA_BATCH_MAX 32
+#endif
+
+/* GPU 乘法下限（单位：limb）。来源：unknown。 */
+#ifndef MYRIAD_CUDA_MIN_LIMBS
+#define MYRIAD_CUDA_MIN_LIMBS 16384
+#endif
+
+/* 批量接口分批上限（单位：count）。来源：unknown。 */
+#ifndef MYRIAD_CUDA_BATCH_MAX
+#define MYRIAD_CUDA_BATCH_MAX 32
+#endif
+
+/* --------------------------------------------------------------------------
+ * 八、BigFloat 十进制分块快路径门限
+ * ------------------------------------------------------------------------ */
+
+/* 快路径 prec 上限（十进制有效位）。来源：unknown。 */
+#ifndef MYRIAD_BFDEC_PREC_MAX
+#define MYRIAD_BFDEC_PREC_MAX 200
+#endif
+
+/* 快路径除法 prec 上限（十进制有效位）。来源：unknown。 */
+#ifndef MYRIAD_BFDEC_DIV_PREC_MAX
+#define MYRIAD_BFDEC_DIV_PREC_MAX 120
+#endif
+
+/* 快路径允许的指数差上界（十进制指数）。来源：unknown。 */
+#ifndef MYRIAD_BFDEC_EXP_DIFF_MAX
+#define MYRIAD_BFDEC_EXP_DIFF_MAX 420
+#endif
+
+/* 固定容量 10^8 块数（容量边界，非性能阈值）。来源：unknown。 */
+#ifndef MYRIAD_BFDEC_DC_MAX
+#define MYRIAD_BFDEC_DC_MAX 56
+#endif
+
+#endif /* MYRIAD_THRESHOLDS_H */
+
 // ------------------------------------------------------------
 //  CUDA / GPU 并行：按 limb 存，默认不启用
 // ------------------------------------------------------------
@@ -561,6 +906,7 @@ inline const char *requestedBackend() {
 //                    普通运算（* / sqr / powMod ...）不会走 GPU 自动分流。
 //                    需要时用 myriad::Gpu::Enable()（或 SetEnabled(true)）
 //                    手动打开；Disable() 则实时切回 CPU。
+//                    实际分流门限可用环境变量 MYRIAD_CUDA_MIN_LIMBS 在运行期覆盖（见 src/05_tuning.h）。
 // MYRIAD_CUDA_MIN_LIMBS : 自动分流的最小长度（NTT 变换长度 n，u32 字，2 的幂），
 //                    默认 16384（约 5 万位十进制）。本机 RTX 5060 实测
 //                    （含完整 H2D + kernel + D2H + 主机 CRT）：
@@ -572,12 +918,6 @@ inline const char *requestedBackend() {
 // ------------------------------------------------------------
 #ifndef MYRIAD_ENABLE_CUDA
 #define MYRIAD_ENABLE_CUDA 0
-#endif
-#ifndef MYRIAD_CUDA_MIN_LIMBS
-#define MYRIAD_CUDA_MIN_LIMBS 16384
-#endif
-#ifndef MYRIAD_CUDA_BATCH_MAX
-#define MYRIAD_CUDA_BATCH_MAX 32
 #endif
 
 #if MYRIAD_ENABLE_CUDA
@@ -606,6 +946,231 @@ int  myriad_cuda_enabled(void);
 #if GJ_WIN64_GNU_ASM
 #include <immintrin.h>
 #endif
+
+namespace myriad {
+
+// ============================================================
+// src/05_tuning.h — 运行期硬件自适应与阈值覆盖
+// ============================================================
+// 设计目标：
+//   1. 所有阈值以 config/myriad_thresholds.h 的编译期默认值为基准（单头构建时
+//      该配置头会被内联），不再把某一个 CPU 的实测值写死在调用点。
+//   2. 首次使用时读取一次环境覆盖（变量名与宏同名，例如 MYRIAD_NTT_THRESH=4096），
+//      之后编译期常量热路径直接读缓存的 RuntimeConfig，不做启动基准测试。
+//   3. 根据当前进程可用 CPU 线程数做保守自适应：单线程/单核自动关闭并行分派，
+//      线程池上限跟随硬件（旧代码硬编码 16，会浪费 32/64 核机器）。
+//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV 选最高可用指令集，并可用
+//      MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）=scalar|sse2|avx1|avx2|avx512
+//      强制降级；不支持的目标会安全回退到实际可用最高后端。
+//   注意：当前只为 x86_64 编写了 SIMD 内核；其他架构（含 ARM64）走标量 C++ 路径，
+//   由编译器自动向量化，本文不宣称已有 NEON/SVE 专用内核。
+namespace tuning {
+
+struct RuntimeConfig {
+    // 乘法 / NTT / FFT
+    size_t karaThresh, sqrKaraThresh, toomThresh, toomMulThresh, toom4Thresh;
+    size_t kparMin, kparMax, nttThresh, fftThresh, fftMaxN;
+    size_t gjNttThreshold, gjMpnKaraTh;
+    // 除法
+    size_t gjBzThreshold, gjBzBase, bzBase, gjDivNewtonMin, divDcMin;
+    // GCD / 扩展 GCD
+    size_t egcdHalfStop, egcdHalfMin, egcdHalfNum, egcdHalfDen;
+    size_t hgcdBase, hgcdOneStepMin, hgcdFixedSwitch, hgcdOneNum, hgcdOneDen;
+    size_t hgcdTargetNum, hgcdTargetDen, gcdFixedMax;
+    // 并行 / 进制 / BigFloat 快路径
+    size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
+    size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
+    // SIMD 分派阈值
+    size_t sse2Min, avx2Min, avx512Min;
+    size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min;
+    size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min;
+    // CUDA 自动分流 / 批量
+    size_t gjCudaMinLimbs, gjCudaBatchMax, cudaMinLimbs, cudaBatchMax;
+    // 运行环境
+    unsigned cpuThreads;
+    int maxThreads;
+    const char *cpuArch;
+};
+
+inline bool envPresent(const char *name) {
+    const char *e = std::getenv(name);
+    return e && *e;
+}
+inline bool envUnsigned(const char *name, unsigned long long &out) {
+    const char *e = std::getenv(name);
+    if (!e || !*e) return false;
+    char *end = nullptr;
+    unsigned long long v = std::strtoull(e, &end, 10);
+    if (end == e) return false;
+    out = v;
+    return true;
+}
+inline size_t envSize(const char *name, size_t def) {
+    unsigned long long v = 0;
+    return envUnsigned(name, v) ? (size_t)v : def;
+}
+inline int envInt(const char *name, int def) {
+    unsigned long long v = 0;
+    return envUnsigned(name, v) ? (int)v : def;
+}
+inline const char *archName() {
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#elif defined(__i386__) || defined(_M_IX86)
+    return "x86";
+#elif defined(__arm__) || defined(_M_ARM)
+    return "arm32";
+#elif defined(__riscv)
+    return "riscv";
+#else
+    return "unknown";
+#endif
+}
+
+inline RuntimeConfig makeConfig() {
+    RuntimeConfig c;
+    c.karaThresh = envSize("MYRIAD_KARA_THRESH", (size_t)(MYRIAD_KARA_THRESH));
+    c.sqrKaraThresh = envSize("MYRIAD_SQR_KARA_THRESH", (size_t)(MYRIAD_SQR_KARA_THRESH));
+    c.toomThresh = envSize("MYRIAD_TOOM_THRESH", (size_t)(MYRIAD_TOOM_THRESH));
+    c.toomMulThresh = envSize("MYRIAD_TOOM_MUL_THRESH", (size_t)(MYRIAD_TOOM_MUL_THRESH));
+    c.toom4Thresh = envSize("MYRIAD_TOOM4_THRESH", (size_t)(MYRIAD_TOOM4_THRESH));
+    c.kparMin = envSize("MYRIAD_KPAR_MIN", (size_t)(MYRIAD_KPAR_MIN));
+    c.kparMax = envSize("MYRIAD_KPAR_MAX", (size_t)(MYRIAD_KPAR_MAX));
+    c.nttThresh = envSize("MYRIAD_NTT_THRESH", (size_t)(MYRIAD_NTT_THRESH));
+    c.fftThresh = envSize("MYRIAD_FFT_THRESH", (size_t)(MYRIAD_FFT_THRESH));
+    c.fftMaxN = envSize("MYRIAD_FFT_MAX_N", (size_t)(MYRIAD_FFT_MAX_N));
+    c.gjNttThreshold = envSize("GJ_NTT_THRESHOLD", (size_t)(GJ_NTT_THRESHOLD));
+    c.gjMpnKaraTh = envSize("GJ_MPN_KARA_TH", (size_t)(GJ_MPN_KARA_TH));
+    c.gjBzThreshold = envSize("GJ_BZ_THRESHOLD", (size_t)(GJ_BZ_THRESHOLD));
+    c.gjBzBase = envSize("GJ_BZ_BASE", (size_t)(GJ_BZ_BASE));
+    c.bzBase = envSize("MYRIAD_BZ_BASE", (size_t)(MYRIAD_BZ_BASE));
+    c.gjDivNewtonMin = envSize("GJ_DIVNEWTON_MIN", (size_t)(GJ_DIVNEWTON_MIN));
+    c.divDcMin = envSize("MYRIAD_DIV_DC_MIN", (size_t)(MYRIAD_DIV_DC_MIN));
+    c.egcdHalfStop = envSize("MYRIAD_EGCD_HALF_STOP", (size_t)(MYRIAD_EGCD_HALF_STOP));
+    c.egcdHalfMin = envSize("MYRIAD_EGCD_HALF_MIN", (size_t)(MYRIAD_EGCD_HALF_MIN));
+    c.egcdHalfNum = envSize("MYRIAD_EGCD_HALF_NUM", (size_t)(MYRIAD_EGCD_HALF_NUM));
+    c.egcdHalfDen = envSize("MYRIAD_EGCD_HALF_DEN", (size_t)(MYRIAD_EGCD_HALF_DEN) ? (size_t)(MYRIAD_EGCD_HALF_DEN) : 100);
+    c.hgcdBase = envSize("MYRIAD_HGCD_BASE", (size_t)(MYRIAD_HGCD_BASE));
+    c.hgcdOneStepMin = envSize("MYRIAD_HGCD_ONE_STEP_MIN", (size_t)(MYRIAD_HGCD_ONE_STEP_MIN));
+    c.hgcdFixedSwitch = envSize("MYRIAD_HGCD_FIXED_SWITCH", (size_t)(MYRIAD_HGCD_FIXED_SWITCH));
+    c.hgcdOneNum = envSize("MYRIAD_HGCD_ONE_NUM", (size_t)(MYRIAD_HGCD_ONE_NUM));
+    c.hgcdOneDen = envSize("MYRIAD_HGCD_ONE_DEN", (size_t)(MYRIAD_HGCD_ONE_DEN) ? (size_t)(MYRIAD_HGCD_ONE_DEN) : 4);
+    c.hgcdTargetNum = envSize("MYRIAD_HGCD_TARGET_NUM", (size_t)(MYRIAD_HGCD_TARGET_NUM));
+    c.hgcdTargetDen = envSize("MYRIAD_HGCD_TARGET_DEN", (size_t)(MYRIAD_HGCD_TARGET_DEN) ? (size_t)(MYRIAD_HGCD_TARGET_DEN) : 100);
+    c.gcdFixedMax = envSize("MYRIAD_GCD_FIXED_MAX", (size_t)(MYRIAD_GCD_FIXED_MAX));
+    c.parMin = envSize("MYRIAD_PAR_MIN", (size_t)(MYRIAD_PAR_MIN));
+    c.parMax = envSize("MYRIAD_PAR_MAX", (size_t)(MYRIAD_PAR_MAX));
+    c.parseParMinK = envSize("MYRIAD_PARSE_PAR_MIN_K", (size_t)(MYRIAD_PARSE_PAR_MIN_K));
+    c.parseLeaf = envSize("MYRIAD_PARSE_LEAF", (size_t)(MYRIAD_PARSE_LEAF));
+    c.decLeaf = envSize("MYRIAD_DEC_LEAF", (size_t)(MYRIAD_DEC_LEAF));
+    c.decParMin = envSize("MYRIAD_DEC_PAR_MIN", (size_t)(MYRIAD_DEC_PAR_MIN));
+    c.decRecMinChunks = envSize("DEC_REC_MIN_CHUNKS", (size_t)(DEC_REC_MIN_CHUNKS));
+    c.bfdecPrecMax = envSize("MYRIAD_BFDEC_PREC_MAX", (size_t)(MYRIAD_BFDEC_PREC_MAX));
+    c.bfdecDivPrecMax = envSize("MYRIAD_BFDEC_DIV_PREC_MAX", (size_t)(MYRIAD_BFDEC_DIV_PREC_MAX));
+    c.bfdecExpDiffMax = envSize("MYRIAD_BFDEC_EXP_DIFF_MAX", (size_t)(MYRIAD_BFDEC_EXP_DIFF_MAX));
+    c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
+    c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
+    c.avx512Min = envSize("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN));
+    c.xorSse2Min = envSize("MYRIAD_XOR_SSE2_MIN", (size_t)(MYRIAD_XOR_SSE2_MIN));
+    c.xorAvx1Min = envSize("MYRIAD_XOR_AVX1_MIN", (size_t)(MYRIAD_XOR_AVX1_MIN));
+    c.xorAvx2Min = envSize("MYRIAD_XOR_AVX2_MIN", (size_t)(MYRIAD_XOR_AVX2_MIN));
+    c.xorAvx512Min = envSize("MYRIAD_XOR_AVX512_MIN", (size_t)(MYRIAD_XOR_AVX512_MIN));
+    c.shiftSse2Min = envSize("MYRIAD_SHIFT_SSE2_MIN", (size_t)(MYRIAD_SHIFT_SSE2_MIN));
+    c.shiftAvx2Min = envSize("MYRIAD_SHIFT_AVX2_MIN", (size_t)(MYRIAD_SHIFT_AVX2_MIN));
+    c.shiftAvx512Min = envSize("MYRIAD_SHIFT_AVX512_MIN", (size_t)(MYRIAD_SHIFT_AVX512_MIN));
+    c.gjCudaMinLimbs = envSize("GJ_CUDA_MIN_LIMBS", (size_t)(GJ_CUDA_MIN_LIMBS));
+    c.gjCudaBatchMax = envSize("GJ_CUDA_BATCH_MAX", (size_t)(GJ_CUDA_BATCH_MAX));
+    c.cudaMinLimbs = envSize("MYRIAD_CUDA_MIN_LIMBS", (size_t)(MYRIAD_CUDA_MIN_LIMBS));
+    c.cudaBatchMax = envSize("MYRIAD_CUDA_BATCH_MAX", (size_t)(MYRIAD_CUDA_BATCH_MAX));
+    c.parseParMin = 0;
+
+    unsigned hc = gjThreadTarget();
+    if (hc < 1) hc = 1;
+    c.cpuThreads = hc;
+    c.maxThreads = envInt("MYRIAD_MAX_THREADS", (int)(hc > 64 ? 64 : hc));
+    if (c.maxThreads < 1) c.maxThreads = 1;
+    if (c.maxThreads > 256) c.maxThreads = 256;
+    c.cpuArch = archName();
+
+    // 运行期自适应：单核/单线程（含 MYRIAD_THREADS=1）自动关闭并行分派，
+    // 避免在无并行收益的环境里为线程池调度付出开销；显式环境覆盖优先。
+    if (hc <= 1) {
+        const size_t off = (size_t)1 << 30;
+        if (!envPresent("MYRIAD_PAR_MIN")) c.parMin = off;
+        if (!envPresent("MYRIAD_KPAR_MIN")) c.kparMin = off;
+        if (!envPresent("MYRIAD_PARSE_PAR_MIN_K")) c.parseParMinK = off;
+        if (!envPresent("MYRIAD_DEC_PAR_MIN")) c.decParMin = off;
+    }
+    return c;
+}
+
+inline const RuntimeConfig &runtime() {
+    static const RuntimeConfig c = makeConfig();
+    return c;
+}
+
+inline size_t karaThresh() { return runtime().karaThresh; }
+inline size_t sqrKaraThresh() { return runtime().sqrKaraThresh; }
+inline size_t toomThresh() { return runtime().toomThresh; }
+inline size_t toomMulThresh() { return runtime().toomMulThresh; }
+inline size_t toom4Thresh() { return runtime().toom4Thresh; }
+inline size_t kparMin() { return runtime().kparMin; }
+inline size_t kparMax() { return runtime().kparMax; }
+inline size_t nttThresh() { return runtime().nttThresh; }
+inline size_t fftThresh() { return runtime().fftThresh; }
+inline size_t fftMaxN() { return runtime().fftMaxN; }
+inline size_t gjNttThreshold() { return runtime().gjNttThreshold; }
+inline size_t gjMpnKaraTh() { return runtime().gjMpnKaraTh; }
+inline size_t gjBzThreshold() { return runtime().gjBzThreshold; }
+inline size_t gjBzBase() { return runtime().gjBzBase; }
+inline size_t bzBase() { return runtime().bzBase; }
+inline size_t gjDivNewtonMin() { return runtime().gjDivNewtonMin; }
+inline size_t divDcMin() { return runtime().divDcMin; }
+inline size_t egcdHalfStop() { return runtime().egcdHalfStop; }
+inline size_t egcdHalfMin() { return runtime().egcdHalfMin; }
+inline size_t egcdHalfNum() { return runtime().egcdHalfNum; }
+inline size_t egcdHalfDen() { return runtime().egcdHalfDen; }
+inline size_t hgcdBase() { return runtime().hgcdBase; }
+inline size_t hgcdOneStepMin() { return runtime().hgcdOneStepMin; }
+inline size_t hgcdFixedSwitch() { return runtime().hgcdFixedSwitch; }
+inline size_t hgcdOneNum() { return runtime().hgcdOneNum; }
+inline size_t hgcdOneDen() { return runtime().hgcdOneDen; }
+inline size_t hgcdTargetNum() { return runtime().hgcdTargetNum; }
+inline size_t hgcdTargetDen() { return runtime().hgcdTargetDen; }
+inline size_t gcdFixedMax() { return runtime().gcdFixedMax; }
+inline size_t parMin() { return runtime().parMin; }
+inline size_t parMax() { return runtime().parMax; }
+inline size_t parseParMinK() { return runtime().parseParMinK; }
+inline size_t parseLeaf() { return runtime().parseLeaf; }
+inline size_t decLeaf() { return runtime().decLeaf; }
+inline size_t decParMin() { return runtime().decParMin; }
+inline size_t decRecMinChunks() { return runtime().decRecMinChunks; }
+inline size_t bfdecPrecMax() { return runtime().bfdecPrecMax; }
+inline size_t bfdecDivPrecMax() { return runtime().bfdecDivPrecMax; }
+inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
+inline size_t sse2Min() { return runtime().sse2Min; }
+inline size_t avx2Min() { return runtime().avx2Min; }
+inline size_t avx512Min() { return runtime().avx512Min; }
+inline size_t xorSse2Min() { return runtime().xorSse2Min; }
+inline size_t xorAvx1Min() { return runtime().xorAvx1Min; }
+inline size_t xorAvx2Min() { return runtime().xorAvx2Min; }
+inline size_t xorAvx512Min() { return runtime().xorAvx512Min; }
+inline size_t shiftSse2Min() { return runtime().shiftSse2Min; }
+inline size_t shiftAvx2Min() { return runtime().shiftAvx2Min; }
+inline size_t shiftAvx512Min() { return runtime().shiftAvx512Min; }
+inline size_t gjCudaMinLimbs() { return runtime().gjCudaMinLimbs; }
+inline size_t gjCudaBatchMax() { return runtime().gjCudaBatchMax; }
+inline size_t cudaMinLimbs() { return runtime().cudaMinLimbs; }
+inline size_t cudaBatchMax() { return runtime().cudaBatchMax; }
+inline unsigned cpuThreads() { return runtime().cpuThreads; }
+inline int maxThreads() { return runtime().maxThreads; }
+inline const char *cpuArch() { return runtime().cpuArch; }
+
+} // namespace tuning
+
+} // namespace myriad
 
 namespace myriad {
 
@@ -921,16 +1486,6 @@ extern "C" int myriad_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *
 // 所有 SIMD 核以 __attribute__((target(...))) 单独编译，基线代码不抬 ISA。
 // 返回值 ~0ULL 表示块内出现进位/借位传播候选，分派器回退到下一层（安全）。
 // ============================================================
-static const size_t MYRIAD_SSE2_MIN = 64;        // 实测 SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用
-static const size_t MYRIAD_AVX2_MIN = 1024;      // 实测 n<=512 与标量往返，n>=1024 起稳定胜出
-static const size_t MYRIAD_AVX512_MIN = 256;     // 未在真实 AVX512 机实测（待验），保守阈值
-static const size_t MYRIAD_XOR_SSE2_MIN = 32;
-static const size_t MYRIAD_XOR_AVX1_MIN = 32;
-static const size_t MYRIAD_XOR_AVX2_MIN = 64;
-static const size_t MYRIAD_XOR_AVX512_MIN = 64;
-static const size_t MYRIAD_SHIFT_SSE2_MIN = 64;
-static const size_t MYRIAD_SHIFT_AVX2_MIN = 1024;
-static const size_t MYRIAD_SHIFT_AVX512_MIN = 256;
 
 static inline u64 myriad_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
@@ -1274,40 +1829,40 @@ struct MyriadBinShiftDesc { int backend; const char *name; size_t minLimbs; Myri
 
 static const MyriadBinAddSubDesc GJ_ADD_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_add_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_add_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_add_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::avx512Min(), myriad_add_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_add_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_add_n_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_add_n},
 };
 static const MyriadBinAddSubDesc GJ_SUB_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_sub_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_sub_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_sub_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::avx512Min(), myriad_sub_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_sub_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_sub_n_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_sub_n},
 };
 static const MyriadBinXorDesc GJ_XOR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_XOR_AVX512_MIN, myriad_xor_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_XOR_AVX2_MIN,   myriad_xor_avx2_core},
-    {gjcpu::BE_AVX1,   "avx1",   MYRIAD_XOR_AVX1_MIN,   myriad_xor_avx1_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_XOR_SSE2_MIN,   myriad_xor_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::xorAvx512Min(), myriad_xor_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::xorAvx2Min(),   myriad_xor_avx2_core},
+    {gjcpu::BE_AVX1,   "avx1",   ::myriad::tuning::xorAvx1Min(),   myriad_xor_avx1_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::xorSse2Min(),   myriad_xor_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                    myriad_scalar_xor_bits},
 };
 static const MyriadBinShiftDesc GJ_SHL_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shl_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shl_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shl_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shl_bits_avx2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shl_bits},
 };
 static const MyriadBinShiftDesc GJ_SHR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shr_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shr_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shr_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shr_bits_avx2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shr_bits},
 };
@@ -1353,7 +1908,7 @@ static inline u64 myriad_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_add_n(r, a, b, n);
     return myriad_add_n(r, a, b, n);
 #else
-    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_add_n(r, a, b, n);
+    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_add_n(r, a, b, n);
     // SIMD 核在进位传播回退时会先写 r 再重算；r 与输入完全重合时直接走标量，避免重算读到已改写的输入。
     if (r == a || r == b) return myriad_scalar_add_n(r, a, b, n);
     const int be = gjcpu::activeBackend();
@@ -1371,7 +1926,7 @@ static inline u64 myriad_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_sub_n(r, a, b, n);
     return myriad_sub_n(r, a, b, n);
 #else
-    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_sub_n(r, a, b, n);
+    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_sub_n(r, a, b, n);
     // 同上：SIMD 核回退前可能已写 r，输出与输入完全同址时直接走标量。
     if (r == a || r == b) return myriad_scalar_sub_n(r, a, b, n);
     const int be = gjcpu::activeBackend();
@@ -2023,7 +2578,7 @@ inline BigInt shlBits(const BigInt &a, size_t s) {
         if (oldn) std::memcpy(r.d.data() + ws, a.d.data(), oldn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (oldn >= MYRIAD_SSE2_MIN) myriad_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
+        if (oldn >= ::myriad::tuning::sse2Min()) myriad_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
         else
 #endif
         {
@@ -2053,7 +2608,7 @@ inline BigInt shrBits(const BigInt &a, size_t s) {
         if (newn) std::memcpy(r.d.data(), a.d.data() + ws, newn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (newn >= MYRIAD_SSE2_MIN) myriad_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
+        if (newn >= ::myriad::tuning::sse2Min()) myriad_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
         else
 #endif
         {
@@ -8969,26 +9524,6 @@ namespace myriad {
 //  Karatsuba (中等规模) + NTT 三模卷积 (大规模)
 //  limb 为 2^64 进制数；NTT 时拆成 32 位字，3 模数 CRT 还原
 // ------------------------------------------------------------
-#ifndef MYRIAD_TOOM_THRESH
-#define MYRIAD_TOOM_THRESH 384
-#endif
-#ifndef MYRIAD_TOOM4_THRESH
-// Toom-4 correctness is verified, but 7-way split (two waves on 5 fast executors)
-// measured slower than Toom-3 on the target machine; opt in by overriding.
-#define MYRIAD_TOOM4_THRESH 1000000000
-#endif
-#ifndef MYRIAD_TOOM_MUL_THRESH
-#define MYRIAD_TOOM_MUL_THRESH 560
-#endif
-#ifndef MYRIAD_KARA_THRESH
-#define MYRIAD_KARA_THRESH 48
-#endif
-#ifndef MYRIAD_KPAR_MIN
-#define MYRIAD_KPAR_MIN 112
-#endif
-#ifndef MYRIAD_KPAR_MAX
-#define MYRIAD_KPAR_MAX 220
-#endif
 // Build-time hard switch: when set to 1 no worker threads are created and all
 // parallel dispatch helpers take their serial path. Unlike tuning PAR_MIN,
 // this also covers unbalanced chunked multiplication and allocation shapes.
@@ -8996,29 +9531,6 @@ namespace myriad {
 #define MYRIAD_DISABLE_PAR 0
 #endif
 
-#ifndef MYRIAD_SQR_KARA_THRESH
-#define MYRIAD_SQR_KARA_THRESH 56
-#endif
-#ifndef MYRIAD_NTT_THRESH
-// Microbench (2026-12-24): NTT loses to Toom/Karatsuba below ~2048 limbs
-// (e.g. 1024-balance 114us vs 92us without NTT); AVX2 FFT takes over at 2048+.
-// Routing [1024,2048) to NTT slowed both standalone mul and GCD matrix products.
-#define MYRIAD_NTT_THRESH 2048
-#endif   // NTT 阈值：达到该规模由代价模型决定是否走 NTT
-
-// AVX2 double-FFT multiplication (17-bit digits, radix-4 DIF/DIT, half-size real inverse).
-// Guarded at runtime by gjcpu::hasAvx2() and by the calibrated cost model in gjfft::fftWins().
-#ifndef MYRIAD_FFT_THRESH
-// Single-thread crossover measured on i5-12600KF (pinned CPU, MYRIAD_DISABLE_PAR=1):
-// in the N=8192 band FFT beats Toom/Kara from ~1000 limbs up; below ~900 Toom wins.
-// The cost model in gjfft::fftWins() still decides per size against measured FFT cost.
-#define MYRIAD_FFT_THRESH 960
-#endif
-#ifndef MYRIAD_FFT_MAX_N
-// 17-bit digits stay exact up to N=262144 (all-ones worst case coefficient
-// < 2^51, verified against GMP); beyond that fall back to NTT/Toom.
-#define MYRIAD_FFT_MAX_N 262144
-#endif
 #ifndef MYRIAD_DISABLE_FFT_AVX2
 #define MYRIAD_DISABLE_FFT_AVX2 0
 #endif
@@ -9040,7 +9552,7 @@ namespace gjmul {
 // 运行期节点判定：当前子问题是否直接用 NTT。若长度超出模数支持的 3*2^21，
 // nttWins 会返回 false，调用方继续按 Toom/Karatsuba 拆分，直到子树落入范围。
 inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square) {
-    if (na < MYRIAD_NTT_THRESH || nb < MYRIAD_NTT_THRESH) return false;
+    if (na < ::myriad::tuning::nttThresh() || nb < ::myriad::tuning::nttThresh()) return false;
     if (!gjntt::nttWins(na, nb, square)) return false;
     gjntt::nttMulRaw(a, na, b, nb, r, square);
     return true;
@@ -9173,9 +9685,9 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
         if (n == 26) { myriad_kara_a26(a, b, r, sc); return; }
         if (n == 52) { myriad_kara_a52(a, b, r, sc); return; }
     }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { karaEqParImpl(a, b, n, r, sc); return; }
-    if (n <= MYRIAD_KARA_THRESH) { mulRaw(a, n, b, n, r); return; }
-    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, b, n, r, false)) return;
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) { karaEqParImpl(a, b, n, r, sc); return; }
+    if (n <= ::myriad::tuning::karaThresh()) { mulRaw(a, n, b, n, r); return; }
+    if (n >= ::myriad::tuning::nttThresh() && tryNttNode(a, n, b, n, r, false)) return;
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     // 算出的两个子积 p0/p2，低位直接写 r[0..2h)，高位直接写 r[2h..2n)
@@ -9471,12 +9983,6 @@ inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u6
 }
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc);
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc);
-#ifndef MYRIAD_PAR_MIN
-#define MYRIAD_PAR_MIN 200
-#endif
-#ifndef MYRIAD_PAR_MAX
-#define MYRIAD_PAR_MAX 1500
-#endif
 struct ParJob {
     void (*fn)(int, void *);
     void *ctx;
@@ -9725,7 +10231,7 @@ inline void toom3SqrTask(int i, void *vp) {
     sqrKaraA(c->ea[i], c->EL, c->P[i], c->cs[i]);
 }
 inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -9787,7 +10293,7 @@ inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     toomInterp(P, pm1neg, W, t, 2 * n, r, save);
 }
 inline void toom3SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
         size_t t = (n + 2) / 3;
         size_t EL = t + 2;
         size_t W = 2 * EL + 4;
@@ -10073,7 +10579,7 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
     size_t C = mulKaraNeed(EL, EL) + 16;
     bool negA[7], negB[7], Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, negA);
@@ -10106,7 +10612,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
     size_t C = sqrKaraNeed(EL) + 16;
     bool Pneg[7];
     tvEval4All(a, n, t, eabuf, EL, t1, t2, Pneg);
@@ -10127,7 +10633,7 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
 
 inline bool toom3UnequalEligible(size_t na, size_t nb) {
     if (na >= nb) return false;
-    if (na < MYRIAD_TOOM_MUL_THRESH) return false;
+    if (na < ::myriad::tuning::toomMulThresh()) return false;
     if (nb <= na + (na >> 2)) return false;
     if (nb > 2 * na) return false;
     return true;
@@ -10137,7 +10643,7 @@ inline size_t toom3UnequalNeed(size_t na, size_t nb) {
     size_t EL = t + 2;
     size_t W = 2 * EL + 4;
     size_t child = mulKaraNeed(EL, EL) + 16;
-    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= ::myriad::tuning::parMin();
     return 13 * W + 12 * EL + (par ? 5 * child : child) + 64;
 }
 struct Toom3UneqCtx {
@@ -10160,7 +10666,7 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
-    bool par = !MYRIAD_DISABLE_PAR && nb >= MYRIAD_PAR_MIN;
+    bool par = !MYRIAD_DISABLE_PAR && nb >= ::myriad::tuning::parMin();
     size_t C = mulKaraNeed(EL, EL) + 16;
     static const int pts[5] = {0, 1, -1, 2, 4};
     bool pm1neg = false;
@@ -10186,9 +10692,9 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
 static inline bool toom3EqWins(size_t n);
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
-    if (na >= MYRIAD_NTT_THRESH && tryNttNode(a, na, b, nb, r, false)) return;
-    if (na == nb && na >= MYRIAD_TOOM4_THRESH) { toom4MulA(a, na, b, r, sc); return; }
+    if (na <= ::myriad::tuning::karaThresh()) { mulRaw(a, na, b, nb, r); return; }
+    if (na >= ::myriad::tuning::nttThresh() && tryNttNode(a, na, b, nb, r, false)) return;
+    if (na == nb && na >= ::myriad::tuning::toom4Thresh()) { toom4MulA(a, na, b, r, sc); return; }
     if (na == nb && toom3EqWins(na)) { toom3MulA(a, na, b, r, sc); return; }
     if (na == nb) { karaEqA(a, b, na, r, sc); return; }
     if (toom3UnequalEligible(na, nb)) { toom3MulUnequalA(a, na, b, nb, r, sc); return; }
@@ -10232,11 +10738,11 @@ inline void sqrKaraParImpl(const u64 *a, size_t n, u64 *r, u64 *sc) {
     addInto(r + h, 2 * n - h, p1, 2 * m);
 }
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
-    if (n >= MYRIAD_NTT_THRESH && tryNttNode(a, n, a, n, r, true)) return;
-    if (n >= MYRIAD_TOOM4_THRESH) { toom4SqrA(a, n, r, sc); return; }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) { sqrKaraParImpl(a, n, r, sc); return; }
-    if (n >= MYRIAD_TOOM_THRESH) { toom3SqrA(a, n, r, sc); return; }
+    if (n <= ::myriad::tuning::sqrKaraThresh()) { sqrRaw(a, n, r); return; }
+    if (n >= ::myriad::tuning::nttThresh() && tryNttNode(a, n, a, n, r, true)) return;
+    if (n >= ::myriad::tuning::toom4Thresh()) { toom4SqrA(a, n, r, sc); return; }
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) { sqrKaraParImpl(a, n, r, sc); return; }
+    if (n >= ::myriad::tuning::toomThresh()) { toom3SqrA(a, n, r, sc); return; }
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
     u64 *p1 = sc;
@@ -10263,38 +10769,38 @@ inline GjVec &karaScratch() {
 // <=32-limb Karatsuba leaves); 430..530 loses because those children then
 // land on slower ~40-limb leaves.  Larger sizes use the normal threshold.
 static inline bool toom3EqWins(size_t n) {
-    if (n >= MYRIAD_TOOM_MUL_THRESH) return true;
+    if (n >= ::myriad::tuning::toomMulThresh()) return true;
     if (n >= 150 && n <= 190) return true;
     if (n >= 300 && n <= 380) return true;
-    if (n >= 450 && n < MYRIAD_TOOM_MUL_THRESH) return true;
+    if (n >= 450 && n < ::myriad::tuning::toomMulThresh()) return true;
     return false;
 }
 
 inline size_t mulKaraNeed(size_t na, size_t nb) {
     if (na > nb) std::swap(na, nb);
-    if (na <= MYRIAD_KARA_THRESH) return 0;
+    if (na <= ::myriad::tuning::karaThresh()) return 0;
     if (na == nb) {
-        if (na >= MYRIAD_TOOM4_THRESH) {
-            bool par = !MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX;
+        if (na >= ::myriad::tuning::toom4Thresh()) {
+            bool par = !MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::parMin() && na <= ::myriad::tuning::parMax();
             return toom4Need(na, false, par);
         }
         if (toom3EqWins(na)) {
             size_t t = (na + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-            if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_PAR_MIN && na <= MYRIAD_PAR_MAX) {
+            if (!MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::parMin() && na <= ::myriad::tuning::parMax()) {
                 size_t C = mulKaraNeed(EL, EL) + 16;
                 return 13 * W + 12 * EL + 5 * C + 64;
             }
             return 13 * W + 4 * EL + mulKaraNeed(EL, EL) + 64;
         }
         size_t h = na >> 1, t = na - h, m = t + 1;
-        if (!MYRIAD_DISABLE_PAR && na >= MYRIAD_KPAR_MIN && na <= MYRIAD_KPAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && na >= ::myriad::tuning::kparMin() && na <= ::myriad::tuning::kparMax()) {
             size_t m2 = na - h + 1;
             return (2 * m2 + 2) + 2 * m2 + 3 * (mulKaraNeed(m2, m2) + 16) + 64;
         }
         size_t cm = 0;
-        if (h > MYRIAD_KARA_THRESH) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
-        if (t > MYRIAD_KARA_THRESH) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
-        if (m > MYRIAD_KARA_THRESH) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
+        if (h > ::myriad::tuning::karaThresh()) { size_t c0 = mulKaraNeed(h, h); if (c0 > cm) cm = c0; }
+        if (t > ::myriad::tuning::karaThresh()) { size_t c1 = mulKaraNeed(t, t); if (c1 > cm) cm = c1; }
+        if (m > ::myriad::tuning::karaThresh()) { size_t c2 = mulKaraNeed(m, m); if (c2 > cm) cm = c2; }
         return (2 * m + 2) + 2 * m + cm + 64;
     }
     if (toom3UnequalEligible(na, nb)) return toom3UnequalNeed(na, nb);
@@ -10307,18 +10813,18 @@ inline size_t mulKaraNeed(size_t na, size_t nb) {
     return need;
 }
 inline size_t sqrKaraNeed(size_t n) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) return 0;
-    if (n >= MYRIAD_TOOM4_THRESH) {
-        bool par = !MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX;
+    if (n <= ::myriad::tuning::sqrKaraThresh()) return 0;
+    if (n >= ::myriad::tuning::toom4Thresh()) {
+        bool par = !MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax();
         return toom4Need(n, true, par);
     }
-    if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_KPAR_MIN && n <= MYRIAD_KPAR_MAX) {
+    if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::kparMin() && n <= ::myriad::tuning::kparMax()) {
         size_t h = n >> 1, t = n - h, m = t + 1;
         return (2 * m + 2) + m + 3 * (sqrKaraNeed(m) + 16) + 64;
     }
-    if (n >= MYRIAD_TOOM_THRESH) {
+    if (n >= ::myriad::tuning::toomThresh()) {
         size_t t = (n + 2) / 3, EL = t + 2, W = 2 * EL + 4;
-        if (!MYRIAD_DISABLE_PAR && n >= MYRIAD_PAR_MIN && n <= MYRIAD_PAR_MAX) {
+        if (!MYRIAD_DISABLE_PAR && n >= ::myriad::tuning::parMin() && n <= ::myriad::tuning::parMax()) {
             size_t C = sqrKaraNeed(EL) + 16;
             return 13 * W + 7 * EL + 5 * C + 64;
         }
@@ -10370,7 +10876,7 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
 }
 inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
-    if (na <= MYRIAD_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
+    if (na <= ::myriad::tuning::karaThresh()) { mulRaw(a, na, b, nb, r); return; }
     // 拆分后若小内核 130x131，则各块直接走该更小的等长 Karatsuba 路径。
     // 块长不等，分别用 memset/addInto 合并递归。
     if (nb > na && nb <= na + (na >> 2)) {
@@ -10406,7 +10912,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
 
 // 平方的 Karatsuba 版 (arena, 递归缓冲复用)
 inline void sqrKara(const u64 *a, size_t n, u64 *r) {
-    if (n <= MYRIAD_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
+    if (n <= ::myriad::tuning::sqrKaraThresh()) { sqrRaw(a, n, r); return; }
     size_t need = sqrKaraNeed(n);
     GjVec &sc = karaScratch();
     if (sc.size() < need) sc.resize(need, 0);
@@ -10993,7 +11499,7 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     ctx.A = &A; ctx.B = &B; ctx.square = square; ctx.n = n;
     ctx.mixed = mixed; ctx.m = m;
     ctx.C[0] = &C1; ctx.C[1] = &C2; ctx.C[2] = &C3;
-    bool usePar = !MYRIAD_DISABLE_PAR && (na + nb >= (size_t)MYRIAD_PAR_MIN);
+    bool usePar = !MYRIAD_DISABLE_PAR && (na + nb >= (size_t)::myriad::tuning::parMin());
     if (usePar) gjmul::spinPool().run(3, nttConvTask, &ctx);
     else { nttConvTask(0, &ctx); nttConvTask(1, &ctx); nttConvTask(2, &ctx); }
     X.resize(need);
@@ -11629,7 +12135,7 @@ static inline int fftChooseBits(size_t na, size_t nb) {
         size_t need = da + db - 1;
         size_t n = 1;
         while (n < need) n <<= 1;
-        if (n > (size_t)MYRIAD_FFT_MAX_N) continue;
+        if (n > (size_t)::myriad::tuning::fftMaxN()) continue;
         u64 maxCoeff = (((u64)1 << b) - 1) * (((u64)1 << b) - 1) * (u64)(da < db ? da : db);
         u64 kMaxCoeff = (n >= (size_t)262144) ? ((u64)1 << 48) : ((u64)1 << 49);
         if (maxCoeff > kMaxCoeff) continue;
@@ -12456,14 +12962,14 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
 // 32768, making FFT faster than Toom there.
 static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
-    if (lo < MYRIAD_FFT_THRESH) return false;
+    if (lo < ::myriad::tuning::fftThresh()) return false;
     int bits = fftChooseBits(na, nb);
     size_t da = (na * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t need = da + db - 1;
     size_t n = 1;
     while (n < need) n <<= 1;
-    if (n < 8192 || n > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (n < 8192 || n > (size_t)::myriad::tuning::fftMaxN()) return false;
     // Square FFT is not a fixed fraction of the general FFT cost: fftSqrRaw does
     // one M-point forward + one M-point inverse (no N-point forward), so its
     // fixed packing/unpacking share changes with N.  This table is measured
@@ -12502,7 +13008,7 @@ static bool fftMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb,
     size_t need = da + db - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)::myriad::tuning::fftMaxN()) return false;
     if (outCap < na + nb) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -12591,7 +13097,7 @@ static bool fftSqrRaw(const u64 *a, size_t na, u64 *out, size_t outCap) {
     size_t need = 2 * da - 1;
     size_t N = 1;
     while (N < need) N <<= 1;
-    if (N < 4 || N > (size_t)MYRIAD_FFT_MAX_N) return false;
+    if (N < 4 || N > (size_t)::myriad::tuning::fftMaxN()) return false;
     if (outCap < na + na) return false;
     int n = (int)N, M = (int)(N / 2);
     FftWorkHold hold;
@@ -12731,7 +13237,7 @@ inline int transformLen(size_t na, size_t nb) {
 inline bool autoWants(size_t na, size_t nb) {
     if (!usable()) return false;
     int n = transformLen(na, nb);
-    return n >= (int)MYRIAD_CUDA_MIN_LIMBS && n <= (1 << 21);
+    return n >= (int)::myriad::tuning::cudaMinLimbs() && n <= (1 << 21);
 }
 
 // 若 GPU 第一次乘法就 direct=true 时，可能快速关闭；Gpu::Mul 显式调用时覆盖
@@ -12786,19 +13292,19 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
         r.d.clear();
     }
 #endif
-    if (same && lo < MYRIAD_KARA_THRESH) {
+    if (same && lo < ::myriad::tuning::karaThresh()) {
         r.d.resize(na + nb);
         sqrRaw(a.d.data(), na, r.d.data());
-    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, true)) {
         r.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, r.d.data(), true);
     } else {
         r.d.assign(na + nb, 0);
         if (same) {
             gjmul::sqrKara(a.d.data(), na, r.d.data());
-        } else if (lo < MYRIAD_KARA_THRESH) {
+        } else if (lo < ::myriad::tuning::karaThresh()) {
             mulRaw(a.d.data(), na, b.d.data(), nb, r.d.data());
-        } else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false)) {
+        } else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false)) {
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, r.d.data(), false);
         } else {
             gjmul::mulKara(a.d.data(), na, b.d.data(), nb, r.d.data());
@@ -12995,17 +13501,17 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
         out.d.clear();
     }
 #endif
-    if (same && lo < MYRIAD_KARA_THRESH) {
+    if (same && lo < ::myriad::tuning::karaThresh()) {
         out.d.resize(na + nb);
         sqrRaw(a.d.data(), na, out.d.data());
-    } else if (same && lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, true)) {
+    } else if (same && lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, true)) {
         out.d.resize(na + nb);
         gjntt::nttMulRaw(a.d.data(), na, a.d.data(), na, out.d.data(), true);
     } else {
         out.d.assign(na + nb, 0);
         if (same) gjmul::sqrKara(a.d.data(), na, out.d.data());
-        else if (lo < MYRIAD_KARA_THRESH) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
-        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        else if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.d.data(), na, b.d.data(), nb, out.d.data());
+        else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.d.data(), na, b.d.data(), nb, out.d.data(), false);
         else gjmul::mulKara(a.d.data(), na, b.d.data(), nb, out.d.data());
     }
@@ -13611,9 +14117,6 @@ inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &
 }
 
 
-#ifndef MYRIAD_DIV_DC_MIN
-#define MYRIAD_DIV_DC_MIN 48
-#endif
 // ------------------------------------------------------------
 //  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb 实现
 //    前提: 除数的最高 limb 的 bit63 必须为 1 (规格化); 否则在调用者处先做移位规格化
@@ -13701,8 +14204,8 @@ inline GjVec vMulG(const GjVec &a, const GjVec &b) {
         if (gjfft::fftMulRaw(a.data(), na, b.data(), nb, r.data(), na + nb)) { trimG(r); return r; }
     }
 #endif
-    if (lo < MYRIAD_KARA_THRESH) mulRaw(a.data(), na, b.data(), nb, r.data());
-    else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+    if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.data(), na, b.data(), nb, r.data());
+    else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
         gjntt::nttMulRaw(a.data(), na, b.data(), nb, r.data(), false);
     else gjmul::mulKara(a.data(), na, b.data(), nb, r.data());
     trimG(r);
@@ -13819,10 +14322,7 @@ inline void knuthRawG(const GjVec &a, const GjVec &b,
     trimG(r);
 }
 
-#ifndef MYRIAD_BZ_BASE
-#define MYRIAD_BZ_BASE 131
-#endif
-static const size_t BZ_BASE = MYRIAD_BZ_BASE;
+static const size_t BZ_BASE = ::myriad::tuning::bzBase();
 
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R);
@@ -13973,12 +14473,12 @@ inline BzV bzMul(BzV a, BzV b, BzA &ar) {
     size_t lo = na < nb ? na : nb;
     bool done = false;
 #if MYRIAD_HAVE_FFT_AVX2
-    if (lo >= MYRIAD_KARA_THRESH && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
+    if (lo >= ::myriad::tuning::karaThresh() && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
         done = gjfft::fftMulRaw(a.p, na, b.p, nb, p, na + nb);
 #endif
     if (!done) {
-        if (lo < MYRIAD_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
-        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.p, na, b.p, nb, p);
+        else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.p, na, b.p, nb, p, false);
         else gjmul::mulKara(a.p, na, b.p, nb, p);
     }
@@ -14590,7 +15090,7 @@ inline void divmodAbs(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
         q.norm(); r.norm();
         return;
     }
-    if (b.d.size() >= MYRIAD_DIV_DC_MIN && a.d.size() >= b.d.size()) {
+    if (b.d.size() >= ::myriad::tuning::divDcMin() && a.d.size() >= b.d.size()) {
         gjdiv::divmodVecG(a.d, b.d, q.d, r.d);
         q.neg = false; r.neg = false;
         q.norm(); r.norm();
@@ -14686,15 +15186,9 @@ inline const BigInt &powChunks(size_t n) {
     return tmp;
 }
 inline void decRunPair(const std::function<void(int)> &f);
-#ifndef MYRIAD_PARSE_PAR_MIN_K
-#define MYRIAD_PARSE_PAR_MIN_K 10
-#endif
 // 递归缓存: ch 为 2^k 个 19 位块 (块高位在前, 最低块索引 0)
 inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
-#ifndef MYRIAD_PARSE_LEAF
-#define MYRIAD_PARSE_LEAF 6
-#endif
-    if (k <= MYRIAD_PARSE_LEAF) {
+    if (k <= ::myriad::tuning::parseLeaf()) {
         BigInt r;
         size_t n = (size_t)1 << k;
         for (size_t i = n; i-- > 0;) {
@@ -14705,7 +15199,7 @@ inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     }
     size_t half = (size_t)1 << (k - 1);
     bool usePar = false;
-    if (allowPar && k >= MYRIAD_PARSE_PAR_MIN_K) {
+    if (allowPar && k >= ::myriad::tuning::parseParMinK()) {
         size_t ext = 0;
         for (size_t i = (half << 1); i-- > half;) {
             if (ch[i]) { ext = i - half + 1; break; }
@@ -14861,17 +15355,11 @@ inline void decRunPair(const std::function<void(int)> &f) {
     slot.get().run(f);
 }
 inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = false) {
-#ifndef MYRIAD_DEC_LEAF
-#define MYRIAD_DEC_LEAF 20
-#endif
-#ifndef MYRIAD_DEC_PAR_MIN
-#define MYRIAD_DEC_PAR_MIN 160
-#endif
     if (x.d.empty()) {
         out.insert(out.end(), chunks, 0);
         return;
     }
-    if (chunks <= 3 || x.d.size() <= MYRIAD_DEC_LEAF) {
+    if (chunks <= ::myriad::tuning::decRecMinChunks() || x.d.size() <= ::myriad::tuning::decLeaf()) {
         GjVec cur(x.d.begin(), x.d.end());
         size_t got = 0;
         while (got < chunks && !cur.empty()) {
@@ -14895,7 +15383,7 @@ inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = fals
     }
     BigInt q, r;
     divmodAbs(x, pw, q, r);
-    if (allowPar && r.d.size() >= MYRIAD_DEC_PAR_MIN && q.d.size() >= MYRIAD_DEC_PAR_MIN &&
+    if (allowPar && r.d.size() >= ::myriad::tuning::decParMin() && q.d.size() >= ::myriad::tuning::decParMin() &&
         r.d.size() <= 2 * q.d.size() && q.d.size() <= 2 * r.d.size()) {
         GjVec oR, oQ;
         oR.reserve(lowN); oQ.reserve(highN);
@@ -16302,12 +16790,6 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
     return gEnd;
 }
 } // namespace leh
-#ifndef MYRIAD_EGCD_HALF_STOP
-#define MYRIAD_EGCD_HALF_STOP 192
-#endif
-#ifndef MYRIAD_EGCD_HALF_MIN
-#define MYRIAD_EGCD_HALF_MIN 2300
-#endif
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut);
 template<bool WANTY>
@@ -16322,7 +16804,7 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
     }
     {
         size_t mxh = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-        if (!a.neg && !b.neg && mxh >= MYRIAD_EGCD_HALF_MIN && mxh > (size_t)MYRIAD_EGCD_HALF_STOP)
+        if (!a.neg && !b.neg && mxh >= ::myriad::tuning::egcdHalfMin() && mxh > (size_t)::myriad::tuning::egcdHalfStop())
             return egcdHalf<WANTY>(a, b, xOut, yOut);
     }
     if (!a.neg && !b.neg) return egcdLehmerPos<WANTY>(a, b, xOut, yOut);
@@ -16588,7 +17070,7 @@ inline BigInt binMulGcd(const BigInt &a, const BigInt &b) {
             size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
             size_t need = da + db - 1, N = 1;
             while (N < need) N <<= 1;
-            if (N >= 4 && N <= (size_t)MYRIAD_FFT_MAX_N) {
+            if (N >= 4 && N <= (size_t)::myriad::tuning::fftMaxN()) {
                 double fftUs = N <= 8192 ? 82.0 : N <= 16384 ? 160.0 : N <= 32768 ? 330.0
                              : N <= 65536 ? 760.0 : 2300.0;
                 double est = 0;
@@ -16752,12 +17234,6 @@ inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     return Z;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
-#ifndef MYRIAD_EGCD_HALF_NUM
-#define MYRIAD_EGCD_HALF_NUM 52
-#endif
-#ifndef MYRIAD_EGCD_HALF_DEN
-#define MYRIAD_EGCD_HALF_DEN 100
-#endif
 // Extended GCD accelerated by recursive half-GCD matrices (large inputs).
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
@@ -16779,9 +17255,9 @@ inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &y
     size_t guard = 0;
     while (!Y.isZero() && ++guard < 20000) {
         size_t n = X.d.size();
-        if (n <= (size_t)MYRIAD_EGCD_HALF_STOP) break;
-        int target = (int)((n * MYRIAD_EGCD_HALF_NUM) / MYRIAD_EGCD_HALF_DEN);
-        if (target < (int)MYRIAD_EGCD_HALF_STOP) target = (int)MYRIAD_EGCD_HALF_STOP;
+        if (n <= (size_t)::myriad::tuning::egcdHalfStop()) break;
+        int target = (int)((n * ::myriad::tuning::egcdHalfNum()) / ::myriad::tuning::egcdHalfDen());
+        if (target < (int)::myriad::tuning::egcdHalfStop()) target = (int)::myriad::tuning::egcdHalfStop();
         BigInt c, d;
         BinHMat M = binHalfGcdT(X, Y, target, 0, nullptr, &c, &d);
         bool ok = !c.neg && !d.neg;
@@ -17007,12 +17483,6 @@ inline BinHMat binHalfGcdBase(const BigInt &a, const BigInt &b, int target) {
     }
     return M;
 }
-#ifndef MYRIAD_HGCD_BASE
-#define MYRIAD_HGCD_BASE 192
-#endif
-#ifndef MYRIAD_HGCD_ONE_STEP_MIN
-#define MYRIAD_HGCD_ONE_STEP_MIN 1950
-#endif
 inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) {
     // If both components of M*(x1,y1) fit in `highBound` limbs, where
     // (x1,y1) = floor((x,y)/B^sh), then M*(x,y) = M*(x1,y1)*B^sh +
@@ -17051,7 +17521,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
         return binHId();
     }
     int n = (int)a.d.size();
-    if (n <= MYRIAD_HGCD_BASE) {
+    if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         if (outBound || outC || outD) {
             BigInt oc = binHApplyR0(M, a, b), od = binHApplyR1(M, a, b);
@@ -17138,7 +17608,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
 inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
     if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return; }
     int n = (int)a.d.size();
-    if (n <= MYRIAD_HGCD_BASE) {
+    if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         outC = binHApplyR0(M, a, b); outD = binHApplyR1(M, a, b);
         if (outC.neg) outC.neg = false;
@@ -17190,19 +17660,12 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
     while (!b.isZero()) {
         int asize = (int)a.d.size();
         int bsize = (int)b.d.size();
-#ifndef MYRIAD_HGCD_FIXED_SWITCH
-#define MYRIAD_HGCD_FIXED_SWITCH 2190
-#endif
-        if (!halfDone && asize <= 2190) {
-            if (asize >= MYRIAD_HGCD_ONE_STEP_MIN) {
+        if (!halfDone && (size_t)asize <= ::myriad::tuning::hgcdFixedSwitch()) {
+            if (asize >= ::myriad::tuning::hgcdOneStepMin()) {
                 // 40k-scale: reduce to ~0.75*n, then fixed Lehmer tail.
                 // The old target ~n-1 only shaved ~7% off the operands while
                 // still paying full matrix apply cost; ~0.75*n balances the two.
-                #ifndef MYRIAD_HGCD_ONE_NUM
-#define MYRIAD_HGCD_ONE_NUM 3
-#define MYRIAD_HGCD_ONE_DEN 4
-#endif
-                int rt = (asize * MYRIAD_HGCD_ONE_NUM) / MYRIAD_HGCD_ONE_DEN;
+                int rt = (asize * ::myriad::tuning::hgcdOneNum()) / ::myriad::tuning::hgcdOneDen();
                 BigInt na, nb;
                 binHalfGcdTop(a, b, rt, na, nb, 0);
                 halfDone = true;
@@ -17215,9 +17678,9 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             }
             return gcdLehmerFixed<2200>(a, b);
         }
-        if (halfDone && asize <= 2190 && bsize <= 2190)
+        if (halfDone && (size_t)asize <= ::myriad::tuning::hgcdFixedSwitch() && (size_t)bsize <= ::myriad::tuning::hgcdFixedSwitch())
             return gcdLehmerFixed<2200>(a, b);
-        if (!halfDone && asize <= 4380) {
+        if (!halfDone && (size_t)asize <= ::myriad::tuning::gcdFixedMax()) {
             // 40k-80k digit range: keep the proven 3/5 target and
             // <=4380-limb Lehmer tail dispatch unchanged.
             int lt = (asize * 3) / 5;
@@ -17229,21 +17692,15 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             if (nb.isZero()) return absVal(na);
             if (cmpAbs(na, nb) < 0) std::swap(na, nb);
             if (nb.d.size() >= b.d.size()) { halfDone = false; plainDivStep(); continue; }
-            if (na.d.size() <= 2190 && nb.d.size() <= 2190) return gcdLehmerFixed<2200>(na, nb);
+            if (na.d.size() <= 2200 && nb.d.size() <= 2200) return gcdLehmerFixed<2200>(na, nb);
             return gcdLehmerFixed<4400>(na, nb);
         }
-        if (!halfDone && bsize <= MYRIAD_HGCD_FIXED_SWITCH) {
-            if (a.d.size() <= MYRIAD_HGCD_FIXED_SWITCH) return gcdLehmerFixed<2200>(a, b);
+        if (!halfDone && bsize <= ::myriad::tuning::hgcdFixedSwitch()) {
+            if (a.d.size() <= ::myriad::tuning::hgcdFixedSwitch()) return gcdLehmerFixed<2200>(a, b);
             plainDivStep();
             continue;
         }
-        #ifndef MYRIAD_HGCD_TARGET_NUM
-#define MYRIAD_HGCD_TARGET_NUM 54
-#endif
-        #ifndef MYRIAD_HGCD_TARGET_DEN
-#define MYRIAD_HGCD_TARGET_DEN 100
-#endif
-        int target = (asize * MYRIAD_HGCD_TARGET_NUM) / MYRIAD_HGCD_TARGET_DEN;
+        int target = (asize * ::myriad::tuning::hgcdTargetNum()) / ::myriad::tuning::hgcdTargetDen();
         if (target < 64) target = 64;
         BigInt na, nb;
         binHalfGcdTop(a, b, target, na, nb, 0);
@@ -17264,10 +17721,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
 }
 inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-#ifndef MYRIAD_GCD_FIXED_MAX
-#define MYRIAD_GCD_FIXED_MAX 4380
-#endif
-    if (mx <= MYRIAD_GCD_FIXED_MAX) {
+    if (mx <= ::myriad::tuning::gcdFixedMax()) {
         if (mx <= 1096) return gcdLehmerFixed<1100>(a, b);
         if (mx <= 2190) return gcdLehmerFixed<2200>(a, b);
         if (mx <= 4380) return gcdHalf(a, b);
@@ -27954,7 +28408,8 @@ public:
 
     WorkerPool() : job(nullptr), nt(1), pending(0), gen(0), stop(false) {
         int n = gjThreadTarget();
-        if (n > 16) n = 16;
+        int cap = ::myriad::tuning::maxThreads();
+        if (n > cap) n = cap;
         // 一个任务一个线程处理, 避免创建全部
         for (int t = 1; t < n; t++) ws.emplace_back([this, t]() { workerLoop(t); });
     }
@@ -28926,7 +29381,7 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     if (q) myriad_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
     GjVec Qv, Rv;
     gjdiv::BzV Qb{nullptr, 0}, Rb{nullptr, 0};
-    bool rawQ = (h <= MYRIAD_BZ_BASE);
+    bool rawQ = (h <= ::myriad::tuning::bzBase());
     if (rawQ) gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
     else sqrtDivRaw(np + l, n, sp + l, h, Qv, Rv);
     const u64 *qp = rawQ ? Qb.p : Qv.data();
@@ -29011,7 +29466,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     if (nbB > 48) approxOk = (nbB >= 3) && gjdiv::divVecApproxRaw(np + l, naA, sp + l, nbB, Qv, &guard);
     if (approxOk) {
         qp = Qv.data(); qn = Qv.size();
-    } else if (nbB <= MYRIAD_BZ_BASE) {
+    } else if (nbB <= ::myriad::tuning::bzBase()) {
         gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
         qp = Qb.p; qn = Qb.n;
         for (size_t i = 0; i < h; i++) np[l + i] = (i < Rb.n) ? Rb.p[i] : 0;
@@ -30136,7 +30591,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
     int m = (int)(A.size() < B.size() ? A.size() : B.size());
     if (m <= 0) return -1;
     out.resize((size_t)m);
-    int chunk = (maxJobs > 0) ? maxJobs : MYRIAD_CUDA_BATCH_MAX;
+    int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
     if (chunk < 1) chunk = 1;
     if (chunk > 64) chunk = 64;
     const bool gpu = gpu_detail::deviceOk();
@@ -31038,7 +31493,7 @@ inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long 
 // ------------------------------------------------------------
 // 固定容量十进制分块工具：base 10^8，用于 BigFloat 小精度快路径。
 namespace gjbfdec {
-const int DC_MAX = 56;
+const int DC_MAX = MYRIAD_BFDEC_DC_MAX;
 typedef uint32_t dc_t;
 const uint64_t DC_BASE = 100000000ULL;
 const uint64_t dcP10[8] = {
@@ -31458,7 +31913,7 @@ uint64_t calcDecKey() const {
         return h;
     }
     bool buildDecCache() const {
-        if (prec < 1 || prec > 200) return false;
+        if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
         if (sig.isZero()) { dcn = 0; return true; }
         GjVec tmp = sig.d;
         int n = 0;
@@ -31477,7 +31932,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool ensureDecCache() const {
-        if (prec < 1 || prec > 200) return false;
+        if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
         uint64_t k = calcDecKey();
         if (dcReady && dcKey == k) return true;
         if (!buildDecCache()) { dcReady = false; return false; }
@@ -31512,13 +31967,13 @@ uint64_t calcDecKey() const {
         dcKey = calcDecKey(); dcReady = true;
     }
     bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], B[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
         int na = 0, nb = 0, nc = 0;
         long long ea = exp10, eb = b.exp10;
         long long diff = ea >= eb ? ea - eb : eb - ea;
-        if (diff > 420) return false;
+        if (diff > ::myriad::tuning::bfdecExpDiffMax()) return false;
         if (ea >= eb) {
             if (!gjtypes::gjbfdec::dcScale10(dc, dcn, diff, A, na)) return false;
             nb = b.dcn; for (int i = 0; i < nb; i++) B[i] = b.dc[i];
@@ -31553,7 +32008,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastMul(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t C[gjtypes::gjbfdec::DC_MAX]; int nc = 0;
         if (!gjtypes::gjbfdec::dcMul(dc, dcn, b.dc, b.dcn, C, nc)) return false;
@@ -31565,7 +32020,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastDiv(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > 200 || b.prec > 200 || p > 120) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecDivPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         if (dcn == 0 || b.dcn == 0) return false;
         int da = gjtypes::gjbfdec::dcDigits(dc, dcn), db = gjtypes::gjbfdec::dcDigits(b.dc, b.dcn);

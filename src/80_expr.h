@@ -354,7 +354,7 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     if (q) myriad_sub_n(np + 2 * l, np + 2 * l, sp + l, h);
     GjVec Qv, Rv;
     gjdiv::BzV Qb{nullptr, 0}, Rb{nullptr, 0};
-    bool rawQ = (h <= MYRIAD_BZ_BASE);
+    bool rawQ = (h <= ::myriad::tuning::bzBase());
     if (rawQ) gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
     else sqrtDivRaw(np + l, n, sp + l, h, Qv, Rv);
     const u64 *qp = rawQ ? Qb.p : Qv.data();
@@ -439,7 +439,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     if (nbB > 48) approxOk = (nbB >= 3) && gjdiv::divVecApproxRaw(np + l, naA, sp + l, nbB, Qv, &guard);
     if (approxOk) {
         qp = Qv.data(); qn = Qv.size();
-    } else if (nbB <= MYRIAD_BZ_BASE) {
+    } else if (nbB <= ::myriad::tuning::bzBase()) {
         gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
         qp = Qb.p; qn = Qb.n;
         for (size_t i = 0; i < h; i++) np[l + i] = (i < Rb.n) ? Rb.p[i] : 0;

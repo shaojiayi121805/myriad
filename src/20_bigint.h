@@ -464,7 +464,7 @@ inline BigInt shlBits(const BigInt &a, size_t s) {
         if (oldn) std::memcpy(r.d.data() + ws, a.d.data(), oldn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (oldn >= MYRIAD_SSE2_MIN) myriad_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
+        if (oldn >= ::myriad::tuning::sse2Min()) myriad_shl_bits_fast(r.d.data() + ws, a.d.data(), oldn, bs);
         else
 #endif
         {
@@ -494,7 +494,7 @@ inline BigInt shrBits(const BigInt &a, size_t s) {
         if (newn) std::memcpy(r.d.data(), a.d.data() + ws, newn * sizeof(u64));
     } else {
 #if GJ_WIN64_GNU_ASM
-        if (newn >= MYRIAD_SSE2_MIN) myriad_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
+        if (newn >= ::myriad::tuning::sse2Min()) myriad_shr_bits_fast(r.d.data(), a.d.data() + ws, newn, bs);
         else
 #endif
         {

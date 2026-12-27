@@ -62,7 +62,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
     int m = (int)(A.size() < B.size() ? A.size() : B.size());
     if (m <= 0) return -1;
     out.resize((size_t)m);
-    int chunk = (maxJobs > 0) ? maxJobs : MYRIAD_CUDA_BATCH_MAX;
+    int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
     if (chunk < 1) chunk = 1;
     if (chunk > 64) chunk = 64;
     const bool gpu = gpu_detail::deviceOk();

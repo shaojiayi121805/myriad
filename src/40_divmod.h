@@ -592,9 +592,6 @@ inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &
 }
 
 
-#ifndef MYRIAD_DIV_DC_MIN
-#define MYRIAD_DIV_DC_MIN 48
-#endif
 // ------------------------------------------------------------
 //  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb 实现
 //    前提: 除数的最高 limb 的 bit63 必须为 1 (规格化); 否则在调用者处先做移位规格化
@@ -682,8 +679,8 @@ inline GjVec vMulG(const GjVec &a, const GjVec &b) {
         if (gjfft::fftMulRaw(a.data(), na, b.data(), nb, r.data(), na + nb)) { trimG(r); return r; }
     }
 #endif
-    if (lo < MYRIAD_KARA_THRESH) mulRaw(a.data(), na, b.data(), nb, r.data());
-    else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+    if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.data(), na, b.data(), nb, r.data());
+    else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
         gjntt::nttMulRaw(a.data(), na, b.data(), nb, r.data(), false);
     else gjmul::mulKara(a.data(), na, b.data(), nb, r.data());
     trimG(r);
@@ -800,10 +797,7 @@ inline void knuthRawG(const GjVec &a, const GjVec &b,
     trimG(r);
 }
 
-#ifndef MYRIAD_BZ_BASE
-#define MYRIAD_BZ_BASE 131
-#endif
-static const size_t BZ_BASE = MYRIAD_BZ_BASE;
+static const size_t BZ_BASE = ::myriad::tuning::bzBase();
 
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R);
@@ -954,12 +948,12 @@ inline BzV bzMul(BzV a, BzV b, BzA &ar) {
     size_t lo = na < nb ? na : nb;
     bool done = false;
 #if MYRIAD_HAVE_FFT_AVX2
-    if (lo >= MYRIAD_KARA_THRESH && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
+    if (lo >= ::myriad::tuning::karaThresh() && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
         done = gjfft::fftMulRaw(a.p, na, b.p, nb, p, na + nb);
 #endif
     if (!done) {
-        if (lo < MYRIAD_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
-        else if (lo >= MYRIAD_NTT_THRESH && gjntt::nttWins(na, nb, false))
+        if (lo < ::myriad::tuning::karaThresh()) mulRaw(a.p, na, b.p, nb, p);
+        else if (lo >= ::myriad::tuning::nttThresh() && gjntt::nttWins(na, nb, false))
             gjntt::nttMulRaw(a.p, na, b.p, nb, p, false);
         else gjmul::mulKara(a.p, na, b.p, nb, p);
     }
@@ -1571,7 +1565,7 @@ inline void divmodAbs(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
         q.norm(); r.norm();
         return;
     }
-    if (b.d.size() >= MYRIAD_DIV_DC_MIN && a.d.size() >= b.d.size()) {
+    if (b.d.size() >= ::myriad::tuning::divDcMin() && a.d.size() >= b.d.size()) {
         gjdiv::divmodVecG(a.d, b.d, q.d, r.d);
         q.neg = false; r.neg = false;
         q.norm(); r.norm();

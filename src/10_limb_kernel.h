@@ -310,16 +310,6 @@ extern "C" int myriad_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *
 // 所有 SIMD 核以 __attribute__((target(...))) 单独编译，基线代码不抬 ISA。
 // 返回值 ~0ULL 表示块内出现进位/借位传播候选，分派器回退到下一层（安全）。
 // ============================================================
-static const size_t MYRIAD_SSE2_MIN = 64;        // 实测 SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用
-static const size_t MYRIAD_AVX2_MIN = 1024;      // 实测 n<=512 与标量往返，n>=1024 起稳定胜出
-static const size_t MYRIAD_AVX512_MIN = 256;     // 未在真实 AVX512 机实测（待验），保守阈值
-static const size_t MYRIAD_XOR_SSE2_MIN = 32;
-static const size_t MYRIAD_XOR_AVX1_MIN = 32;
-static const size_t MYRIAD_XOR_AVX2_MIN = 64;
-static const size_t MYRIAD_XOR_AVX512_MIN = 64;
-static const size_t MYRIAD_SHIFT_SSE2_MIN = 64;
-static const size_t MYRIAD_SHIFT_AVX2_MIN = 1024;
-static const size_t MYRIAD_SHIFT_AVX512_MIN = 256;
 
 static inline u64 myriad_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
@@ -663,40 +653,40 @@ struct MyriadBinShiftDesc { int backend; const char *name; size_t minLimbs; Myri
 
 static const MyriadBinAddSubDesc GJ_ADD_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_add_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_add_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_add_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::avx512Min(), myriad_add_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_add_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_add_n_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_add_n},
 };
 static const MyriadBinAddSubDesc GJ_SUB_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_AVX512_MIN, myriad_sub_n_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_AVX2_MIN,   myriad_sub_n_avx2_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_SSE2_MIN,   myriad_sub_n_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::avx512Min(), myriad_sub_n_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::avx2Min(),   myriad_sub_n_avx2_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::sse2Min(),   myriad_sub_n_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                myriad_scalar_sub_n},
 };
 static const MyriadBinXorDesc GJ_XOR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_XOR_AVX512_MIN, myriad_xor_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_XOR_AVX2_MIN,   myriad_xor_avx2_core},
-    {gjcpu::BE_AVX1,   "avx1",   MYRIAD_XOR_AVX1_MIN,   myriad_xor_avx1_core},
-    {gjcpu::BE_SSE2,   "sse2",   MYRIAD_XOR_SSE2_MIN,   myriad_xor_sse2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::xorAvx512Min(), myriad_xor_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::xorAvx2Min(),   myriad_xor_avx2_core},
+    {gjcpu::BE_AVX1,   "avx1",   ::myriad::tuning::xorAvx1Min(),   myriad_xor_avx1_core},
+    {gjcpu::BE_SSE2,   "sse2",   ::myriad::tuning::xorSse2Min(),   myriad_xor_sse2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                    myriad_scalar_xor_bits},
 };
 static const MyriadBinShiftDesc GJ_SHL_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shl_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shl_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shl_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shl_bits_avx2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shl_bits},
 };
 static const MyriadBinShiftDesc GJ_SHR_TABLE[] = {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
-    {gjcpu::BE_AVX512, "avx512", MYRIAD_SHIFT_AVX512_MIN, myriad_shr_bits_avx512_core},
-    {gjcpu::BE_AVX2,   "avx2",   MYRIAD_SHIFT_AVX2_MIN,   myriad_shr_bits_avx2_core},
+    {gjcpu::BE_AVX512, "avx512", ::myriad::tuning::shiftAvx512Min(), myriad_shr_bits_avx512_core},
+    {gjcpu::BE_AVX2,   "avx2",   ::myriad::tuning::shiftAvx2Min(),   myriad_shr_bits_avx2_core},
 #endif
     {gjcpu::BE_SCALAR, "scalar", 0,                      myriad_scalar_shr_bits},
 };
@@ -742,7 +732,7 @@ static inline u64 myriad_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_add_n(r, a, b, n);
     return myriad_add_n(r, a, b, n);
 #else
-    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_add_n(r, a, b, n);
+    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_add_n(r, a, b, n);
     // SIMD 核在进位传播回退时会先写 r 再重算；r 与输入完全重合时直接走标量，避免重算读到已改写的输入。
     if (r == a || r == b) return myriad_scalar_add_n(r, a, b, n);
     const int be = gjcpu::activeBackend();
@@ -760,7 +750,7 @@ static inline u64 myriad_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     if (n <= 4) return myriad_small_sub_n(r, a, b, n);
     return myriad_sub_n(r, a, b, n);
 #else
-    if (n <= MYRIAD_SSE2_MIN) return myriad_scalar_sub_n(r, a, b, n);
+    if (n <= ::myriad::tuning::sse2Min()) return myriad_scalar_sub_n(r, a, b, n);
     // 同上：SIMD 核回退前可能已写 r，输出与输入完全同址时直接走标量。
     if (r == a || r == b) return myriad_scalar_sub_n(r, a, b, n);
     const int be = gjcpu::activeBackend();

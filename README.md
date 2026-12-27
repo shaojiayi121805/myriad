@@ -17,10 +17,10 @@ Myriad（万象）是一个用 C++11 编写的任意精度大数单头文件库�
 - **进制与解析**：`ToBase` / `FromBase` 支持 2–36 进制；`ParseAuto` / `FromAuto` 识别 `0b` / `0x` / `0o` 前缀；`EvalStr` / `EvalFrac` 提供表达式求值（支持 `+ - * / % ^`、后缀 `!` 以及 `gcd`、`lcm`、`fac`、`comb`、`isqrt`、`isprime` 等函数，详见 [docs/API.md](docs/API.md)）。
 - **大数算法与并行**：
   - 乘法按规模使用基础算法、Karatsuba、Toom-3、AVX2 double-FFT 与多素数 NTT 等路径。
-  - 默认启用线程池并行，可通过编译宏 `MYRIAD_DISABLE_PAR=1` 关闭；运行期环境变量 `MYRIAD_THREADS` 可限制线程数（不大于硬件并发数）。
+  - 默认启用线程池并行（线程池上限默认 `min(硬件并发, 64)`，可用环境变量 `MYRIAD_MAX_THREADS` 覆盖）；可通过编译宏 `MYRIAD_DISABLE_PAR=1` 关闭；运行期环境变量 `MYRIAD_THREADS` 可限制线程数（不大于硬件并发数），单线程时自动提高并行阈值。
   - 并行只对部分任务有实测收益，小任务可能因调度开销变慢，详见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 - **可选 CUDA 后端**（`myriad_cuda.cu`）：只负责大整数乘法/平方（及批量乘法），使用 3 素数 NTT + Garner CRT；**默认关闭**，需要 `-DMYRIAD_ENABLE_CUDA=1` 编译并链接 CUDA 源文件，再在运行期调用 `myriad::Gpu::Enable()`。未使用 Tensor Core、INT8 或 FP16。
-- **实验性十进制内核**：`-DGJ_DECIMAL_KERNEL=1` 可切换到早期的 base 10^9 十进制整数实现。该路径只覆盖部分 `BigInt` 接口，不提供 `BigRat` / `BigFloat`，也未纳入本次默认内核的测试与性能基准，日常使用请保持默认值 `0`。
+- **运行期后端选择与阈值覆盖**：x86-64 上按 CPUID/XGETBV 自动选择最高可用后端（`scalar` / `sse2` / `avx1` / `avx2` / `avx512`），可用 `MYRIAD_FORCE_BACKEND`（兼容旧名 `GJ_FORCE_BACKEND`）强制指定，不支持的目标会安全回退；其他架构（含 ARM64）当前走标量 C++ 路径，尚无 NEON/SVE 专用内核。算法阈值集中在 `config/myriad_thresholds.h`，可在运行期用同名环境变量覆盖，详见下文“运行期自适应与阈值覆盖”。
 
 ## 快速开始
 
@@ -44,6 +44,16 @@ a mod 97 = 52
 
 更多接口说明见 [docs/API.md](docs/API.md)。
 
+## 运行期自适应与阈值覆盖
+
+Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
+
+- **指令集后端自动选择**：x86-64 首次使用时执行 CPUID/XGETBV，选择 `scalar` / `sse2` / `avx1` / `avx2` / `avx512` 中实际可用的最高后端；SIMD 核与标量核共用同一套正确性测试。可用 `MYRIAD_FORCE_BACKEND` 强制降级（`scalar|sse2|avx1|avx2|avx512`），不支持的请求会回退到实际最高可用后端；旧变量名 `GJ_FORCE_BACKEND` 仍兼容。
+- **阈值集中与运行期覆盖**：`config/myriad_thresholds.h` 保存编译期默认值，生成单头时内联进 `myriad.h`；`myriad::tuning` 在首次使用时读取一次同名环境变量并缓存，调用点通过 `myriad::tuning::xxx()` 读取，不再直接写死。例如 `MYRIAD_NTT_THRESH=4096`、`MYRIAD_SSE2_MIN=48`、`MYRIAD_KARA_THRESH=48`、`MYRIAD_CUDA_MIN_LIMBS=8192`、`MYRIAD_CUDA_BATCH_MAX=32`。
+- **线程数与单线程自适应**：`MYRIAD_THREADS` 限制参与运算的线程数（不超过硬件并发数）；`MYRIAD_MAX_THREADS` 控制线程池上限（默认 `min(硬件并发, 64)`）。当可用线程数为 1 且未显式覆盖并行阈值时，并行阈值自动提高到极大值，避免无收益的线程池调度；显式环境变量优先。
+- **CUDA 后端**：当前只实现 NVIDIA CUDA（大整数乘法/平方），运行期探测设备计算能力、SM 数、显存与 cooperative launch/occupancy，并在 cooperative 启动失败时回退分阶段 NTT；自动分流阈值 `MYRIAD_CUDA_MIN_LIMBS` 与批量默认分批 `MYRIAD_CUDA_BATCH_MAX` 可在运行期覆盖。未测试其他 GPU 厂商或型号，不能据此推断其表现。
+- **诚实边界**：自动选择只覆盖“当前已实现的内核 + 运行期阈值/线程自适应”，不做启动基准测试，也不宣称对其他 CPU/GPU 已经最优；CI 的强制后端矩阵验证的是分派与回退逻辑，不等于在对应硬件上的性能实测（GitHub 托管 runner 的 CPU 型号不固定，本机 i5-12600KF 无 AVX-512）。ARM64 作业目前为非阻断编译/冒烟验证。
+
 ## 测试与数据现状
 
 本次发布前，统一主头文件（默认内核）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1` 下重新编译并运行了以下测试，全部通过，原始日志在 [`tests/logs/`](tests/logs/)：
@@ -58,7 +68,7 @@ a mod 97 = 52
 | `tests/verify_fft.cpp` | `total=78 fail=0` |
 | `tests/verify_radix.cpp` | `total=840 fail=0` |
 
-此外，冒烟验证了：默认并行构建的 `test_basic` 通过；`-DGJ_DISABLE_WIN_ASM=1` 构建的 `test_basic` 通过；`quickstart.cpp` 编译并运行通过。`-DGJ_DECIMAL_KERNEL=1` 可编译简单 `BigInt` 程序，但因其接口是默认内核的子集，`test_basic.cpp` 会因缺少 `addSmallInPlace` / `toHex` 而编译失败，这属于该实验路径的已知限制，未计入上表。
+此外，冒烟验证了：默认并行构建的 `test_basic` 通过；`-DGJ_DISABLE_WIN_ASM=1` 构建的 `test_basic` 通过；`quickstart.cpp` 编译并运行通过；新增 `tests/test_dispatch.cpp` 在 `MYRIAD_FORCE_BACKEND=auto/scalar/sse2/avx1/avx2/avx512` 矩阵下的运行期后端分派、阈值环境变量覆盖与单线程自适应检查全部通过（本机 i5-12600KF 无 AVX-512，强制 `avx512` 按设计回退到 `avx2`，不代表在 AVX-512 硬件上实测）。本机日志见 `tests/logs/adaptive_dispatch_local_20261227.log`。
 
 ## 性能数据（摘要）
 
@@ -87,7 +97,7 @@ a mod 97 = 52
 
 结论：只有 `mul_20k`、`sqr_20k`、`mul_100k`、`sqr_100k` 基本与 GMP 同级或略快；`divmod`、`egcd`、`modinv`、`toBase36` 仍落后超过 20%，`parseBase36` 波动较大，不记为稳定达标。
 
-### CPU 线程池（默认 16 逻辑线程，对比单线程 GMP）
+### CPU 线程池（测试时为 16 逻辑线程，对比单线程 GMP）
 
 仅有 3 项有实测收益：`divmod_100k_50k` 461.60 µs vs GMP 726.73 µs（0.635×，并行加速 1.80×）、`fac_100000` 4767.42 µs vs 5007.92 µs（0.952×，1.16×）、`parseBase36_20k` 91.57 µs vs 91.96 µs（0.996×，1.28×）。其余项目大多退化或无收益，例如 `mul_20k` 为 76.98 µs（加速 0.90×）、`toBase36_20k` 为 256.73 µs（加速 0.92×）。
 
@@ -123,7 +133,10 @@ a mod 97 = 52
 
 | 路径 | 说明 |
 |---|---|
-| `myriad.h` | 主头文件，命名空间 `myriad`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具，以及可选的实验性十进制内核。 |
+| `myriad.h` | 生成后的单头文件，命名空间 `myriad`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具。请勿手改，编辑 `src/` 后运行脚本重新生成。 |
+| `src/`、`scripts/build_single_header.py` | 单头文件的模块化源码（含 `src/05_tuning.h` 运行期自适应层）与生成/校验脚本。 |
+| `config/myriad_thresholds.h` | 算法切换阈值集中配置（编译期默认值；运行期可由同名环境变量覆盖）。 |
+| `.github/workflows/ci.yml` | GitHub Actions CI：Linux GCC/Clang、ASan+UBSan、Windows MinGW、macOS、非阻断 ARM64，以及强制后端/阈值覆盖矩阵。 |
 | `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用。 |
 | `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
 | `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
@@ -135,12 +148,13 @@ a mod 97 = 52
 
 ## 已知限制与未达标项
 
-- 个人实验项目，未做完整的生产级稳定性、跨平台与 sanitizer 矩阵验证；早期原型模块已归档到 `archive/prototypes` 分支，主分支不再包含，其开发阶段记录以归档分支为准。
+- 个人实验项目，未做长期生产级稳定性验证；CI 已配置 Linux GCC/Clang、ASan+UBSan、Windows MinGW、macOS 与非阻断 ARM64 作业，最新通过情况以仓库 Actions 页为准，本机主要在 Windows x64 MinGW 上验证。早期原型模块已归档到 `archive/prototypes` 分支，主分支不再包含，其开发阶段记录以归档分支为准。
 - 单核 `divmod`、`egcd`、`modinv`、`toBase36` 仍慢于 GMP 超过 20%；中档 125–1298 limb 乘法/平方探针噪声较大，部分点差距明显，只作量级参考。
 - 线程池仅 `divmod` / `fac` / `parseBase36` 有实测收益，其余项目多数退化或无收益。
 - `BigFloat` 不提供 NaN / Infinity 特殊值；除零、非法格式和指数越界会抛出标准异常；结果精度取两操作数 `prec` 的较大值，舍入为“恰好一半时远离零”。
 - GPU 后端只覆盖乘法/平方；2 万位单次延迟不赢单核 GMP，批量吞吐偏弱，且存在一次未复现的边缘对拍失败记录。
-- `GJ_DECIMAL_KERNEL=1` 是早期实验路径，接口不完整，不能与默认内核的三类型接口等价使用。
+- 运行期自适应目前限于：x86-64 指令集选择、单线程自动关闭并行分派、线程池上限跟随硬件并发，以及集中阈值/环境变量覆盖；没有自动基准搜索，也没有非 x86 专用 SIMD 内核（ARM64 等走标量 C++ 路径，CI 仅做非阻断编译/冒烟）。
+- 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA，且自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优。
 - GMP 对照基线的样本数未达预设目标（每项 39–46 个，目标 ≥300），因此所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
 
 ## 许可证

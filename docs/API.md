@@ -6,7 +6,7 @@
 g++ -O2 -std=c++11 -I . your.cpp -o your
 ```
 
-> 说明：本文件描述默认内核（`GJ_DECIMAL_KERNEL=0`）的公开接口。`myriad.h` 内部保留了较多历史别名与兼容包装，下面只列出主要且已与实现核对过的入口；未列出的内部函数不属于稳定接口。
+> 说明：本文件描述当前默认二进制内核的公开接口（早期实验性十进制内核已从主分支移除）。`myriad.h` 内部保留了较多历史别名与兼容包装，下面只列出主要且已与实现核对过的入口；未列出的内部函数不属于稳定接口。
 
 ## 1. `BigInt`：任意精度整数
 
@@ -230,14 +230,20 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 
 | 宏/环境变量 | 默认 | 说明 |
 |---|---|---|
-| `GJ_DECIMAL_KERNEL` | `0` | 置 1 启用实验性 base 10^9 十进制内核；只覆盖部分 `BigInt` 接口，不含 `BigRat` / `BigFloat`，未纳入本次测试与基准 |
 | `GJ_AUTO_BASE_DETECT` | `1` | `ParseAuto` / `FromAuto` 是否自动识别 `0b` / `0x` / `0o` 前缀 |
 | `MYRIAD_DISABLE_PAR` | `0` | 置 1 关闭默认线程池，所有运算走单线程路径 |
 | `GJ_DISABLE_WIN_ASM` | 未定义 | 在 Windows x86-64 上禁用 GNU 内联汇编加速路径，回退 C++ 实现 |
 | `GJ_ENABLE_EXTENDED` | `1` | 控制扩展接口（如 `egcd` / `modInverse` / 素性测试等）是否参与编译；关闭裁剪可减小体积，未做本次全覆盖测试 |
 | `MYRIAD_ENABLE_CUDA` | `0` | 是否编译 CUDA 接口（还需链接 `myriad_cuda.cu`） |
-| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | GPU 自动分流阈值 |
-| `MYRIAD_CUDA_BATCH_MAX` | `32` | GPU 批量接口默认分批上限 |
+| `MYRIAD_FORCE_BACKEND` | `auto` | x86-64 强制后端：`scalar` / `sse2` / `avx1` / `avx2` / `avx512`；不支持的目标安全回退到实际最高可用后端；旧名 `GJ_FORCE_BACKEND` 兼容 |
+| `MYRIAD_THREADS` | 硬件并发数 | 参与运算的线程数上限（`<=0` 或未设置取硬件并发，超过硬件并发被截断） |
+| `MYRIAD_MAX_THREADS` | `min(硬件并发, 64)` | 线程池线程数上限（1–256）；旧代码硬编码 16 的限制已移除 |
+| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | GPU 自动分流阈值（运行期可覆盖） |
+| `MYRIAD_CUDA_BATCH_MAX` | `32` | GPU 批量接口默认分批上限（运行期可覆盖） |
+
+除上表外，`config/myriad_thresholds.h` 中的每个 `MYRIAD_*` 阈值宏都可用同名环境变量在运行期覆盖（首次使用时读取并缓存）；`GJ_*` 历史阈值宏保留同名环境变量兼容。单线程（`MYRIAD_THREADS=1` 或硬件并发为 1）且未显式设置并行阈值环境变量时，`MYRIAD_PAR_MIN`、`MYRIAD_KPAR_MIN`、`MYRIAD_PARSE_PAR_MIN_K`、`MYRIAD_DEC_PAR_MIN` 自动提高到极大值以关闭并行分派。完整阈值清单与默认值见 `config/myriad_thresholds.h` 与 `src/05_tuning.h`。
+
+注意：当前只为 x86-64 编写了 SIMD 内核；ARM64 等其他架构走标量 C++ 路径，由编译器自动向量化，不提供 NEON/SVE 专用内核。
 | `MYRIAD_THREADS`（环境变量） | 未设置 | 限制线程池目标线程数（`<=0` 或未设置用硬件并发，超过硬件并发时截断） |
 
 > 注：`GJ_ENABLE_EXTENDED=0` 的裁剪编译在项目历史待办中曾被记录为存在问题，本次发布没有对裁剪组合逐项验证；遇到编译错误请优先保持默认值。

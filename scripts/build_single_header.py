@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MODULES = [
+    "05_tuning.h",
     "10_limb_kernel.h",
     "20_bigint.h",
     "30_mul_schoolbook_asm.h",
@@ -37,7 +38,12 @@ def _read(rel: str) -> str:
 
 
 def build() -> str:
-    chunks = [_read("src/00_prelude.h")]
+    prelude = _read("src/00_prelude.h")
+    marker = '#include "../config/myriad_thresholds.h"'
+    if marker not in prelude:
+        raise SystemExit("missing threshold config marker in src/00_prelude.h")
+    prelude = prelude.replace(marker, _read("config/myriad_thresholds.h"), 1)
+    chunks = [prelude]
     for name in MODULES:
         body = _read("src/" + name)
         chunks.append("namespace myriad {\n\n" + body + "\n\n} // namespace myriad")

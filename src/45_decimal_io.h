@@ -51,15 +51,9 @@ inline const BigInt &powChunks(size_t n) {
     return tmp;
 }
 inline void decRunPair(const std::function<void(int)> &f);
-#ifndef MYRIAD_PARSE_PAR_MIN_K
-#define MYRIAD_PARSE_PAR_MIN_K 10
-#endif
 // 递归缓存: ch 为 2^k 个 19 位块 (块高位在前, 最低块索引 0)
 inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
-#ifndef MYRIAD_PARSE_LEAF
-#define MYRIAD_PARSE_LEAF 6
-#endif
-    if (k <= MYRIAD_PARSE_LEAF) {
+    if (k <= ::myriad::tuning::parseLeaf()) {
         BigInt r;
         size_t n = (size_t)1 << k;
         for (size_t i = n; i-- > 0;) {
@@ -70,7 +64,7 @@ inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     }
     size_t half = (size_t)1 << (k - 1);
     bool usePar = false;
-    if (allowPar && k >= MYRIAD_PARSE_PAR_MIN_K) {
+    if (allowPar && k >= ::myriad::tuning::parseParMinK()) {
         size_t ext = 0;
         for (size_t i = (half << 1); i-- > half;) {
             if (ch[i]) { ext = i - half + 1; break; }
@@ -226,17 +220,11 @@ inline void decRunPair(const std::function<void(int)> &f) {
     slot.get().run(f);
 }
 inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = false) {
-#ifndef MYRIAD_DEC_LEAF
-#define MYRIAD_DEC_LEAF 20
-#endif
-#ifndef MYRIAD_DEC_PAR_MIN
-#define MYRIAD_DEC_PAR_MIN 160
-#endif
     if (x.d.empty()) {
         out.insert(out.end(), chunks, 0);
         return;
     }
-    if (chunks <= 3 || x.d.size() <= MYRIAD_DEC_LEAF) {
+    if (chunks <= ::myriad::tuning::decRecMinChunks() || x.d.size() <= ::myriad::tuning::decLeaf()) {
         GjVec cur(x.d.begin(), x.d.end());
         size_t got = 0;
         while (got < chunks && !cur.empty()) {
@@ -260,7 +248,7 @@ inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = fals
     }
     BigInt q, r;
     divmodAbs(x, pw, q, r);
-    if (allowPar && r.d.size() >= MYRIAD_DEC_PAR_MIN && q.d.size() >= MYRIAD_DEC_PAR_MIN &&
+    if (allowPar && r.d.size() >= ::myriad::tuning::decParMin() && q.d.size() >= ::myriad::tuning::decParMin() &&
         r.d.size() <= 2 * q.d.size() && q.d.size() <= 2 * r.d.size()) {
         GjVec oR, oQ;
         oR.reserve(lowN); oQ.reserve(highN);

@@ -1,0 +1,45 @@
+# Myriad 本机自适应/后端矩阵验证日志（2026-12-27）
+# 环境：Intel Core i5-12600KF / Windows x64 / MinGW-w64 g++ 16.2.0
+# 构建：g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_dispatch.cpp
+
+## test_dispatch 矩阵（MYRIAD_NTT_THRESH=4096 MYRIAD_SSE2_MIN=48 MYRIAD_CUDA_MIN_LIMBS=8192 MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4）
+BE=auto rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=avx2 requested=auto caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=auto -> active=avx2
+  dispatch/tuning checks passed (backend=avx2)
+BE=scalar rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=scalar requested=scalar caps=0x0 sse2=0 avx1=0 avx2=0 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=scalar -> active=scalar
+  dispatch/tuning checks passed (backend=scalar)
+BE=sse2 rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=sse2 requested=sse2 caps=0x10 sse2=1 avx1=0 avx2=0 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=sse2 -> active=sse2
+  dispatch/tuning checks passed (backend=sse2)
+BE=avx1 rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=avx1 requested=avx1 caps=0x11 sse2=1 avx1=1 avx2=0 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=avx1 -> active=avx1
+  dispatch/tuning checks passed (backend=avx1)
+BE=avx2 rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=avx2 requested=avx2 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=avx2 -> active=avx2
+  dispatch/tuning checks passed (backend=avx2)
+BE=avx512 rc=0
+  arch=x86_64 cpu_threads=1 max_threads=4 backend=avx2 requested=avx512 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0
+  tuning: kara=48 ntt=4096 parMin=1073741824 sse2Min=48 avx2Min=1024 cudaMin=8192
+  force_request=avx512 -> active=avx2
+  dispatch/tuning checks passed (backend=avx2)
+
+## 同分支 7 项既有功能测试（本次改动后重新编译运行）
+test_basic        : all basic checks passed (15 checks)
+test_bigtypes     : checks=95 fails=0
+random_gmp_test   : checks=14328 fails=0
+verify_small      : VERIFY_SMALL_TOTAL|total=12|fail=0
+verify_big        : VERIFY_BIG|total=68|fail=0
+verify_fft        : VERIFY_FFT_TOTAL|total=78|fail=0
+verify_radix      : VERIFY_RADIX|total=840|fail=0
+quickstart        : 6 行输出与 README 一致

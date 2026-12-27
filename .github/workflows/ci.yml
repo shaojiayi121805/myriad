@@ -7,14 +7,23 @@ on:
 permissions:
   contents: read
 
+# 说明：GitHub 托管 runner 的 CPU 型号不固定。这里的“强制后端矩阵”用于验证
+# 运行期分派与回退逻辑（例如在不支持 AVX-512 的机器上强制 avx512 应回退到
+# 实际可用的最高后端），不等同于在对应 ISA 硬件上做性能实测。
+# ARM64 作业使用 GitHub 公开仓库提供的 ubuntu-24.04-arm runner，当前为
+# 非阻断（continue-on-error），用于尽早发现非 x86 编译/路径问题。
+
 jobs:
   linux-gcc:
-    name: Linux / GCC (full tests)
+    name: Linux / GCC (full tests + dispatch matrix)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install GMP
         run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+      - name: Check single-header generation
+        shell: bash
+        run: python3 scripts/build_single_header.py --check
       - name: Build and run tests (serial)
         shell: bash
         run: |
@@ -26,7 +35,23 @@ jobs:
           for t in random_gmp_test verify_small verify_big verify_fft verify_radix; do
             g++ $FLAGS tests/$t.cpp -lgmp -o /tmp/$t && /tmp/$t
           done
-      - name: Smoke tests (quickstart / parallel / noasm)
+      - name: Runtime backend matrix, tuning overrides and single-thread adaptation
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I."
+          g++ $FLAGS tests/test_dispatch.cpp -o /tmp/test_dispatch
+          for be in auto scalar sse2 avx1 avx2 avx512; do
+            echo "== MYRIAD_FORCE_BACKEND=$be =="
+            MYRIAD_FORCE_BACKEND=$be \
+            MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 \
+            MYRIAD_NTT_THRESH=4096 MYRIAD_SSE2_MIN=48 MYRIAD_CUDA_MIN_LIMBS=8192 \
+              /tmp/test_dispatch
+          done
+          echo "== MYRIAD_DISABLE_FFT_AVX2 build =="
+          g++ $FLAGS -DMYRIAD_DISABLE_FFT_AVX2=1 tests/test_dispatch.cpp -o /tmp/test_dispatch_no_fft_avx2
+          /tmp/test_dispatch_no_fft_avx2
+      - name: Smoke tests (quickstart / parallel / single-thread adaptive / noasm)
         shell: bash
         run: |
           set -euo pipefail
@@ -35,6 +60,7 @@ jobs:
           grep -q 'a \* b = 12193263113702179522496570642237463801111263526900' /tmp/quickstart.out
           g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. tests/test_basic.cpp -o /tmp/test_basic_parallel
           /tmp/test_basic_parallel
+          MYRIAD_THREADS=1 /tmp/test_basic_parallel
           g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -DGJ_DISABLE_WIN_ASM=1 -I. tests/test_basic.cpp -o /tmp/test_basic_noasm
           /tmp/test_basic_noasm
 
@@ -50,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes; do
+          for t in test_basic test_bigtypes test_dispatch; do
             clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           clang++ $FLAGS tests/random_gmp_test.cpp -lgmp -o /tmp/random_gmp_test && /tmp/random_gmp_test
@@ -97,10 +123,18 @@ jobs:
           done
           g++ -O2 -std=c++11 -mprefer-vector-width=128 -I. examples/quickstart.cpp -o quickstart.exe
           ./quickstart.exe
+          g++ $FLAGS tests/test_dispatch.cpp -o test_dispatch.exe
+          for be in auto scalar sse2 avx1 avx2 avx512; do
+            echo "== MYRIAD_FORCE_BACKEND=$be =="
+            MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 \
+            MYRIAD_NTT_THRESH=4096 MYRIAD_SSE2_MIN=48 MYRIAD_CUDA_MIN_LIMBS=8192 \
+              ./test_dispatch.exe
+          done
 
   macos-clang:
     name: macOS / Clang
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Build and run core tests
@@ -108,7 +142,27 @@ jobs:
         run: |
           set -euo pipefail
           FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes; do
+          for t in test_basic test_bigtypes test_dispatch; do
             clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
           done
           clang++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
+
+  linux-arm64:
+    name: Linux / ARM64 (best-effort)
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check single-header generation
+        shell: bash
+        run: python3 scripts/build_single_header.py --check
+      - name: Build and run portable scalar path tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes test_dispatch; do
+            g++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          g++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null

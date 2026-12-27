@@ -1,8 +1,10 @@
 # myriad.h 阈值接入映射（行号 → 集中宏）
 
-> 本阶段**不修改** `myriad.h`。本文件供后续拆分合入 `src/` 模块时，把分散在
-> `myriad.h` 里的阈值替换为 `config/myriad_thresholds.h` 中的集中宏。
-> 行号基于基线 head `8fcb838` 的 `myriad.h`；拆分后行号会漂移，以“符号 / 用途”为准。
+> **现状**：集中头已接入单头生成流程（`scripts/build_single_header.py` 内联），
+> `src/` 模块中的重复 `#ifndef/#define` 阈值块已删除，调用点改为
+> `::myriad::tuning::<accessor>()`（`src/05_tuning.h`，支持同名环境变量运行期覆盖）。
+> 本文原先基于基线 head `8fcb838` 的行号已漂移，**仅保留作历史映射表，以符号 / 用途为准**；
+> 其中“后续阶段执行”字样为当时计划，现已执行。
 
 ## 一、接入方式（后续阶段执行）
 

@@ -1328,12 +1328,6 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
     return gEnd;
 }
 } // namespace leh
-#ifndef MYRIAD_EGCD_HALF_STOP
-#define MYRIAD_EGCD_HALF_STOP 192
-#endif
-#ifndef MYRIAD_EGCD_HALF_MIN
-#define MYRIAD_EGCD_HALF_MIN 2300
-#endif
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut);
 template<bool WANTY>
@@ -1348,7 +1342,7 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
     }
     {
         size_t mxh = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-        if (!a.neg && !b.neg && mxh >= MYRIAD_EGCD_HALF_MIN && mxh > (size_t)MYRIAD_EGCD_HALF_STOP)
+        if (!a.neg && !b.neg && mxh >= ::myriad::tuning::egcdHalfMin() && mxh > (size_t)::myriad::tuning::egcdHalfStop())
             return egcdHalf<WANTY>(a, b, xOut, yOut);
     }
     if (!a.neg && !b.neg) return egcdLehmerPos<WANTY>(a, b, xOut, yOut);
@@ -1614,7 +1608,7 @@ inline BigInt binMulGcd(const BigInt &a, const BigInt &b) {
             size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
             size_t need = da + db - 1, N = 1;
             while (N < need) N <<= 1;
-            if (N >= 4 && N <= (size_t)MYRIAD_FFT_MAX_N) {
+            if (N >= 4 && N <= (size_t)::myriad::tuning::fftMaxN()) {
                 double fftUs = N <= 8192 ? 82.0 : N <= 16384 ? 160.0 : N <= 32768 ? 330.0
                              : N <= 65536 ? 760.0 : 2300.0;
                 double est = 0;
@@ -1778,12 +1772,6 @@ inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     return Z;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
-#ifndef MYRIAD_EGCD_HALF_NUM
-#define MYRIAD_EGCD_HALF_NUM 52
-#endif
-#ifndef MYRIAD_EGCD_HALF_DEN
-#define MYRIAD_EGCD_HALF_DEN 100
-#endif
 // Extended GCD accelerated by recursive half-GCD matrices (large inputs).
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
@@ -1805,9 +1793,9 @@ inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &y
     size_t guard = 0;
     while (!Y.isZero() && ++guard < 20000) {
         size_t n = X.d.size();
-        if (n <= (size_t)MYRIAD_EGCD_HALF_STOP) break;
-        int target = (int)((n * MYRIAD_EGCD_HALF_NUM) / MYRIAD_EGCD_HALF_DEN);
-        if (target < (int)MYRIAD_EGCD_HALF_STOP) target = (int)MYRIAD_EGCD_HALF_STOP;
+        if (n <= (size_t)::myriad::tuning::egcdHalfStop()) break;
+        int target = (int)((n * ::myriad::tuning::egcdHalfNum()) / ::myriad::tuning::egcdHalfDen());
+        if (target < (int)::myriad::tuning::egcdHalfStop()) target = (int)::myriad::tuning::egcdHalfStop();
         BigInt c, d;
         BinHMat M = binHalfGcdT(X, Y, target, 0, nullptr, &c, &d);
         bool ok = !c.neg && !d.neg;
@@ -2033,12 +2021,6 @@ inline BinHMat binHalfGcdBase(const BigInt &a, const BigInt &b, int target) {
     }
     return M;
 }
-#ifndef MYRIAD_HGCD_BASE
-#define MYRIAD_HGCD_BASE 192
-#endif
-#ifndef MYRIAD_HGCD_ONE_STEP_MIN
-#define MYRIAD_HGCD_ONE_STEP_MIN 1950
-#endif
 inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) {
     // If both components of M*(x1,y1) fit in `highBound` limbs, where
     // (x1,y1) = floor((x,y)/B^sh), then M*(x,y) = M*(x1,y1)*B^sh +
@@ -2077,7 +2059,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
         return binHId();
     }
     int n = (int)a.d.size();
-    if (n <= MYRIAD_HGCD_BASE) {
+    if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         if (outBound || outC || outD) {
             BigInt oc = binHApplyR0(M, a, b), od = binHApplyR1(M, a, b);
@@ -2164,7 +2146,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
 inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
     if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return; }
     int n = (int)a.d.size();
-    if (n <= MYRIAD_HGCD_BASE) {
+    if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         outC = binHApplyR0(M, a, b); outD = binHApplyR1(M, a, b);
         if (outC.neg) outC.neg = false;
@@ -2216,19 +2198,12 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
     while (!b.isZero()) {
         int asize = (int)a.d.size();
         int bsize = (int)b.d.size();
-#ifndef MYRIAD_HGCD_FIXED_SWITCH
-#define MYRIAD_HGCD_FIXED_SWITCH 2190
-#endif
-        if (!halfDone && asize <= 2190) {
-            if (asize >= MYRIAD_HGCD_ONE_STEP_MIN) {
+        if (!halfDone && (size_t)asize <= ::myriad::tuning::hgcdFixedSwitch()) {
+            if (asize >= ::myriad::tuning::hgcdOneStepMin()) {
                 // 40k-scale: reduce to ~0.75*n, then fixed Lehmer tail.
                 // The old target ~n-1 only shaved ~7% off the operands while
                 // still paying full matrix apply cost; ~0.75*n balances the two.
-                #ifndef MYRIAD_HGCD_ONE_NUM
-#define MYRIAD_HGCD_ONE_NUM 3
-#define MYRIAD_HGCD_ONE_DEN 4
-#endif
-                int rt = (asize * MYRIAD_HGCD_ONE_NUM) / MYRIAD_HGCD_ONE_DEN;
+                int rt = (asize * ::myriad::tuning::hgcdOneNum()) / ::myriad::tuning::hgcdOneDen();
                 BigInt na, nb;
                 binHalfGcdTop(a, b, rt, na, nb, 0);
                 halfDone = true;
@@ -2241,9 +2216,9 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             }
             return gcdLehmerFixed<2200>(a, b);
         }
-        if (halfDone && asize <= 2190 && bsize <= 2190)
+        if (halfDone && (size_t)asize <= ::myriad::tuning::hgcdFixedSwitch() && (size_t)bsize <= ::myriad::tuning::hgcdFixedSwitch())
             return gcdLehmerFixed<2200>(a, b);
-        if (!halfDone && asize <= 4380) {
+        if (!halfDone && (size_t)asize <= ::myriad::tuning::gcdFixedMax()) {
             // 40k-80k digit range: keep the proven 3/5 target and
             // <=4380-limb Lehmer tail dispatch unchanged.
             int lt = (asize * 3) / 5;
@@ -2255,21 +2230,15 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             if (nb.isZero()) return absVal(na);
             if (cmpAbs(na, nb) < 0) std::swap(na, nb);
             if (nb.d.size() >= b.d.size()) { halfDone = false; plainDivStep(); continue; }
-            if (na.d.size() <= 2190 && nb.d.size() <= 2190) return gcdLehmerFixed<2200>(na, nb);
+            if (na.d.size() <= 2200 && nb.d.size() <= 2200) return gcdLehmerFixed<2200>(na, nb);
             return gcdLehmerFixed<4400>(na, nb);
         }
-        if (!halfDone && bsize <= MYRIAD_HGCD_FIXED_SWITCH) {
-            if (a.d.size() <= MYRIAD_HGCD_FIXED_SWITCH) return gcdLehmerFixed<2200>(a, b);
+        if (!halfDone && bsize <= ::myriad::tuning::hgcdFixedSwitch()) {
+            if (a.d.size() <= ::myriad::tuning::hgcdFixedSwitch()) return gcdLehmerFixed<2200>(a, b);
             plainDivStep();
             continue;
         }
-        #ifndef MYRIAD_HGCD_TARGET_NUM
-#define MYRIAD_HGCD_TARGET_NUM 54
-#endif
-        #ifndef MYRIAD_HGCD_TARGET_DEN
-#define MYRIAD_HGCD_TARGET_DEN 100
-#endif
-        int target = (asize * MYRIAD_HGCD_TARGET_NUM) / MYRIAD_HGCD_TARGET_DEN;
+        int target = (asize * ::myriad::tuning::hgcdTargetNum()) / ::myriad::tuning::hgcdTargetDen();
         if (target < 64) target = 64;
         BigInt na, nb;
         binHalfGcdTop(a, b, target, na, nb, 0);
@@ -2290,10 +2259,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
 }
 inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
-#ifndef MYRIAD_GCD_FIXED_MAX
-#define MYRIAD_GCD_FIXED_MAX 4380
-#endif
-    if (mx <= MYRIAD_GCD_FIXED_MAX) {
+    if (mx <= ::myriad::tuning::gcdFixedMax()) {
         if (mx <= 1096) return gcdLehmerFixed<1100>(a, b);
         if (mx <= 2190) return gcdLehmerFixed<2200>(a, b);
         if (mx <= 4380) return gcdHalf(a, b);
