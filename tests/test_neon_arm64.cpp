@@ -53,7 +53,7 @@ static void refXor(u64 *r, const u64 *a, const u64 *b, size_t n) {
     for (size_t i = 0; i < n; i++) r[i] = a[i] ^ b[i];
 }
 static void refShl(u64 *r, const u64 *a, size_t n, int bs) {
-    if (n == 0) return;
+    if (n == 0) { r[0] = 0; return; }
     if (bs == 0) { for (size_t i = 0; i < n; i++) r[i] = a[i]; r[n] = 0; return; }
     u64 carry = 0;
     for (size_t i = 0; i < n; i++) {
@@ -163,7 +163,8 @@ int main() {
                     myriad::myriad_shl_bits_fast(vf.data(), va.data(), n, bs);
                     refShl(vr.data(), va.data(), n, bs);
                     ++checks;
-                    if (std::memcmp(vf.data(), vr.data(), (n + 1) * sizeof(u64)) != 0) {
+                    // n==0 时移位无输出 limb（仅存在 carry=0 的约定值），比较 0 个 limb。
+                    if (std::memcmp(vf.data(), vr.data(), n * sizeof(u64) + (n ? sizeof(u64) : 0)) != 0) {
                         std::printf("FAIL shl n=%zu pat=%d bs=%d\n", n, pat, bs);
                         fails++;
                     }
