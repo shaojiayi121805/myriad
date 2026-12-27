@@ -1195,7 +1195,7 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
     frCopyBig(Y, b, cap);
     R0.p[0] = 1; R0.n = 1; R0.neg = false;
     R1.n = 0; R1.neg = false;
-
+    size_t guard = 0;
     auto plainStep = [&]() {
         BigInt BX = frToBig(X), BY = frToBig(Y), Q, R;
         divmod(BX, BY, Q, R);
@@ -1214,7 +1214,6 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         std::swap(R0, oR0); std::swap(R1, oR1);
     };
 
-    size_t guard = 0;
     for (;;) {
         if (Y.n == 0) break;
         if (++guard > 200000) break;
@@ -1281,7 +1280,7 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         }
         u64 p00 = (u64)m00, q01 = (u64)(-m01), q10 = (u64)(-m10), p11 = (u64)m11;
         size_t nv = X.n;
-        if (nv < Y.n || nv - Y.n > 3 || nv + 2 > cap) { plainStep(); continue; }
+        if (nv != Y.n || nv + 2 > cap) { plainStep(); continue; }
         for (size_t i = Y.n; i < nv; i++) Y.p[i] = 0;
         int ok = myriad_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
         if (!ok) { plainStep(); continue; }
@@ -2024,14 +2023,15 @@ inline BinHMat binHalfGcdBase(const BigInt &a, const BigInt &b, int target) {
 inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) {
     // If both components of M*(x1,y1) fit in `highBound` limbs, where
     // (x1,y1) = floor((x,y)/B^sh), then M*(x,y) = M*(x1,y1)*B^sh +
-    // M*(x0,y0) with 0 <= x0,y0 < B^sh. The first term is < B^(highBound+sh);
-    // for the second, if C is the largest coefficient limb count, it is
+    // M*(x0,y0) with 0 <= x0,y0 < B^sh.  M*(x1,y1) has at most
+    // C + highBound limbs (C = largest coefficient limb count); shifted by
+    // sh that is < B^(C+highBound+sh).  For the second term it is
     // < 2*B^C*B^sh < B^(C+1+sh). Hence the sum fits in at most
-    // max(highBound+sh, C+1+sh)+1 limbs.
+    // max(C+highBound+sh, C+1+sh)+1 limbs.
     size_t C = 0;
     const BigInt *e[4] = {&M.a, &M.b, &M.c, &M.d};
     for (int i = 0; i < 4; i++) if (e[i]->d.size() > C) C = e[i]->d.size();
-    size_t b1 = highBound ? highBound + sh : 0;
+    size_t b1 = highBound ? highBound + C + sh : 0;
     size_t b2 = C ? C + 1 + sh : 0;
     size_t bound = b1 > b2 ? b1 : b2;
     if (!bound) return 1;
