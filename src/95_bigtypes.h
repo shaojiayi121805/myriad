@@ -30,6 +30,10 @@ namespace gjtypes {
 
 const long long POW10_LIMIT = 1000000LL;
 const long long EXP_LIMIT = 4000000000000000000LL;
+// 普通十进制串何时回退科学计数法：正指数（整数侧）超过 STR_SCI_LIMIT 位、
+// 负指数（小数侧）超过 STR_SCI_FRAC_LIMIT 位即切换，避免为超大指数分配十万级字符串。
+const long long STR_SCI_LIMIT = 32LL;
+const long long STR_SCI_FRAC_LIMIT = 200LL;
 
 inline long long checkedExp(long long a, long long b) {
     if (b > 0 && a > EXP_LIMIT - b) throw std::overflow_error("MYRIAD: exponent overflow");
@@ -703,6 +707,8 @@ public:
     mutable int dcn = 0;
     mutable uint64_t dcKey = 0;
     mutable bool dcReady = false;
+    // 十进制分块缓存可被 const 方法（并发读）填充，用互斥量保证发布与读取无数据竞争。
+    mutable std::mutex dcMu;
 
     BigFloat() : sig(0), exp10(0), prec(50) {}
     BigFloat(int v, int p = 50) : sig((long long)v), exp10(0), prec(p) { normalize(); }
@@ -711,6 +717,15 @@ public:
     BigFloat(const BigRat &r, int p = 50);
     BigFloat(const std::string &s, int p = 50) : sig(0), exp10(0), prec(p) { parse(s); }
     BigFloat(const char *s, int p = 50) : sig(0), exp10(0), prec(p) { parse(std::string(s ? s : "")); }
+    // 互斥量不可拷贝/移动：拷贝与移动时只复制值，缓存置空后按需重建。
+    BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { dcReady = false; }
+    BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { dcReady = false; }
+    BigFloat &operator=(const BigFloat &o) {
+        sig = o.sig; exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+    }
+    BigFloat &operator=(BigFloat &&o) {
+        sig = std::move(o.sig); exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+    }
 
     static BigFloat zero(int p = 50) { return BigFloat(BigInt(0), p); }
     static BigFloat one(int p = 50) { return BigFloat(BigInt(1), p); }
@@ -770,6 +785,7 @@ uint64_t calcDecKey() const {
     }
     bool ensureDecCache() const {
         if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
+        std::lock_guard<std::mutex> lk(dcMu);
         uint64_t k = calcDecKey();
         if (dcReady && dcKey == k) return true;
         if (!buildDecCache()) { dcReady = false; return false; }
@@ -937,12 +953,12 @@ uint64_t calcDecKey() const {
         bool ng = !s.empty() && s[0] == '-';
         std::string d = ng ? s.substr(1) : s;
         if (exp10 >= 0) {
-            if (exp10 > 100000 || (long long)d.size() + exp10 > 200000) return toScientific();
+            if (exp10 > gjtypes::STR_SCI_LIMIT) return toScientific();
             d.append((size_t)exp10, '0');
             return ng ? "-" + d : d;
         }
         long long k = -exp10;
-        if (k > 100000) return toScientific();
+        if (k > gjtypes::STR_SCI_FRAC_LIMIT) return toScientific();
         long long point = (long long)d.size() - k;
         std::string out;
         if (point <= 0) out = "0." + std::string((size_t)(-point), '0') + d;
