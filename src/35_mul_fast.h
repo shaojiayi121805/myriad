@@ -356,7 +356,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
             u64 ai = (i < lim1) ? p1[i] : 0;
             if (out[i] != ai) { cmp = out[i] < ai ? -1 : 1; break; }
         }
-        if (cmp == 0) return;
+        if (cmp == 0) { std::memset(out, 0, EL * sizeof(u64)); return; }
         if (cmp > 0) {
             u64 br = lim1 ? myriad_sub_n(out, out, p1, lim1) : 0;
             size_t k = lim1;
