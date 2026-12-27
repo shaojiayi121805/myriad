@@ -1,0 +1,10 @@
+# GPU transition test local run (RTX 5060, CUDA 13.4)
+# Mode: legacy fallback (MYRIAD_CUDA_FORCE_MPS=1), iters=500
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=1 poolMax=4 coop=0
+TRANSITION iters=500 total=1000 fail=0 err=0 sec=2.6
+
+# Mode: default fast path, iters=500
+Info=NVIDIA GeForce RTX 5060 | SM 30 | 8123 MB | sm_120 | 1536 threads/SM
+env: mps=0 poolMax=4 coop=1
+TRANSITION iters=500 total=1000 fail=0 err=0 sec=0.8

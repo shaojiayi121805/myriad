@@ -4,7 +4,7 @@
 
 1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`（两者均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
 2. **需要 GMP 的对拍测试**：`tests/random_gmp_test.cpp`、`tests/verify_small.cpp`（依赖 GMP 参考值，并使用 `benchmarks/gmp_c_hotpath.h`），以及部分基准程序。
-3. **需要本机 CUDA 的 GPU 压力测试**：`tests/gpu_stress.cpp`（需 `myriad_cuda.cu` 编译出的动态库与 GMP，只在本机 RTX 5060 上运行，不进入 GitHub 托管 runner CI）。
+3. **需要本机 CUDA 的 GPU 压力与回归测试**：`tests/gpu_stress.cpp`、`tests/gpu_transition_test.cpp`（需 `myriad_cuda.cu` 编译出的动态库与 GMP，只在本机 RTX 5060 上运行，不进入 GitHub 托管 runner CI）。`gpu_transition_test.cpp` 专门覆盖 NTT 长度切换后的旋转因子表重建竞态回归，可用 `MYRIAD_CUDA_FORCE_MPS=1` 强制 legacy 回退路径验证。
 
 > 建议在纯 ASCII 路径的临时目录中编译产物，避免部分 Windows 链接器对中文路径的兼容问题。
 
@@ -73,7 +73,8 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
-| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致未稳定复现、根因未定位 |
+| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致已在 legacy 回退路径同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
+| `gpu_transition_test`（需本机 CUDA） | legacy 回退路径 500 轮 / 1000 对拍 `fail=0`；默认 fast 路径 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
 
 额外构建冒烟：
 

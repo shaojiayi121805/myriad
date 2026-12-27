@@ -1301,6 +1301,12 @@ static int ensure_stream(GpuCtx *c) {
     return 0;
 }
 
+// 错误返回前把当前流排空：输入 a/b 由调用方持有，若 H2D 异步拷贝还在
+// 队列里就返回，调用方释放缓冲会造成异步读取（UAF）。
+static void drain_stream(GpuCtx *c) {
+    if (c && c->stream) { cudaStreamSynchronize(c->stream); cudaGetLastError(); }
+}
+
 // 准备 n 对应的工作区 + 旋转因子表（表只在 n 变化时重建）
 static int ensure_ctx(GpuCtx *c, int n) {
     if (ensure_stream(c) != 0) return -4;
@@ -1330,12 +1336,19 @@ static int ensure_ctx(GpuCtx *c, int n) {
             iv[k] = (u32)((u64)iv[k - 1] * rinv % P);
         }
     }
-    if (cudaMemcpy(c->dTW, h.data(), (size_t)3 * n * sizeof(u32), cudaMemcpyHostToDevice) != cudaSuccess)
-        return -5;
+    // 必须在本流内拷贝并等完成后再让 h 析构：对可分页内存的同步 cudaMemcpy
+    // 返回后设备端 DMA 可能仍未完成，随后在非阻塞流上启动的 kernel 会读到旧表。
+    cudaError_t te = cudaMemcpyAsync(c->dTW, h.data(), (size_t)3 * n * sizeof(u32),
+                                     cudaMemcpyHostToDevice, c->stream);
+    if (te != cudaSuccess) { cudaGetLastError(); return -5; }
+    te = cudaStreamSynchronize(c->stream);
+    if (te != cudaSuccess) { cudaGetLastError(); return -5; }
     if (!c->dBar) {
         cudaError_t be = cudaMalloc((void **)&c->dBar, 3 * sizeof(int));
         if (be != cudaSuccess) { cudaGetLastError(); return -4; }
-        cudaMemset(c->dBar, 0, 3 * sizeof(int));
+        if (cudaMemsetAsync(c->dBar, 0, 3 * sizeof(int), c->stream) != cudaSuccess) {
+            cudaGetLastError(); return -4;
+        }
     }
     // MPS: cooperative grid barriers are not safe when multiple MPS clients
     // share SMs (cooperative launch residency is process-wide, not MPS-wide).
@@ -1393,9 +1406,13 @@ static int ensure_legacy_tw(GpuCtx *c, int n) {
             iv[k] = (u32)((u64)iv[k - 1] * rinv % P);
         }
     }
-    if (cudaMemcpy(c->dTWLegacy, h.data(), (size_t)3 * n * sizeof(u32), cudaMemcpyHostToDevice) != cudaSuccess) {
-        cudaGetLastError(); return -5;
-    }
+    // 同 ensure_ctx：可分页 H2D 拷贝必须排在本流内并等完成；否则首次切 n
+    // 重建表时，紧随其后的 legacy kernel 可能读到尚未写完/旧内容的旋转因子表。
+    cudaError_t te = cudaMemcpyAsync(c->dTWLegacy, h.data(), (size_t)3 * n * sizeof(u32),
+                                     cudaMemcpyHostToDevice, c->stream);
+    if (te != cudaSuccess) { cudaGetLastError(); return -5; }
+    te = cudaStreamSynchronize(c->stream);
+    if (te != cudaSuccess) { cudaGetLastError(); return -5; }
     c->nTwLegacy = n;
     return 0;
 }
@@ -1482,8 +1499,9 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
     if (se != cudaSuccess) { g_lastErr = (int)se; cudaGetLastError(); return -8; }
 
     int outn = la + lb;
-    if (cudaMemcpyAsync(out, c->dLo, (size_t)outn * sizeof(u64), cudaMemcpyDeviceToHost, c->stream) != cudaSuccess) return -9;
-    if (cudaStreamSynchronize(c->stream) != cudaSuccess) return -9;
+    // 流已在上方同步；D2H 用同步拷贝，失败时不会留下仍在写调用方 out 的异步拷贝。
+    cudaError_t de = cudaMemcpy(out, c->dLo, (size_t)outn * sizeof(u64), cudaMemcpyDeviceToHost);
+    if (de != cudaSuccess) { g_lastErr = (int)de; cudaGetLastError(); return -9; }
     int resL = outn;
     while (resL > 0 && out[resL - 1] == 0) resL--;
     *outLen = resL;
@@ -1520,9 +1538,13 @@ static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, b
             cudaMalloc((void **)&c->dInB, (size_t)needIn0 * sizeof(u64)) != cudaSuccess) return -4;
         c->capIn = needIn0;
     }
-    if (cudaMemcpyAsync(c->dInA, a, (size_t)la * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) return -7;
+    if (cudaMemcpyAsync(c->dInA, a, (size_t)la * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) {
+        drain_stream(c); return -7;
+    }
     if (!square) {
-        if (cudaMemcpyAsync(c->dInB, b, (size_t)lb * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) return -7;
+        if (cudaMemcpyAsync(c->dInB, b, (size_t)lb * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) {
+            drain_stream(c); return -7;
+        }
     }
     int localL = (n < (int)FAST_C) ? n : (int)FAST_C;
     int chunks = n / localL;
@@ -1534,16 +1556,19 @@ static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, b
             if (c->dHi) { cudaFree(c->dHi); c->dHi = 0; }
             c->capW = 0;
             if (cudaMalloc((void **)&c->dLo, (size_t)needw * sizeof(u64)) != cudaSuccess ||
-                cudaMalloc((void **)&c->dHi, (size_t)needw * sizeof(u32)) != cudaSuccess) return -4;
+                cudaMalloc((void **)&c->dHi, (size_t)needw * sizeof(u32)) != cudaSuccess) {
+                drain_stream(c); return -4;
+            }
             c->capW = needw;
         }
         int frc = mul_impl_fast(c, a, la, b, lb, square, n, logN, out, outLen);
-        if (frc != -30) return frc;
+        if (frc == 0) return 0;
+        if (frc != -30) { drain_stream(c); return frc; }
         // Cooperative launch refused (occupancy/race): fall through to the
         // per-stage ntt3 path instead of spinning on a non-resident grid.
     }
 
-    if (ensure_legacy_tw(c, n) != 0) return -4;
+    if (ensure_legacy_tw(c, n) != 0) { drain_stream(c); return -4; }
     const u32 *twLegacy = c->dTWLegacy;
     const int TH = 256;
     int bw = (n + TH - 1) / TH;
@@ -1551,10 +1576,10 @@ static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, b
 
     // load A
     k_load<<<gw, TH, 0, c->stream>>>(c->dA, n, c->dInA, la);
-    { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -7; } }
+    { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; drain_stream(c); return -7; } }
     if (!square) {
         k_load<<<gw, TH, 0, c->stream>>>(c->dB, n, c->dInB, lb);
-        { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -7; } }
+        { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; drain_stream(c); return -7; } }
         ntt3(c->dA, n, logN, twLegacy, false, c->stream);
         ntt3(c->dB, n, logN, twLegacy, false, c->stream);
     } else {
@@ -1564,18 +1589,18 @@ static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, b
         int b = (n + TH - 1) / TH;
         dim3 g((unsigned)b, 3, 1);
         k_point<<<g, TH, 0, c->stream>>>(c->dA, c->dB, n, square ? 1 : 0);
+        cudaError_t le = cudaGetLastError();
+        if (le != cudaSuccess) { g_lastErr = (int)le; drain_stream(c); return -7; }
     }
     ntt3(c->dA, n, logN, twLegacy, true, c->stream);
 
     cudaError_t se = cudaStreamSynchronize(c->stream);
-    if (se != cudaSuccess) { g_lastErr = (int)se; cudaGetLastError(); return -8; }
+    if (se != cudaSuccess) { g_lastErr = (int)se; cudaGetLastError(); drain_stream(c); return -8; }
 
-    // D2H 取 3 个素数的卷积结果
+    // D2H 取 3 个素数的卷积结果；流已同步，直接用同步拷贝，避免 h 析构时仍有异步写。
     std::vector<u32> h((size_t)3 * n);
-    if (cudaMemcpyAsync(h.data(), c->dA, (size_t)3 * n * sizeof(u32), cudaMemcpyDeviceToHost, c->stream) != cudaSuccess) {
-        g_lastErr = (int)cudaGetLastError(); return -9;
-    }
-    if (cudaStreamSynchronize(c->stream) != cudaSuccess) { g_lastErr = (int)cudaGetLastError(); return -9; }
+    cudaError_t de = cudaMemcpy(h.data(), c->dA, (size_t)3 * n * sizeof(u32), cudaMemcpyDeviceToHost);
+    if (de != cudaSuccess) { g_lastErr = (int)de; cudaGetLastError(); return -9; }
 
     // Garner CRT + 32 位进位链（与 CPU gjntt::nttMulRaw 相同）
     std::vector<u32> W((size_t)needw + 8, 0);

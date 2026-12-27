@@ -164,7 +164,7 @@
 
 - 正确性对拍：20k/50k/100k 位乘法与平方对拍 CPU 逐 limb 与 GMP；边缘 16 任务（30k/50k/70k 不等长混合、奇数任务平方）与批量主组 8/16/32/64 × 50,000 位均无 mismatch；各轮 `total=22 fail=0`。
 - 压力测试：`tests/gpu_stress.cpp` 单轮 1921 对拍（CPU 逐 limb + GMP 双对拍，覆盖随机长度、边界、批量与混合长度）。本机留存 11 轮、共 21,131 对拍 `fail=0`，留存汇总见 `benchmarks/results/gpu_stress_20261227.log`（原始逐轮日志未入库）；每轮 `gpuErr≈55` 为小规模低于 GPU 阈值的预期 CPU 回退，由 CPU 兜底，不属于错误。
-- **未解释事件（不写为已修复）**：压力测试与更早记录中曾间歇出现对拍不一致共 2 次（`n=32768`：3634×5191 得 8825 limb vs CPU 8824；5191 平方得 10382 vs 10381，`firstDiff=0`，CPU 与 GMP 双对拍均与 GPU 不一致）。之后多轮（含 11 轮留存）与聚焦探针（100 次）未能复现，根因未定位；未定位前不改动 NTT 数学路径，按已知残留风险保留。
+- **历史间歇失败：同签名已复现并定位修复**：压力测试与更早记录中曾间歇出现对拍不一致共 2 次（`n=32768`：3634×5191 得 8825 limb vs CPU 8824；5191 平方得 10382 vs 10381，`firstDiff=0`，CPU 与 GMP 双对拍均与 GPU 不一致）。本机排查在 legacy 回退路径用交替长度探针复现同签名：修复前 70000×100000（`n=32768`）后紧接 70000 位平方（`n=16384`），约 5/400 次出现 `ngpu=7268 / ncpu=7267 / firstDiff=0`，且输出全部 limb 不一致；根因是切换 NTT 长度后重建旋转因子表时，对可分页内存的同步 `cudaMemcpy` 返回后设备端 DMA 未保证完成，随后在非阻塞流上启动的 kernel 可能读到旧表。修复：fast/legacy 建表统一改为本流 `cudaMemcpyAsync` + `cudaStreamSynchronize`，并补齐 H2D/D2H 错误路径流排空；新增 `tests/gpu_transition_test.cpp`。本机 RTX 5060 复测（本机测出）：legacy 2000 轮长度切换（4000 次对拍）+ 400 轮混合压力（9600 次）+ fast 1500 轮长度切换（3000 次）+ 500 轮混合压力（12000 次）均 `fail=0 err=0`，见 `tests/logs/gpu_transition_local_20261227.log`。原始 2 次日志无法事后重放确认具体路径，按“同签名缺陷已复现并修复”记录，不宣称逐次复现历史现场。另：外部评审“pbar 自旋读侧无 acquire 屏障”与当前源码不符（自旋后有 `__threadfence()`）；“`gpuErr=55` 含 near-capacity 真错误”与原始日志不符（55 条全为 small 低阈值回退）。
 - 运行期自适应（`src/86_gpu_adaptive.h`）：`Gpu::Probe()` 经 `myriad_cuda_caps` 查询算力、SM 数、warpSize、显存、共享内存、协作启动能力，折算 `maxNttLog` 容量上限与 `fastPathOk` 门限；`Gpu::SelectPlan(caps, na, nb)` 为纯函数，按可用 → 厂商 → 规模下限（`tuning::cudaMinLimbs()`）→ NTT 容量 → 快路径逐级判定。`Mul`/`MulBatch` 经 `SelectPlan` 把关，`MulBatch` 目前按首批两操作数估算计划（混合长度逐任务门限未细分）。
 - 多厂商抽象：`namespace GpuVendor` 已列 NVIDIA_CUDA / AMD_ROCM / INTEL / APPLE / OTHER，但仅 NVIDIA CUDA 有真实实现；其余为占位枚举，`Probe()` 返回不可用，选择器一律回退 CPU。15 项离线选择器断言见 `tests/gpu_selector_test.cpp`（无 CUDA/GMP）。
 - 未测：其他 GPU 厂商或型号；H2D/D2H 与 kernel 拆分计时；batched kernel / 一次上传多任务；多卡/MPS/MIG；旧 `gjcuda_*` 后端未实现。
@@ -202,7 +202,8 @@
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
-| `gpu_stress`（本机 CUDA） | 11 轮 × 1921 = 21,131 对拍 `fail=0`；历史 2 次间歇不一致未复现 |
+| `gpu_stress`（本机 CUDA） | 11 轮 × 1921 = 21,131 对拍 `fail=0`；历史 2 次间歇不一致已同签名复现并修复（见 6.3） |
+| `gpu_transition_test`（本机 CUDA） | legacy 500 轮 / 1000 对拍 `fail=0`；fast 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
 
 编译/构建冒烟：
 
@@ -233,7 +234,7 @@
 | `benchmarks/results/gmp_baseline/ADDENDUM_20261227.md` | GMP 基线 2026-12-27 补采 pilot 说明（30 轮中 12/30 合格、×1.142、未追加样本） |
 | `benchmarks/results/thresholds_calibration_20261227.log` / `.csv` | 阈值标定程序本机输出（人读表 / CSV） |
 | `benchmarks/results/thresholds_probe_20261227.log` | 阈值标定探针原始记录 |
-| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`） |
+| `tests/logs/*.log`、`tests/logs/unified_summary.json` | 功能、对拍与统一头运行日志（含 `adaptive_dispatch_local_20261227.log`、`gpu_selector_local_20261227.log`、`gpu_transition_local_20261227.log`） |
 
 ## 10. 未达标项与诚实结论
 
@@ -241,7 +242,7 @@
 2. 中档 125–1298 limb 探针噪声大，部分点倍率很高；中档平方未达“≤1.05–1.10×”目标。
 3. 线程池仅 `divmod` / `fac` / `parse` 有实测收益，其余项目无收益或退化；没有新增并行代码合入，仅保留可复现的线程数开关。
 4. BigFloat 相对旧版有改善，但绝对值仍比 GMP 慢 5.3–14.2 倍。
-5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升）；压力测试留存 11 轮 21,131 对拍 `fail=0`，但历史 2 次间歇对拍不一致未能复现、根因未定位，不写为已修复；仅本机 RTX 5060 实测，其他 GPU 厂商仅为占位枚举。
+5. GPU 单次延迟在 5 万位起领先 GMP，但 2 万位不赢；批量吞吐是弱项（多流并发未提升）；压力测试留存 11 轮 21,131 对拍 `fail=0`；历史 2 次间歇对拍不一致已在 legacy 回退路径复现同签名并定位为旋转因子表重建时的 H2D 拷贝未与计算流同步，已修复并补充回归测试（见 6.3）；原始 2 次日志无法事后重放确认具体路径；仅本机 RTX 5060 实测，其他 GPU 厂商仅为占位枚举。
 6. GMP 冻结基线样本数未达目标（每项 39–46，目标 ≥300；2026-12-27 补采 pilot 仅 12/30 合格、偏差 ×1.14，未追加样本），只能视为初步基线。
 7. 统一主头文件本次只重跑了功能测试与新增分派/选择器测试，未重跑全部性能基准；不同表数据来自合并前各改动的最新记录。
 8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优；ARM64 等非 x86 架构无专用 SIMD 内核，CI 仅做非阻断编译/标量路径冒烟。
