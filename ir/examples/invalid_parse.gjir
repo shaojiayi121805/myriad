@@ -1,7 +1,0 @@
-module @bad_parse {
-  func @main() -> bigint {
-  ^entry:
-    %r bigint = bigint.const 1
-    ret %r
-  }
-}
