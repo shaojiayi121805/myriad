@@ -1,0 +1,37 @@
+name: macOS CI (best-effort)
+
+# 为什么 macOS 单独成一个工作流：
+#   GitHub 托管 macOS runner 自 2026-11 起容量紧张，本仓库累计 6 次尝试
+#   （macos-latest/arm64 3 次、macos-15-intel 3 次含 1 次 API rerun、1 次 continue-on-error 试验）
+#   都在排队 15 分钟后被 GitHub 取消（runner_id=0、steps=[]，annotation：
+#   "The job was not acquired by Runner of type hosted even after multiple attempts"）。
+#   实测 continue-on-error 对“被取消”的作业无效（整个 run 仍为 failure），
+#   因此把 macOS 作业从主工作流 ci.yml 拆出：主 CI 只保留可稳定获得 runner 的
+#   Linux/Windows/ARM64 作业；macOS 结果在本工作流单独可见——runner 可用时照常
+#   产出真实结果，未获得 runner 时本工作流显示 cancelled，属“未验证”，不代表通过。
+#   详见 docs/TESTING.md。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-clang:
+    name: macOS / Clang
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
+          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
+            clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
+          done
+          clang++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null

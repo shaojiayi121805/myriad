@@ -85,10 +85,11 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 ### CI（GitHub Actions，`.github/workflows/ci.yml`）
 
-- 作业：Linux GCC（全量测试 + 强制后端/阈值覆盖矩阵 + 单线程自适应 + 单头一致性校验）、Linux Clang、ASan+UBSan、Windows MinGW（MSYS2）、macOS Clang（**best-effort，`continue-on-error`：GitHub 托管 macOS runner 容量受限，见下**）、ARM64（`ubuntu-24.04-arm`，`continue-on-error` 的非阻断编译/标量路径冒烟）。
+- 作业（主工作流 `ci.yml`）：Linux GCC（全量测试 + 强制后端/阈值覆盖矩阵 + 单线程自适应 + 单头一致性校验）、Linux Clang、ASan+UBSan、Windows MinGW（MSYS2）、ARM64（`ubuntu-24.04-arm`，`continue-on-error` 的非阻断编译/标量路径冒烟）。
+- macOS 作业单独位于 `.github/workflows/macos-ci.yml`（`macos-15-intel`）：**离开主 CI 不代表通过**。GitHub 托管 macOS runner 自 2026-11 起容量紧张，本仓库此前 6 次尝试（run `52104668480`/`52108896748`/`52113276962` 用 `macos-latest`，`52115200491`/`52119854429` 用 `macos-15-intel` 含 1 次 rerun，`52127095514` 试验 `continue-on-error`）全部在排队 15 分钟后被取消（`runner_id=0`、`steps=[]`，annotation："The job was not acquired by Runner of type hosted even after multiple attempts"）。实测 `continue-on-error` 对被取消的作业无效（该 run 结论仍为 failure），故拆为独立工作流：runner 可用时照常产出真实 macOS 结果；未获得 runner 时该工作流显示 cancelled，**macOS 属“未验证”**，待托管 runner 可用或接入自托管 macOS runner 后重跑。
 - 单头校验：`python3 scripts/build_single_header.py --check`。
 - 强制后端矩阵（`MYRIAD_FORCE_BACKEND=auto|scalar|sse2|avx1|avx2|avx512`）验证的是**运行期分派与回退逻辑**，不等于在对应 ISA 硬件上的性能实测。
-- 运行记录（如实）：run `52104668480`（`8fcb838`）、`52108896748`（`295f99e`）、`52113276962`（`1d10b44`）、`52115200491`（`1eb1b4e`）、`52119854429`（`25887f8`）中，Linux GCC、Linux Clang、ASan+UBSan、Windows MinGW、Linux ARM64 五个作业均成功；**macOS 作业 5 次均在排队 15 分钟后被取消**（`runner_id=0`、`steps=[]`，annotation："The job was not acquired by Runner of type hosted even after multiple attempts"），其中 `macos-latest`（arm64）3 次附容量受限提示，改 `macos-15-intel` 后 2 次（含一次 API rerun）同样被取消。该作业现标为 `continue-on-error` 的非阻断项（名称带 `(best-effort)`），**macOS 一栏仍属“未验证”，不代表通过**；待在托管 runner 可用或接入自托管 macOS runner 后重跑。最新状态以仓库 Actions 页为准。
+- 运行记录（如实）：run `52104668480`（`8fcb838`）、`52108896748`（`295f99e`）、`52113276962`（`1d10b44`）、`52115200491`（`1eb1b4e`）、`52119854429`（`25887f8`）中，Linux GCC、Linux Clang、ASan+UBSan、Windows MinGW、Linux ARM64 五个作业均成功，macOS 均 cancelled（见上）。最新状态以仓库 Actions 页为准。
 
 ## 编译警告说明
 

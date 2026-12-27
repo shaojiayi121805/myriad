@@ -12,6 +12,10 @@ permissions:
 # 实际可用的最高后端），不等同于在对应 ISA 硬件上做性能实测。
 # ARM64 作业使用 GitHub 公开仓库提供的 ubuntu-24.04-arm runner，当前为
 # 非阻断（continue-on-error），用于尽早发现非 x86 编译/路径问题。
+# macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
+# 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
+# macOS 作业单独在 macos-ci.yml 中运行：GitHub 托管 macOS runner 容量受限，
+# 其排队取消不应拖垮主 CI（详见 macos-ci.yml 注释与 docs/TESTING.md）。
 
 jobs:
   linux-gcc:
@@ -130,29 +134,6 @@ jobs:
             MYRIAD_NTT_THRESH=4096 MYRIAD_SSE2_MIN=48 MYRIAD_CUDA_MIN_LIMBS=8192 \
               ./test_dispatch.exe
           done
-
-  macos-clang:
-    name: macOS / Clang (best-effort)
-    # GitHub 托管 macOS runner 自 2026-11 起容量紧张：本仓库累计 5 次尝试
-    # （macos-latest/arm64 3 次、macos-15-intel 2 次含 1 次 rerun）都在排队 15 分钟后
-    # 被取消（runner_id=0、steps=[]，annotation："The job was not acquired by Runner
-    # of type hosted even after multiple attempts"）。因此参照 linux-arm64 作业的做法
-    # 标为 continue-on-error 的非阻断作业：runner 可用时照常产出真实结果；未获得
-    # runner 时该项显示 cancelled，属“未验证”，不代表通过，详见 docs/TESTING.md。
-    runs-on: macos-15-intel
-    continue-on-error: true
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build and run core tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          FLAGS="-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I."
-          for t in test_basic test_bigtypes test_dispatch gpu_selector_test; do
-            clang++ $FLAGS tests/$t.cpp -o /tmp/$t && /tmp/$t
-          done
-          clang++ -O2 -std=c++11 -I. examples/quickstart.cpp -o /tmp/quickstart && /tmp/quickstart > /dev/null
 
   linux-arm64:
     name: Linux / ARM64 (best-effort)
