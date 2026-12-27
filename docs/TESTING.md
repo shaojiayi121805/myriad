@@ -2,7 +2,7 @@
 
 本仓库的测试分为三类：
 
-1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`（两者均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
+1. **不依赖 GMP 的基础测试**：`tests/test_basic.cpp`、`tests/test_bigtypes.cpp`、`tests/verify_big.cpp`、`tests/verify_fft.cpp`、`tests/verify_radix.cpp`，以及运行期分派/自适应冒烟 `tests/test_dispatch.cpp`、离线 GPU 选择器 `tests/gpu_selector_test.cpp`、回归 `tests/test_regressions.cpp`（均不依赖 CUDA 与 GMP，可在无 GPU 的 CI 中运行）。
 2. **需要 GMP 的对拍测试**：`tests/random_gmp_test.cpp`、`tests/verify_small.cpp`（依赖 GMP 参考值，并使用 `benchmarks/gmp_c_hotpath.h`），以及部分基准程序。
 3. **需要本机 CUDA 的 GPU 压力与回归测试**：`tests/gpu_stress.cpp`、`tests/gpu_transition_test.cpp`（需 `myriad_cuda.cu` 编译出的动态库与 GMP，只在本机 RTX 5060 上运行，不进入 GitHub 托管 runner CI）。`gpu_transition_test.cpp` 专门覆盖 NTT 长度切换后的旋转因子表重建竞态回归，可用 `MYRIAD_CUDA_FORCE_MPS=1` 强制 legacy 回退路径验证。
 
@@ -37,15 +37,9 @@ done
 g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
 ./gpu_selector_test
 
-# 运行期分派/自适应冒烟（不依赖 GMP）
-g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_dispatch.cpp -o test_dispatch
-for be in auto scalar sse2 avx1 avx2 avx512; do
-    MYRIAD_FORCE_BACKEND=$be MYRIAD_THREADS=1 MYRIAD_MAX_THREADS=4 ./test_dispatch
-done
-
-# 离线 GPU 选择器测试（不依赖 CUDA/GMP，可在任意平台运行）
-g++ -O2 -std=c++11 -I . tests/gpu_selector_test.cpp -o gpu_selector_test
-./gpu_selector_test
+# 回归测试（不依赖 GMP/CUDA，覆盖模幂栈表与素数幂截断路径）
+g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_regressions.cpp -o test_regressions
+./test_regressions
 
 # 需要 GMP（把 $GMP_PREFIX 换成本机 GMP 安装前缀）
 g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
@@ -73,8 +67,9 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
-| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致已在 legacy 回退路径同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
+| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致（原始失败日志未留存）已按同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
 | `gpu_transition_test`（需本机 CUDA） | legacy 回退路径 500 轮 / 1000 对拍 `fail=0`；默认 fast 路径 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
+| `test_regressions` | 模幂栈表正确性 + 素数幂 >u64 不截断：`9 checks pass`（无 GMP/CUDA） |
 
 额外构建冒烟：
 
@@ -93,7 +88,7 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 ## 编译警告说明
 
-g++ 16.2.0 在 `-O2` 下会对头文件内 `powModWithCtxTo` 的一段 `memcpy` 给出 `-Wstringop-overread` 警告（`tab[32*32]` 的静态分析误报/边界提示）。本次测试在存在该警告的情况下编译并运行通过；尚未消除该警告，详见 `tests/logs/unified_test_basic.build.log`。
+早期 g++ 16.2.0 在 `-O2` 下曾对头文件内 `powModWithCtxTo` 的栈上窗口表给出一次 `-Wstringop-overread` 告警（`tab[32*32]` 一维扁平下标静态分析误报，归档于 `tests/logs/unified_test_basic.build.log`）。本轮已将该栈表改为二维 `u64 tab[TS][32]` 并对窗口槽位做显式边界标注，行为不变；zig/clang 与 g++ 11.4 复核未复现该告警，其余未使用变量/符号比较等存量告警不在本轮处理范围。
 
 ## 基准程序
 

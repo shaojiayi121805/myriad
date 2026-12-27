@@ -554,12 +554,15 @@ inline void powModWithCtxTo(BigInt &out, const BigInt &base, const BigInt &exp,
         u64 *pcur = cur, *pbuf = buf;
         if (ebits0 > 96) {
             const int W = 6, TS = 1 << (W - 1);
-            u64 tab[32 * 32];
+            // 窗口表按行存放：每行 32 个 limb（n <= 32 由外层守卫保证）。
+            // 二维布局让编译器逐行做边界分析，避免一维扁平下标在静态分析下
+            // 被误判为跨对象越界（-Wstringop-overread 误报）；行为与原实现一致。
+            u64 tab[TS][32];
             u64 a2[32];
-            for (int k = 0; k < n; k++) tab[k] = aM[k];
+            for (int k = 0; k < n; k++) tab[0][k] = aM[k];
             montSqrRaw(ctx, aM, a2, scratch);
             for (int k = 1; k < TS; k++) {
-                montMulRaw(ctx, &tab[(size_t)(k - 1) * n], a2, &tab[(size_t)k * n], scratch);
+                montMulRaw(ctx, tab[k - 1], a2, tab[k], scratch);
             }
             for (int k = 0; k < n; k++) cur[k] = ctx.oneM[(size_t)k];
             bool winStarted = false;
@@ -577,8 +580,12 @@ inline void powModWithCtxTo(BigInt &out, const BigInt &base, const BigInt &exp,
                 unsigned val = 0;
                 for (int k = i; k >= l; k--) val = (val << 1) | (unsigned)((ew[(size_t)(k >> 6)] >> (k & 63)) & 1ULL);
                 int len = i - l + 1;
+                // val 由 W=6 位窗口构造且最低位对应置位比特，恒为奇数；
+                // 故 slot=(val-1)/2 必然落在 [0, TS-1]。
+                unsigned slot = (val - 1U) >> 1;
+                if (slot >= (unsigned)TS) slot = (unsigned)TS - 1;
                 if (!winStarted) {
-                    const u64 *tp = &tab[(size_t)((val - 1) / 2) * n];
+                    const u64 *tp = tab[slot];
                     for (int k = 0; k < n; k++) pcur[k] = tp[k];
                     winStarted = true;
                     i = l - 1;
@@ -588,7 +595,7 @@ inline void powModWithCtxTo(BigInt &out, const BigInt &base, const BigInt &exp,
                     montSqrRaw(ctx, pcur, pbuf, scratch);
                     std::swap(pcur, pbuf);
                 }
-                montMulRaw(ctx, pcur, &tab[(size_t)((val - 1) / 2) * n], pbuf, scratch);
+                montMulRaw(ctx, pcur, tab[slot], pbuf, scratch);
                 std::swap(pcur, pbuf);
                 i = l - 1;
             }
