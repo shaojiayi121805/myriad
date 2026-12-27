@@ -1,0 +1,17 @@
+CHECK|n=125|mul=1|sqr=1
+PROBE|n=125|MUL nat=4.180 gmp=4.415 med=0.947 best=0.786|SQR nat=3.404 gmp=2.694 med=1.263 best=1.481
+CHECK|n=249|mul=1|sqr=1
+PROBE|n=249|MUL nat=20.007 gmp=14.670 med=1.364 best=0.797|SQR nat=14.211 gmp=6.615 med=2.148 best=1.589
+CHECK|n=325|mul=1|sqr=1
+PROBE|n=325|MUL nat=13.631 gmp=13.923 med=0.979 best=1.012|SQR nat=11.722 gmp=11.288 med=1.038 best=1.529
+CHECK|n=497|mul=1|sqr=1
+PROBE|n=497|MUL nat=58.068 gmp=30.664 med=1.894 best=1.406|SQR nat=24.402 gmp=54.208 med=0.450 best=1.144
+CHECK|n=520|mul=1|sqr=1
+PROBE|n=520|MUL nat=57.928 gmp=29.884 med=1.938 best=1.188|SQR nat=32.010 gmp=34.224 med=0.935 best=1.433
+CHECK|n=649|mul=1|sqr=1
+PROBE|n=649|MUL nat=69.330 gmp=90.984 med=0.762 best=0.930|SQR nat=129.932 gmp=56.035 med=2.319 best=1.336
+CHECK|n=993|mul=1|sqr=1
+PROBE|n=993|MUL nat=195.207 gmp=127.480 med=1.531 best=1.573|SQR nat=176.117 gmp=68.600 med=2.567 best=1.727
+CHECK|n=1298|mul=1|sqr=1
+PROBE|n=1298|MUL nat=205.702 gmp=92.540 med=2.223 best=1.233|SQR nat=117.250 gmp=57.920 med=2.024 best=1.825
+PROBE_TOTAL|fail=0

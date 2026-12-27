@@ -1,0 +1,5 @@
+# 独立验收：BigFloat step05a（82BE831E...）vs step04（F76EEBAF...），随机运算逐字节对拍
+seed=101 iters=2000 lines=2001/2001 diffs=0 exc=0/0
+seed=202 iters=2000 lines=2001/2001 diffs=0 exc=0/0
+seed=303 iters=2000 lines=2001/2001 diffs=0 exc=0/0
+ALL_EQUAL=True

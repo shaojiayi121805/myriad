@@ -1,108 +1,146 @@
 # dashu_bin
 
-一个用 C++11 写的任意精度整数（大整数）实验库，核心只需要一个头文件 `dashu_bin.h`。
+用 C++11 编写的任意精度大数单头文件库 `dashu_bin.h`，提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点）三套高层接口，并附带可选的 CUDA 乘法后端与若干独立原型模块。
 
-- **单头文件、无外部依赖**：`#include "dashu_bin.h"` 即可使用，核心不依赖 GMP/Boost 等库。
-- **能做什么**：大整数加减乘除、幂模、模逆、GCD/扩展 GCD、十进制/十六进制转换等。
-- **附带内容**：GJ-DSL、x86-64 直线 JIT 原型，以及汇编、IR、并行等模块源码、测试与示例。
-- **当前状态**：个人实验项目，接口和实现仍在变化，不保证生产可用。
+这是一个个人实验项目：**接口、性能与内部实现仍在演进，不保证生产可用**。本项目由 AI 辅助开发与整理，代码、测试和文档可能存在错误，仅供学习、实验和对照参考。
 
-**快速尝试**：
+## 功能概览
 
-```cpp
-#include "dashu_bin.h"
-#include <cstdio>
+- **单头文件，CPU 核心无外部依赖**：`#include "dashu_bin.h"` 即可使用；默认二进制内核以 base 2^64 limb 表示大整数，命名空间为 `gjbin`。
+- **三套高层数值类型**：
+  - `BigInt`：任意精度有符号整数，支持加减乘除、取模、乘方、位操作、十进制/十六进制打印等。
+  - `BigRat`：任意精度精确分数，构造和运算后自动约分，分母恒为正；支持与整数、分数和小数之间的转换。
+  - `BigFloat`：以 `sig * 10^exp10` 表示的十进制浮点，`prec` 为有效十进制位数上限（默认 50），舍入规则为“恰好一半时远离零”；提供加、减、乘、除、比较与整数/分数转换。
+- **整数与数论工具**：`divmod`、`gcd`、`egcd`、`modInverse`、`powMod`（Montgomery 路径）、`isProbablePrime` / `nextPrime`、`Isqrt` 等。
+- **进制与解析**：`ToBase` / `FromBase` 支持 2–36 进制；`ParseAuto` / `FromAuto` 识别 `0b` / `0x` / `0o` 前缀；`EvalStr` / `EvalFrac` 提供表达式求值（支持 `+ - * / % ^`、后缀 `!` 以及 `gcd`、`lcm`、`fac`、`comb`、`isqrt`、`isprime` 等函数，详见 [docs/API.md](docs/API.md)）。
+- **大数算法与并行**：
+  - 乘法按规模使用基础算法、Karatsuba、Toom-3、AVX2 double-FFT 与多素数 NTT 等路径。
+  - 默认启用线程池并行，可通过编译宏 `GJBIN_DISABLE_PAR=1` 关闭；运行期环境变量 `GJBIN_THREADS` 可限制线程数（不大于硬件并发数）。
+  - 并行只对部分任务有实测收益，小任务可能因调度开销变慢，详见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+- **可选 CUDA 后端**（`dashu_bin_cuda.cu`）：只负责大整数乘法/平方（及批量乘法），使用 3 素数 NTT + Garner CRT；**默认关闭**，需要 `-DGJBIN_ENABLE_CUDA=1` 编译并链接 CUDA 源文件，再在运行期调用 `gjbin::Gpu::Enable()`。未使用 Tensor Core、INT8 或 FP16。
+- **实验性十进制内核**：`-DGJ_DECIMAL_KERNEL=1` 可切换到早期的 base 10^9 十进制整数实现。该路径只覆盖部分 `BigInt` 接口，不提供 `BigRat` / `BigFloat`，也未纳入本次默认内核的测试与性能基准，日常使用请保持默认值 `0`。
 
-int main() {
-    gjbin::BigInt a("123456789012345678901234567890");
-    gjbin::BigInt b("98765432109876543210");
-    gjbin::BigInt p = gjbin::mul(a, b);
-    std::printf("%s\n", p.toDec().c_str());
-}
-```
+## 快速开始
 
-```powershell
-g++ -O2 -std=c++11 -I . your.cpp -o demo
-.\demo.exe
-```
-
-更多用法见 [examples/quickstart.cpp](examples/quickstart.cpp)，仓库内容见下表。
-
-## 仓库内容
-
-| 路径 | 说明 |
-|---|---|
-| `dashu_bin.h` | 主头文件。命名空间 `gjbin`，`BigInt` 使用以 2^64 为底的符号-绝对值表示，不依赖额外库。 |
-| `dashu_bin_cuda.cu` | 可选的 CUDA 后端源码，默认不启用。CPU 路径不需要它。 |
-| `examples/quickstart.cpp` | 最小用法示例。 |
-| `tests/test_basic.cpp` | 不依赖测试框架的基础自检，全部通过返回 0。 |
-| `asm/` | x86-64 汇编原语、生成脚本、标量回退与测试/基准源码（GJ-ASM）。 |
-| `port/` | 平台适配、策略与进制转换相关头文件及测试源码（GJ-PORT）。 |
-| `isa/` | 软件指令集/虚拟机的接口头文件、测试源码与 v0.1 文档（GJ-ISA）。 |
-| `jit/` | 模板 JIT 相关头文件、测试与基准源码（GJ-JIT）。 |
-| `ir/` | 中间表示头文件、`gjc` 驱动、测试与示例 `.gjir`（GJ-IR；支持 SSA 文本 IR、解析/验证/构建/优化、`limb`/`mem` 类型与扩展测试）。 |
-| `hal/` | 硬件抽象层 v0.4 头文件：标量 / base / BMI2+ADX / AVX2 / AVX-512 / IFMA52 / NEON limb 原语、运行期检测与强制切换、与 `gjbin` 的适配、测试与基准源码（GJ-HAL）。 |
-| `par/` | 任务图调度、并行 Karatsuba/NTT、IR 适配层，以及 `gj_par_steal.h` 工作窃取线程池扩展与测试（GJ-PAR）。 |
-| `hw/` | 硬件模型原型（HW-01~03）：`MFMA2` 指令原语软件模型、RV32IM+GJ 自定义扩展模拟器、周期级流水线模型、RISC-V 基准汇编、MFMA2 Verilog 原型/测试台，以及 `hw/docs/` 中的三份研究备忘。属原型与软件对拍，不是流片或 FPGA 实测。 |
-| `gen/` | 将参数化 NTT/公式展开为 GJ-IR 的生成器、扩展测试与性能 harness（GJ-GEN；NTT 支持 `n=2..64`，含固定输入、运行期输入、循环/内存形式及通用公式模板）。 |
-| `v10/` | GJ-DSL、GJB 容器、`gjc_v10` 驱动、测试、示例 `.gj` 与打包脚本（GJ v1.0）。DSL 目前只支持不带分支/循环/递归/输入/除法的直线子集。 |
-| `p4/` | GJ-DSL P4 运行期与 x86-64 直线 JIT 原型：支持运行期 bigint 参数、函数调用、可重复执行与 Auto/Jit/Interp 模式，含 CLI、测试、示例和 CLI 测试脚本。不含控制流/递归；JIT 未在非 x86-64 平台验证。 |
-| `LICENSE` | MIT 许可证。 |
-
-各模块目录只放了源码、测试、示例和少量规格文档，编译产物、备份、日志和临时结果没有放进仓库。
-
-## 主头文件编译与运行
-
-需要支持 C++11 的编译器。以下命令和输出是在 Windows + MinGW-w64 g++ 16.2 上实际运行的结果：
+需要支持 C++11 的编译器。以下命令在 Windows x64 + MinGW-w64 g++ 16.2.0 上实际运行通过：
 
 ```powershell
 g++ -O2 -std=c++11 -I . examples/quickstart.cpp -o quickstart
 .\quickstart.exe
 ```
 
-输出：
-
-```text
-a = 123456789012345678901234567890
-a (hex) = 18ee90ff6c373e0ee4e3f0ad2
-bits of b = 257
-divmod exact = yes
-(2^64 + 1) / 3 = 6148914691236517205.66666666666666666666666666666666666666666666666667
-1/3 + 1/6 = 1/2
-powMod nonzero = yes
-modInverse ok = yes
-a * inv mod m == 1: yes
-```
-
-基础自检：
-
-```powershell
-g++ -O2 -std=c++11 -I . tests/test_basic.cpp -o test_basic
-.\test_basic.exe
-```
-
 实测输出：
 
 ```text
-all basic checks passed (15 checks)
+a * b = 12193263113702179522496570642237463801111263526900
+1/3 + 1/6 = 1/2
+0.1 + 0.2 = 0.3
+1/3 (20 digits) = 0.33333333333333333333
+gcd(a, b) = 90
+a mod 97 = 52
 ```
 
-## 目前验证到什么程度
+更多接口说明见 [docs/API.md](docs/API.md)。
 
-- 本次更新对仓库内的 `dashu_bin.h`（1,106,962 字节）重新用 g++ 16.2（C++11，`-O2`）编译并运行了 `examples/quickstart.cpp` 和 `tests/test_basic.cpp`，均通过。
-- `p4/gj_dsl_runtime.h` 已同步到最新版本。`p4/gj_p4_test.cpp` 在 g++ 16.2（C++17，`-O2`）下编译运行通过，输出为 `P4 runtime tests: checks=214 fails=0`；重新编译的 `gjr_p4.cpp` 运行 `p4/gj_p4_cli_test.ps1`，输出为 `P4 CLI tests: checks=42 fails=0`。本次没有复跑 `gjr_p4.cpp` 的性能基准。
-- `gen/` 三个测试/基准在 g++ 16.2（C++17，`-O2`）下通过：`gj_gen_test.cpp` 输出 `GJ_GEN_TEST OK checks=1652 fails=0`，`gj_gen_ext_test.cpp` 输出 `GJ_GEN_EXT_TEST checks=18 fails=0`，`gj_gen_harness.cpp` 输出 `GJ_GEN_HARNESS checks=69 fails=0`。
-- `ir/` 测试通过：`gj_ir_test.cpp` 输出 `GJ_IR_V03 OK fails=0 checks=160`，`gj_ir_ext_test.cpp` 输出 `IR_EXT_TEST checks=84 fails=0`。
-- `hal/gj_hal_test.cpp` 在禁用可选 GMP 对照、链接 `asm/gj_asm_x86_64.S` 的条件下编译运行通过，输出 `GJ_HAL_V04 OK fails=0 checks=1832 auto=avx2`；本机没有 AVX-512 IFMA 与 NEON，相关后端明确报告 unavailable，未做伪测。
-- `par/gj_par_ext_test.cpp`（工作窃取线程池与 SIMD 扩展）在 g++ 16.2（C++17，`-O2`）下运行通过，输出 `STEAL_TEST fails=0 tasks=1000`。
-- `isa/` 测试通过：`gj_isa_test.cpp` 输出 `GJ-ISA ALL OK fails=0`，`gj_isa_v02_test.cpp` 输出 `GJ_ISA_V02 OK fails=0 cases=160`。
-- `hw/` 软件模型测试在 g++ 16.2（C++17，`-O2`）下通过：`hw_sim_test.cpp` 输出 `hw_sim checks=25459 fails=0`，`riscv_ext_sim_test.cpp` 输出 `RISCV_EXT_TEST fails=0 checks=160015`，`hw02_cycle_test.cpp` 与 `hw02_cycle_sim_test.cpp` 均输出 `fails=0`。`riscv_perf.cpp` 需要先用 RISC-V 工具链生成 `riscv_bin/*.elf`，本次未运行；Verilog 测试台需要 iverilog，本次未做 RTL 仿真。
-- `dashu_bin_cuda.cu` 本次用 CUDA 13.4 的 `nvcc -c -O2 -std=c++17 -arch=sm_120` 编译成目标文件成功；尚未做链接和 GPU 运行验证，因此 GPU 路径是否可用没有确认。
-- `asm/`、`port/`、`jit/`、`v10/` 等其余目录是开发阶段整理的源码快照；除上面写明的测试外，本次没有逐项单独复跑，因此不在这里给出统一的“已全部通过”结论。
-- 本次更新没有做整体性能对比；仓库不提供“全面超过某库”之类的性能结论。部分模块文档中的数字只是开发阶段特定平台、特定规模下的记录。
-- `dashu_bin.h` 中部分中文注释存在历史编码混杂（乱码），源码未改写，不影响本次编译运行。
+## 测试与数据现状
 
-这是一个AI项目，不保证可用性，仅供学习和试验使用。
+本次发布前，统一主头文件（默认内核）在 g++ 16.2.0、`-O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1` 下重新编译并运行了以下测试，全部通过，原始日志在 [`tests/logs/`](tests/logs/)：
 
-## 声明
-全AI制作!!!
+| 测试程序 | 结果 |
+|---|---|
+| `tests/test_basic.cpp` | `all basic checks passed (15 checks)` |
+| `tests/test_bigtypes.cpp` | `checks=95 fails=0` |
+| `tests/random_gmp_test.cpp` | `checks=14328 fails=0` |
+| `tests/verify_small.cpp` | `total=12 fail=0` |
+| `tests/verify_big.cpp` | `total=68 fail=0` |
+| `tests/verify_fft.cpp` | `total=78 fail=0` |
+| `tests/verify_radix.cpp` | `total=840 fail=0` |
+
+此外，冒烟验证了：默认并行构建的 `test_basic` 通过；`-DGJ_DISABLE_WIN_ASM=1` 构建的 `test_basic` 通过；`quickstart.cpp` 编译并运行通过。`-DGJ_DECIMAL_KERNEL=1` 可编译简单 `BigInt` 程序，但因其接口是默认内核的子集，`test_basic.cpp` 会因缺少 `addSmallInPlace` / `toHex` 而编译失败，这属于该实验路径的已知限制，未计入上表。
+
+## 性能数据（摘要）
+
+**以下数据均为本机测出**，环境为 Intel i5-12600KF（Windows x64，g++ 16.2.0，GMP 6.2.1）或 NVIDIA GeForce RTX 5060 8GB（sm_120，CUDA 13.4，MSVC 14.44）。完整表格、口径和原始日志见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) 与 [`benchmarks/results/`](benchmarks/results/)。
+
+需要特别说明：
+
+- 单核、并行与中档探针数据来自默认二进制内核的最新记录；BigFloat A/B 数据来自大数优化分支的最新记录；统一头合并了这些改动并重跑了功能测试，但**尚未在统一头上重跑全部性能基准**。
+- 比值均为“本库 / GMP”，小于 1 表示本库更快；不同表、不同轮的 GMP 绝对耗时存在波动，不宜跨表直接相减。
+- GMP 冻结基线本身只是“初步可用”：23/23 项虽均有数据，但每项通过样本仅 39–46 个（目标 ≥300），0 项达到样本门槛，不能当作严格验收基准。
+
+### CPU 单核单线程（对比 GMP 6.2.1，4 轮中位）
+
+| 负载 | 本库 µs | GMP µs | 本库 / GMP |
+|---|---:|---:|---:|
+| `mul_20k` | 69.15 | 83.00 | 0.833× |
+| `sqr_20k` | 41.89 | 42.59 | 0.984× |
+| `mul_100k` | 612.31 | 581.91 | 1.052× |
+| `sqr_100k` | 384.00 | 348.92 | 1.100× |
+| `divmod_100k_50k` | 829.16 | 638.71 | 1.298× |
+| `egcd_20k` | 2170.13 | 1665.26 | 1.303× |
+| `modinv_20k` | 1869.39 | 1450.86 | 1.289× |
+| `fac_100000` | 5525.20 | 4821.33 | 1.146× |
+| `toBase36_20k` | 235.96 | 171.27 | 1.378× |
+| `parseBase36_20k` | 117.09 | 100.21 | 1.168× |
+
+结论：只有 `mul_20k`、`sqr_20k`、`mul_100k`、`sqr_100k` 基本与 GMP 同级或略快；`divmod`、`egcd`、`modinv`、`toBase36` 仍落后超过 20%，`parseBase36` 波动较大，不记为稳定达标。
+
+### CPU 线程池（默认 16 逻辑线程，对比单线程 GMP）
+
+仅有 3 项有实测收益：`divmod_100k_50k` 461.60 µs vs GMP 726.73 µs（0.635×，并行加速 1.80×）、`fac_100000` 4767.42 µs vs 5007.92 µs（0.952×，1.16×）、`parseBase36_20k` 91.57 µs vs 91.96 µs（0.996×，1.28×）。其余项目大多退化或无收益，例如 `mul_20k` 为 76.98 µs（加速 0.90×）、`toBase36_20k` 为 256.73 µs（加速 0.92×）。
+
+### BigFloat 精度 50 / 200 的 A/B（7 轮交替，`GJ_CORE=6`）
+
+| 负载 | 改造前 µs | 最新 µs | 变化 | GMP µs | 最新 / GMP | 胜轮 |
+|---|---:|---:|---:|---:|---:|---:|
+| `fadd_50` | 0.100 | 0.090 | -13.4% | 0.01 | 5.83× | 4/7 |
+| `fmul_50` | 0.170 | 0.160 | -7.9% | 0.02 | 8.53× | 5/7 |
+| `fdiv_50` | 0.360 | 0.330 | -7.6% | 0.06 | 5.60× | 6/7 |
+| `fadd_200` | 0.280 | 0.250 | -7.6% | 0.02 | 14.22× | 6/7 |
+| `fmul_200` | 0.410 | 0.370 | -8.8% | 0.07 | 5.26× | 6/7 |
+| `fdiv_200` | 1.410 | 1.360 | -3.9% | 0.16 | 8.30× | 5/7 |
+
+结论：新十进制分块快路径相对本库旧版有约 4%–13% 的改善，但绝对值仍比 GMP 慢约 5.3–14.2 倍。
+
+### GPU（RTX 5060，单次完整延迟与批量吞吐分开看）
+
+单次完整延迟（含 H2D + kernel + D2H + 主机 CRT）：
+
+| 十进制位 | GPU ms | 单核 GMP ms | GMP / GPU | 结论 |
+|---:|---:|---:|---:|---|
+| 20,000 | 0.154 | 0.115 | 0.75× | GPU 不赢 |
+| 50,000 | 0.165 | 0.419 | 2.54× | GPU 更快 |
+| 100,000 | 0.197 | 0.899 | 4.56× | GPU 更快 |
+| 200,000 | 0.483（串行基线 DLL） | 3.037 | 6.29× | GPU 更快 |
+
+批量吞吐（50,000 位/任务）：8 个任务时串行基线 2.220 ms、并发版 3.775 ms、单核 GMP 3.537 ms（相对 GMP 约 0.94×，略慢）；16 个任务时 4.306 → 6.017 ms，GMP 7.245 ms（约 1.20×）；32/64 个任务时并发版与串行基线基本持平（8.311 vs 7.946 ms、19.408 vs 19.198 ms），GMP 未测。多流多槽位并发在本机没有带来批量提升，批量吞吐是当前 GPU 后端的弱项。
+
+**正确性**：GPU 20k/50k/100k 位乘与平方、批量任务对拍 CPU 与 GMP 共 22 项全部一致（`total=22 fail=0`）；历史上边缘任务曾出现 1 次 `bad=1`，后续多轮未复现，根因尚未定位。
+
+## 仓库内容
+
+| 路径 | 说明 |
+|---|---|
+| `dashu_bin.h` | 主头文件，命名空间 `gjbin`，包含默认二进制内核、`BigInt` / `BigRat` / `BigFloat`、表达式求值、数论/进制工具，以及可选的实验性十进制内核。 |
+| `dashu_bin_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用。 |
+| `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
+| `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
+| `tests/`、`tests/logs/` | 功能/对拍源码与最近一次运行日志。 |
+| `benchmarks/`、`benchmarks/results/` | 基准源码、原始日志与整理后的 CSV。 |
+| `examples/quickstart.cpp` | 展示 `BigInt` / `BigRat` / `BigFloat` 的最小示例。 |
+| `asm/`、`hal/`、`par/`、`port/`、`ir/`、`isa/`、`jit/`、`gen/`、`hw/`、`p4/`、`v10/` | 以前保留的独立原型与实验模块（汇编、HAL、并行、平台适配、IR/ISA/JIT、生成器、硬件模型、DSL 等）。它们不属于单头核心；本次发布未逐项重新验证这些目录中的测试。 |
+| `LICENSE` | MIT 许可证。 |
+
+## 已知限制与未达标项
+
+- 个人实验项目，未做完整的生产级稳定性、跨平台与 sanitizer 矩阵验证；部分原型模块只有开发阶段记录。
+- 单核 `divmod`、`egcd`、`modinv`、`toBase36` 仍慢于 GMP 超过 20%；中档 125–1298 limb 乘法/平方探针噪声较大，部分点差距明显，只作量级参考。
+- 线程池仅 `divmod` / `fac` / `parseBase36` 有实测收益，其余项目多数退化或无收益。
+- `BigFloat` 不提供 NaN / Infinity 特殊值；除零、非法格式和指数越界会抛出标准异常；结果精度取两操作数 `prec` 的较大值，舍入为“恰好一半时远离零”。
+- GPU 后端只覆盖乘法/平方；2 万位单次延迟不赢单核 GMP，批量吞吐偏弱，且存在一次未复现的边缘对拍失败记录。
+- `GJ_DECIMAL_KERNEL=1` 是早期实验路径，接口不完整，不能与默认内核的三类型接口等价使用。
+- GMP 对照基线的样本数未达预设目标（每项 39–46 个，目标 ≥300），因此所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
+
+## 许可证
+
+[MIT](LICENSE)

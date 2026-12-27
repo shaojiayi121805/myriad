@@ -1,0 +1,7 @@
+<build-dir>\test_basic.cpp: In function 'int main()':
+<build-dir>\test_basic.cpp:22:7: error: 'struct gjbin::BigInt' has no member named 'addSmallInPlace'
+   22 |     b.addSmallInPlace(1);
+      |       ^~~~~~~~~~~~~~~
+<build-dir>\test_basic.cpp:25:13: error: 'struct gjbin::BigInt' has no member named 'toHex'
+   25 |     check(a.toHex() == "18ee90ff6c373e0ee4e3f0ad2", "toHex");
+      |             ^~~~~

@@ -1,0 +1,8 @@
+In file included from <build-dir>tests\test_basic.cpp:2:
+<build-dir>/dashu_bin.h: In function 'void gjbin::powModWithCtxTo(BigInt&, const BigInt&, const BigInt&, const MontCtx&, const BigInt&)':
+<build-dir>/dashu_bin.h:35560:57: warning: 'void* __builtin_memcpy(void*, const void*, long long unsigned int)' reading between 8 and 256 bytes from a region of size 0 [-Wstringop-overread]
+35560 |                     for (int k = 0; k < n; k++) pcur[k] = tp[k];
+      |                                                 ~~~~~~~~^~~~~~~
+<build-dir>/dashu_bin.h:35535:17: note: at offset [17179869176, 549755813632] into source object 'tab' of size 8192
+35535 |             u64 tab[32 * 32];
+      |                 ^~~

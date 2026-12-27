@@ -23,7 +23,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <vector>
+#include <thread>
+#include <algorithm>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -45,6 +52,48 @@ static const u32 BNINV[3] = { 998244351u, 1004535807u, 469762047u };
 static const u32 BR2[3]   = { 932051910u, 542374313u, 460175152u };
 
 static thread_local int g_lastErr = 0;
+
+// ---- MPS / MIG environment detection (policy, not hardware capability guess) ----
+static bool envTruthy(const char *name) {
+    const char *v = std::getenv(name);
+    return v && v[0] && !(v[0] == '0' && v[1] == 0);
+}
+static bool containsNoCase(const char *s, const char *needle) {
+    if (!s || !needle) return false;
+    size_t n = std::strlen(needle);
+    if (n == 0) return false;
+    for (const char *p = s; *p; ++p) {
+        size_t i = 0;
+        while (i < n && p[i] && (p[i] == needle[i] ||
+               (p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]) ==
+               (needle[i] >= 'A' && needle[i] <= 'Z' ? needle[i] + 32 : needle[i]))) ++i;
+        if (i == n) return true;
+    }
+    return false;
+}
+static bool detectMps(void) {
+    if (envTruthy("GJBIN_CUDA_FORCE_MPS")) return true;
+    if (std::getenv("CUDA_MPS_PIPE_DIRECTORY") || std::getenv("CUDA_MPS_ACTIVE_THREAD_PERCENTAGE") ||
+        std::getenv("CUDA_MPS_LOG_DIRECTORY")) return true;
+#if !defined(_WIN32)
+    if (access("/tmp/nvidia-mps/control", F_OK) == 0) return true;
+#endif
+    return false;
+}
+static bool detectMig(void) {
+    if (envTruthy("GJBIN_CUDA_FORCE_MIG")) return true;
+    const char *vd = std::getenv("CUDA_VISIBLE_DEVICES");
+    if (vd && containsNoCase(vd, "MIG-")) return true;
+    int dev = 0, cnt = 0;
+    if (cudaGetDeviceCount(&cnt) == cudaSuccess && cnt > 0 &&
+        cudaGetDevice(&dev) == cudaSuccess) {
+        cudaDeviceProp prop;
+        if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && containsNoCase(prop.name, "MIG"))
+            return true;
+    }
+    cudaGetLastError();
+    return false;
+}
 
 __host__ __device__ static u64 mulhi64(u64 a, u64 b) {
     u64 a0 = a & 0xffffffffULL, a1 = a >> 32;
@@ -1059,14 +1108,17 @@ struct GpuCtx {
     int maxNC;
     int maxBlocks;
     int coop;
+    cudaStream_t stream;   // per-context non-blocking stream: independent concurrent slots
+    unsigned long long leaseGen;
     GpuCtx() : n(0), dA(0), dB(0), dTW(0), dTWLegacy(0), nTwLegacy(0),
                dInA(0), dInB(0), capIn(0),
                dLo(0), dHi(0), capW(0), fastReady(0), dBar(0), maxNC(0),
-               maxBlocks(0), coop(0) {}
+               maxBlocks(0), coop(0), stream(0), leaseGen(0) {}
 };
 
 static void ctxFree(GpuCtx *c) {
     if (!c) return;
+    if (c->stream) { cudaStreamDestroy(c->stream); c->stream = 0; }
     if (c->dA) cudaFree(c->dA);
     if (c->dB) cudaFree(c->dB);
     if (c->dTW) cudaFree(c->dTW);
@@ -1079,16 +1131,111 @@ static void ctxFree(GpuCtx *c) {
     delete c;
 }
 
-// One context per thread; thread exit automatically frees that thread's
-// device buffers (gjcuda_release still only releases the current thread).
-struct GpuCtxHolder {
-    GpuCtx *p;
-    GpuCtxHolder() : p(0) {}
-    ~GpuCtxHolder() { if (p) { ctxFree(p); p = 0; } }
+// Shared, bounded device-context pool.  Each in-flight call leases one context
+// exclusively; 3000 host threads therefore need at most GJBIN_CUDA_CTX_POOL
+// (default 4) sets of device buffers instead of 3000.  Idle contexts are kept
+// for reuse; release_all bumps a generation and frees idle ones immediately,
+// while leased contexts are freed when their call returns.
+struct GpuPool {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<GpuCtx*> idle;
+    int created;
+    int maxCtx;
+    long long acquires;
+    unsigned long long gen;
+    GpuPool() : created(0), maxCtx(4), acquires(0), gen(1) {
+        const char *e = std::getenv("GJBIN_CUDA_CTX_POOL");
+        int v = e ? std::atoi(e) : 4;
+        if (v < 1) v = 1;
+        if (v > 16) v = 16;
+        maxCtx = v;
+    }
 };
-static thread_local GpuCtxHolder g_ctxOwner;
-static std::atomic<unsigned long long> g_releaseGen{1};
-static thread_local unsigned long long g_ctxGen = 1;
+static GpuPool &gpuPool() { static GpuPool *p = new GpuPool(); return *p; }
+static int poolMaxCtx() { GpuPool &p = gpuPool(); std::lock_guard<std::mutex> lk(p.mu); return p.maxCtx; }
+
+static GpuCtx *poolAcquire(void) {
+    GpuPool &p = gpuPool();
+    std::unique_lock<std::mutex> lk(p.mu);
+    for (;;) {
+        if (!p.idle.empty()) {
+            GpuCtx *c = p.idle.back();
+            p.idle.pop_back();
+            if (c->leaseGen != p.gen) {
+                lk.unlock();
+                ctxFree(c);
+                lk.lock();
+                if (p.created > 0) p.created--;
+                continue;
+            }
+            c->leaseGen = p.gen;
+            p.acquires++;
+            return c;
+        }
+        if (p.created < p.maxCtx) {
+            p.created++;
+            lk.unlock();
+            GpuCtx *c = new GpuCtx();
+            lk.lock();
+            c->leaseGen = p.gen;
+            p.acquires++;
+            return c;
+        }
+        p.cv.wait(lk);
+    }
+}
+static void poolRelease(GpuCtx *c) {
+    if (!c) return;
+    GpuPool &p = gpuPool();
+    bool stale;
+    {
+        std::lock_guard<std::mutex> lk(p.mu);
+        stale = (c->leaseGen != p.gen);
+    }
+    if (stale) {
+        ctxFree(c);
+        std::lock_guard<std::mutex> lk(p.mu);
+        if (p.created > 0) p.created--;
+        p.cv.notify_one();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(p.mu);
+        p.idle.push_back(c);
+    }
+    p.cv.notify_one();
+}
+static void poolTrimIdle(void) {
+    GpuPool &p = gpuPool();
+    std::vector<GpuCtx*> dead;
+    {
+        std::lock_guard<std::mutex> lk(p.mu);
+        dead.swap(p.idle);
+        p.created -= (int)dead.size();
+    }
+    for (size_t i = 0; i < dead.size(); i++) ctxFree(dead[i]);
+    p.cv.notify_all();
+}
+static void poolInvalidateAll(void) {
+    GpuPool &p = gpuPool();
+    std::vector<GpuCtx*> dead;
+    {
+        std::lock_guard<std::mutex> lk(p.mu);
+        p.gen++;
+        dead.swap(p.idle);
+        p.created -= (int)dead.size();
+    }
+    for (size_t i = 0; i < dead.size(); i++) ctxFree(dead[i]);
+    p.cv.notify_all();
+}
+struct GpuLease {
+    GpuCtx *c;
+    GpuLease() : c(poolAcquire()) {}
+    ~GpuLease() { poolRelease(c); }
+    GpuLease(const GpuLease &) = delete;
+    GpuLease &operator=(const GpuLease &) = delete;
+};
 
 static int ensure_buf(u32 **p, size_t elems) {
     if (*p) { cudaFree(*p); *p = 0; }
@@ -1096,8 +1243,16 @@ static int ensure_buf(u32 **p, size_t elems) {
     return 0;
 }
 
+static int ensure_stream(GpuCtx *c) {
+    if (c->stream) return 0;
+    cudaError_t e = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
+    if (e != cudaSuccess) { cudaGetLastError(); c->stream = 0; return -4; }
+    return 0;
+}
+
 // 准备 n 对应的工作区 + 旋转因子表（表只在 n 变化时重建）
 static int ensure_ctx(GpuCtx *c, int n) {
+    if (ensure_stream(c) != 0) return -4;
     if (c->n == n) return 0;
     if (c->n != n) {
         if (c->dA) { cudaFree(c->dA); c->dA = 0; }
@@ -1131,26 +1286,36 @@ static int ensure_ctx(GpuCtx *c, int n) {
         if (be != cudaSuccess) { cudaGetLastError(); return -4; }
         cudaMemset(c->dBar, 0, 3 * sizeof(int));
     }
-    if (c->coop == 0) {
-        int coop = 0;
-        cudaError_t ce = cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, 0);
-        c->coop = (ce == cudaSuccess && coop != 0) ? 1 : -1;
-        if (ce != cudaSuccess) cudaGetLastError();
-    }
-    if (c->maxNC <= 0) {
-        int occ = 0, sm = 0;
-        cudaError_t oe = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, k_fast_fused, 256, 0);
-        cudaError_t se = cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, 0);
-        if (oe != cudaSuccess || se != cudaSuccess || occ <= 0 || sm <= 0) {
-            cudaGetLastError();
-            c->maxBlocks = 0;
-            c->maxNC = 0;
-            c->fastReady = 0;
-        } else {
-            c->maxBlocks = occ * sm;
-            int m = c->maxBlocks / 3;   // grid.y = 3 primes, all blocks must be resident
-            c->maxNC = m;
-            c->fastReady = (c->coop > 0 && c->maxNC > 0) ? 1 : 0;
+    // MPS: cooperative grid barriers are not safe when multiple MPS clients
+    // share SMs (cooperative launch residency is process-wide, not MPS-wide).
+    // Force the stage-wise ntt3 path instead of spinning on a partial grid.
+    if (detectMps()) {
+        c->coop = -1;
+        c->maxNC = 0;
+        c->maxBlocks = 0;
+        c->fastReady = 0;
+    } else {
+        if (c->coop == 0) {
+            int coop = 0;
+            cudaError_t ce = cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, 0);
+            c->coop = (ce == cudaSuccess && coop != 0) ? 1 : -1;
+            if (ce != cudaSuccess) cudaGetLastError();
+        }
+        if (c->maxNC <= 0) {
+            int occ = 0, sm = 0;
+            cudaError_t oe = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, k_fast_fused, 256, 0);
+            cudaError_t se = cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, 0);
+            if (oe != cudaSuccess || se != cudaSuccess || occ <= 0 || sm <= 0) {
+                cudaGetLastError();
+                c->maxBlocks = 0;
+                c->maxNC = 0;
+                c->fastReady = 0;
+            } else {
+                c->maxBlocks = occ * sm;
+                int m = c->maxBlocks / 3;   // grid.y = 3 primes, all blocks must be resident
+                c->maxNC = m;
+                c->fastReady = (c->coop > 0 && c->maxNC > 0) ? 1 : 0;
+            }
         }
     }
     c->n = n;
@@ -1184,17 +1349,17 @@ static int ensure_legacy_tw(GpuCtx *c, int n) {
     return 0;
 }
 
-static int ntt3(u32 *dX, int n, int logN, const u32 *dTW, bool inv) {
+static int ntt3(u32 *dX, int n, int logN, const u32 *dTW, bool inv, cudaStream_t stream) {
     const int TH = 256;
     int b1 = (n + TH - 1) / TH;
     dim3 g1((unsigned)b1, 3, 1);
-    k_bitrev<<<g1, TH>>>(dX, n, logN);
+    k_bitrev<<<g1, TH, 0, stream>>>(dX, n, logN);
     for (int s = 0; s < logN; s++) {
         int half = 1 << s;
         int m = n >> 1;
         int b = (m + TH - 1) / TH;
         dim3 g((unsigned)b, 3, 1);
-        k_stage<<<g, TH>>>(dX, n, half, inv ? 1 : 0, dTW);
+        k_stage<<<g, TH, 0, stream>>>(dX, n, half, inv ? 1 : 0, dTW);
     }
     if (inv) {
         u32 s0 = hostModPow((u64)n, (u64)BP1 - 2, BP1);
@@ -1202,7 +1367,7 @@ static int ntt3(u32 *dX, int n, int logN, const u32 *dTW, bool inv) {
         u32 s2 = hostModPow((u64)n, (u64)BP3 - 2, BP3);
         int b = (n + TH - 1) / TH;
         dim3 g((unsigned)b, 3, 1);
-        k_scale<<<g, TH>>>(dX, n, s0, s1, s2);
+        k_scale<<<g, TH, 0, stream>>>(dX, n, s0, s1, s2);
     }
     return 0;
 }
@@ -1215,7 +1380,7 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
                          bool square, int n, int logN, u64 *out, int *outLen) {
     int needw = 2 * (la + lb) - 1;
     if (!c->dBar) return -4;
-    cudaError_t me = cudaMemsetAsync(c->dBar, 0, 3 * sizeof(int));
+    cudaError_t me = cudaMemsetAsync(c->dBar, 0, 3 * sizeof(int), c->stream);
     if (me != cudaSuccess) { g_lastErr = (int)me; return -4; }
     u32 s0 = hostModPow((u64)n, (u64)BP1 - 2, BP1);
     u32 s1 = hostModPow((u64)n, (u64)BP2 - 2, BP2);
@@ -1244,7 +1409,7 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
         &argR20, &argR21, &argR22
     };
     (void)cudaGetLastError();
-    cudaError_t le = cudaLaunchCooperativeKernel((const void *)k_fast_fused, grid, block, args, 0, 0);
+    cudaError_t le = cudaLaunchCooperativeKernel((const void *)k_fast_fused, grid, block, args, 0, c->stream);
     if (le != cudaSuccess) {
         cudaGetLastError();
         if (le == cudaErrorCooperativeLaunchTooLarge) return -30;
@@ -1253,30 +1418,31 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
     }
     int M = needw + 1;
     dim3 gc((unsigned)((needw + 255) / 256), 1, 1);
-    k_fast_crt<<<gc, 256>>>(c->dA, n, needw, c->dB);
+    k_fast_crt<<<gc, 256, 0, c->stream>>>(c->dA, n, needw, c->dB);
     { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -12; } }
     int nb = (M + 255) / 256;
-    k_crt_block_summary<<<nb, 256>>>(c->dB, needw, M, c->dHi);
+    k_crt_block_summary<<<nb, 256, 0, c->stream>>>(c->dB, needw, M, c->dHi);
     { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -13; } }
-    k_crt_block_prefix<<<1, 1024>>>(c->dHi, nb);
+    k_crt_block_prefix<<<1, 1024, 0, c->stream>>>(c->dHi, nb);
     { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -14; } }
-    k_crt_finalize<<<nb, 256>>>(c->dB, needw, M, c->dHi, (u32 *)c->dLo);
+    k_crt_finalize<<<nb, 256, 0, c->stream>>>(c->dB, needw, M, c->dHi, (u32 *)c->dLo);
     { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -15; } }
-    cudaError_t se = cudaDeviceSynchronize();
+    cudaError_t se = cudaStreamSynchronize(c->stream);
     if (se != cudaSuccess) { g_lastErr = (int)se; cudaGetLastError(); return -8; }
 
     int outn = la + lb;
-    if (cudaMemcpy(out, c->dLo, (size_t)outn * sizeof(u64), cudaMemcpyDeviceToHost) != cudaSuccess) return -9;
+    if (cudaMemcpyAsync(out, c->dLo, (size_t)outn * sizeof(u64), cudaMemcpyDeviceToHost, c->stream) != cudaSuccess) return -9;
+    if (cudaStreamSynchronize(c->stream) != cudaSuccess) return -9;
     int resL = outn;
     while (resL > 0 && out[resL - 1] == 0) resL--;
     *outLen = resL;
     return 0;
 }
 
-// 单次乘法核心：输入 a[0..la), b[0..lb)，结果写到 out[0..outLen) 64 位 limb
-// square!=0 时只用 a。返回 0 成功；负值为错误码。
-static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
-                    u64 *out, int *outLen) {
+// 单次乘法核心（在已租得的上下文上运行）：输入 a[0..la), b[0..lb)，
+// 结果写到 out[0..outLen) 64 位 limb；square!=0 时只用 a。返回 0 成功；负值为错误码。
+static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, bool square,
+                        u64 *out, int *outLen) {
     if (!a || !b || !out || !outLen || la <= 0 || lb <= 0) return -2;
     int needw = 2 * (la + lb) - 1;           // 32 位字卷积结果长度
     int n = 1, logN = 0;
@@ -1284,10 +1450,6 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
     if (logN > MAX_NTT_LOG) return -20;      // 交给 CPU（CPU 同样有 2^21 上限）
     if (n < 4) { n = 4; logN = 2; }
 
-    unsigned long long genNow = g_releaseGen.load(std::memory_order_acquire);
-    if (g_ctxGen != genNow) { if (g_ctxOwner.p) { ctxFree(g_ctxOwner.p); g_ctxOwner.p = 0; } g_ctxGen = genNow; }
-    if (!g_ctxOwner.p) g_ctxOwner.p = new GpuCtx();
-    GpuCtx *c = g_ctxOwner.p;
     int rc = ensure_ctx(c, n);
     if (rc != 0) {
         cudaError_t le = cudaGetLastError();
@@ -1304,9 +1466,9 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
             cudaMalloc((void **)&c->dInB, (size_t)needIn0 * sizeof(u64)) != cudaSuccess) return -4;
         c->capIn = needIn0;
     }
-    if (cudaMemcpy(c->dInA, a, (size_t)la * sizeof(u64), cudaMemcpyHostToDevice) != cudaSuccess) return -7;
+    if (cudaMemcpyAsync(c->dInA, a, (size_t)la * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) return -7;
     if (!square) {
-        if (cudaMemcpy(c->dInB, b, (size_t)lb * sizeof(u64), cudaMemcpyHostToDevice) != cudaSuccess) return -7;
+        if (cudaMemcpyAsync(c->dInB, b, (size_t)lb * sizeof(u64), cudaMemcpyHostToDevice, c->stream) != cudaSuccess) return -7;
     }
     int localL = (n < (int)FAST_C) ? n : (int)FAST_C;
     int chunks = n / localL;
@@ -1334,31 +1496,32 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
     dim3 gw((unsigned)bw, 3, 1);
 
     // load A
-    k_load<<<gw, TH>>>(c->dA, n, c->dInA, la);
+    k_load<<<gw, TH, 0, c->stream>>>(c->dA, n, c->dInA, la);
     { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -7; } }
     if (!square) {
-        k_load<<<gw, TH>>>(c->dB, n, c->dInB, lb);
+        k_load<<<gw, TH, 0, c->stream>>>(c->dB, n, c->dInB, lb);
         { cudaError_t le = cudaGetLastError(); if (le != cudaSuccess) { g_lastErr = (int)le; return -7; } }
-        ntt3(c->dA, n, logN, twLegacy, false);
-        ntt3(c->dB, n, logN, twLegacy, false);
+        ntt3(c->dA, n, logN, twLegacy, false, c->stream);
+        ntt3(c->dB, n, logN, twLegacy, false, c->stream);
     } else {
-        ntt3(c->dA, n, logN, twLegacy, false);
+        ntt3(c->dA, n, logN, twLegacy, false, c->stream);
     }
     {
         int b = (n + TH - 1) / TH;
         dim3 g((unsigned)b, 3, 1);
-        k_point<<<g, TH>>>(c->dA, c->dB, n, square ? 1 : 0);
+        k_point<<<g, TH, 0, c->stream>>>(c->dA, c->dB, n, square ? 1 : 0);
     }
-    ntt3(c->dA, n, logN, twLegacy, true);
+    ntt3(c->dA, n, logN, twLegacy, true, c->stream);
 
-    cudaError_t se = cudaDeviceSynchronize();
+    cudaError_t se = cudaStreamSynchronize(c->stream);
     if (se != cudaSuccess) { g_lastErr = (int)se; cudaGetLastError(); return -8; }
 
     // D2H 取 3 个素数的卷积结果
     std::vector<u32> h((size_t)3 * n);
-    if (cudaMemcpy(h.data(), c->dA, (size_t)3 * n * sizeof(u32), cudaMemcpyDeviceToHost) != cudaSuccess) {
+    if (cudaMemcpyAsync(h.data(), c->dA, (size_t)3 * n * sizeof(u32), cudaMemcpyDeviceToHost, c->stream) != cudaSuccess) {
         g_lastErr = (int)cudaGetLastError(); return -9;
     }
+    if (cudaStreamSynchronize(c->stream) != cudaSuccess) { g_lastErr = (int)cudaGetLastError(); return -9; }
 
     // Garner CRT + 32 位进位链（与 CPU gjntt::nttMulRaw 相同）
     std::vector<u32> W((size_t)needw + 8, 0);
@@ -1398,6 +1561,14 @@ static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
     while (L > 0 && out[L - 1] == 0) L--;
     *outLen = L;
     return 0;
+}
+
+// 单次乘法入口：从池里租一个上下文，跑完归还。批量并发路径下多个宿主线程
+// 各自同时走本入口，池保证每个在飞任务独占一套设备缓冲。
+static int mul_impl(const u64 *a, int la, const u64 *b, int lb, bool square,
+                    u64 *out, int *outLen) {
+    GpuLease lease;
+    return mul_impl_ctx(lease.c, a, la, b, lb, square, out, outLen);
 }
 
 #if defined(_WIN32)
@@ -1445,14 +1616,42 @@ GJBIN_CUDA_API int gjbin_cuda_enabled(void) { return gjbin_cuda_g_enabled; }
 GJBIN_CUDA_API int gjbin_cuda_last_error(void) { return g_lastErr; }
 
 GJBIN_CUDA_API void gjbin_cuda_release(void) {
-    if (g_ctxOwner.p) { ctxFree(g_ctxOwner.p); g_ctxOwner.p = 0; }
-    g_ctxGen = g_releaseGen.load(std::memory_order_acquire);
+    // Shared pool: free all currently idle contexts, leave leased ones alone.
+    poolTrimIdle();
 }
 GJBIN_CUDA_API void gjbin_cuda_release_all(void) {
-    // Generation bump: other threads free their context on next call or at thread exit.
-    g_releaseGen.fetch_add(1, std::memory_order_acq_rel);
-    if (g_ctxOwner.p) { ctxFree(g_ctxOwner.p); g_ctxOwner.p = 0; }
-    g_ctxGen = g_releaseGen.load(std::memory_order_acquire);
+    // Generation bump + free idle contexts now; leased contexts are freed when
+    // their call returns (lazy for in-flight calls, immediate for idle pool).
+    poolInvalidateAll();
+}
+
+// Hardware/policy flags used by tests and diagnostics.  *isMps / *isMig are
+// forced overrides too (GJBIN_CUDA_FORCE_MPS / GJBIN_CUDA_FORCE_MIG).
+GJBIN_CUDA_API int gjbin_cuda_env_info(int *isMig, int *isMps, int *poolMax,
+                                       int *coopAttr) {
+    if (isMig) *isMig = detectMig() ? 1 : 0;
+    if (isMps) *isMps = detectMps() ? 1 : 0;
+    GpuPool &p = gpuPool();
+    if (poolMax) *poolMax = p.maxCtx;
+    if (coopAttr) {
+        int v = 0;
+        if (cudaDeviceGetAttribute(&v, cudaDevAttrCooperativeLaunch, 0) != cudaSuccess) {
+            cudaGetLastError();
+            v = 0;
+        }
+        *coopAttr = (detectMps() ? 0 : v);
+    }
+    return 0;
+}
+GJBIN_CUDA_API int gjbin_cuda_pool_info(int *created, int *idle, int *maxCtx,
+                                        long long *acquires) {
+    GpuPool &p = gpuPool();
+    std::lock_guard<std::mutex> lk(p.mu);
+    if (created) *created = p.created;
+    if (idle) *idle = (int)p.idle.size();
+    if (maxCtx) *maxCtx = p.maxCtx;
+    if (acquires) *acquires = p.acquires;
+    return 0;
 }
 
 GJBIN_CUDA_API int gjbin_cuda_mul(const u64 *a, int la, const u64 *b, int lb,
@@ -1473,7 +1672,8 @@ GJBIN_CUDA_API int gjbin_cuda_mul_direct(const u64 *a, int la, const u64 *b, int
 }
 
 /* 批量：A 的第 j 个任务在 A + j*lda，长度 la[j]；B 同理；结果写 out + j*ldo，
-   outLens[j] 返回 limb 数。当前实现为逐个调用 GPU 核心（同一上下文复用缓冲）。 */
+   outLens[j] 返回 limb 数。多任务按池槽位分到多个宿主线程并发提交，每槽位独立
+   上下文 + 独立非阻塞流；线程创建失败时回退逐个串行。 */
 GJBIN_CUDA_API int gjbin_cuda_batch_mul(const u64 *A, const int *la, const u64 *B, const int *lb,
                          int jobs, int lda, int ldb, int n, int square,
                          u64 *out, int ldo, int *outLens) {
@@ -1481,14 +1681,42 @@ GJBIN_CUDA_API int gjbin_cuda_batch_mul(const u64 *A, const int *la, const u64 *
     if (jobs <= 0 || !A || !B || !la || !lb || !out || !outLens) return -2;
     if (lda <= 0 || ldb <= 0 || ldo <= 0) return -2;
     g_lastErr = 0;
-    int done = 0;
-    for (int j = 0; j < jobs; j++) {
+
+    int workers = jobs < poolMaxCtx() ? jobs : poolMaxCtx();
+    if (workers < 1) workers = 1;
+    std::vector<int> rc(jobs, 0);
+
+    auto runTask = [&](int j) {
         int ol = 0;
-        int rc = mul_impl(A + (size_t)j * lda, la[j], B + (size_t)j * ldb, lb[j],
-                          square != 0, out + (size_t)j * ldo, &ol);
-        if (rc != 0) { if (g_lastErr == 0) g_lastErr = rc; return rc; }
+        int r = mul_impl(A + (size_t)j * lda, la[j], B + (size_t)j * ldb, lb[j],
+                         square != 0, out + (size_t)j * ldo, &ol);
+        rc[j] = r;
         outLens[j] = ol;
-        done++;
+    };
+
+    bool threaded = false;
+    try {
+        std::vector<std::thread> th;
+        th.reserve(workers);
+        for (int w = 0; w < workers; ++w) {
+            th.emplace_back([&, w]() {
+                for (int j = w; j < jobs; j += workers) runTask(j);
+            });
+        }
+        for (auto &t : th) t.join();
+        threaded = true;
+    } catch (...) {
+        threaded = false;
+    }
+    if (!threaded) {
+        for (int j = 0; j < jobs; ++j) runTask(j);
+    }
+
+    for (int j = 0; j < jobs; ++j) {
+        if (rc[j] != 0) {
+            if (g_lastErr == 0) g_lastErr = rc[j];
+            return rc[j];
+        }
     }
     return 0;
 }

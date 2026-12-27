@@ -1,9 +1,18 @@
 // ============================================================
-//  dashu_bin.h — 双内核处理大整数
-//  两个内核可选：
-//    - 默认：GJ_DECIMAL_KERNEL=0，用 base 2^64 二进制内核
-//    - -DGJ_DECIMAL_KERNEL=1，用 base 10^9 十进制内核
-//  两个内核共享 gjbin 命名空间和大整数 BigInt 公共 API。
+//  dashu_bin.h — 任意精度大数单头文件库（C++11）
+//
+//  默认二进制内核（GJ_DECIMAL_KERNEL=0）使用 base 2^64 limb，
+//  并提供三套高层数值接口：
+//    - BigInt  : 任意精度整数
+//    - BigRat  : 任意精度精确分数（自动约分，分母恒正）
+//    - BigFloat: 任意精度十进制浮点（sig * 10^exp10，prec 默认 50）
+//
+//  可选 -DGJ_DECIMAL_KERNEL=1 启用实验性的 base 10^9 十进制整数内核：
+//  只提供部分 BigInt 接口，不提供 BigRat/BigFloat，且未纳入本次默认内核
+//  的测试与性能基准。日常使用请保持默认值 0。
+//  默认内核还包含：AVX2 double-FFT / 多素数 NTT、线程池并行、表达式求值、
+//  数论与进制转换，以及需显式编译链接的 CUDA 后端（默认关闭）。
+//  详细功能与实测数据见仓库 README.md、docs/API.md 与 docs/BENCHMARKS.md。
 // ============================================================
 #ifndef GJDJF_BIN_H
 #define GJDJF_BIN_H
@@ -11,14 +20,104 @@
 #ifndef GJ_DECIMAL_KERNEL
 #define GJ_DECIMAL_KERNEL 0
 #endif
+#ifndef GJ_AUTO_BASE_DETECT
+#define GJ_AUTO_BASE_DETECT 1   // 1: ParseAuto/FromAuto 识别 0b/0x 前缀; 可用宏或运行时开关调整
+#endif
+
+// ---- Shared TLS slot: must be visible to both kernels ----
+// The decimal kernel uses GjTlsSlot before the binary branch is reached.
+#include <new>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+#ifndef GJ_TLS_SLOT_DEFINED
+#define GJ_TLS_SLOT_DEFINED
+template<class T>
+struct GjTlsSlot {
+#if defined(_WIN32)
+    struct Box {
+        DWORD key;
+        T obj{};
+        explicit Box(DWORD k) : key(k) {}
+    };
+    DWORD key;
+    static VOID WINAPI callback(PVOID p) {
+        Box *b = (Box*)p;
+        if (b) {
+            FlsSetValue(b->key, nullptr);
+            delete b;
+        }
+    }
+    GjTlsSlot() : key(FlsAlloc(&GjTlsSlot::callback)) {}
+    T &get() {
+        void *p = FlsGetValue(key);
+        if (!p) {
+            Box *b = new Box(key);
+            if (!FlsSetValue(key, b)) {
+                delete b;
+                throw std::bad_alloc();
+            }
+            p = b;
+        }
+        return ((Box*)p)->obj;
+    }
+#else
+    pthread_key_t key;
+    static void destroy(void *p) { delete (T*)p; }
+    GjTlsSlot() {
+        if (pthread_key_create(&key, &GjTlsSlot::destroy) != 0)
+            throw std::bad_alloc();
+    }
+    T &get() {
+        void *p = pthread_getspecific(key);
+        if (!p) {
+            p = new T();
+            if (pthread_setspecific(key, p) != 0) {
+                delete (T*)p;
+                throw std::bad_alloc();
+            }
+        }
+        return *(T*)p;
+    }
+#endif
+};
+#endif
+
+// ---- 运行期线程数目标（env GJBIN_THREADS；<=0 = 硬件并发；未设置时与历史行为一致）----
+#include <thread>
+#include <cstdlib>
+inline int gjThreadTarget() {
+    static int target = -1;
+    if (target < 0) {
+        unsigned hc = std::thread::hardware_concurrency();
+        if (hc == 0) hc = 1;
+        long v = 0;
+        const char *e = std::getenv("GJBIN_THREADS");
+        if (e && *e) v = std::strtol(e, nullptr, 10);
+        if (v <= 0) v = (long)hc;
+        if (v > (long)hc) v = (long)hc;
+        if (v < 1) v = 1;
+        target = (int)v;
+    }
+    return target;
+}
 
 #if GJ_DECIMAL_KERNEL
 
 // ============================================================
-// 十进制处理内核（base 10^9）
+// 十进制处理内核（base 10^9，实验性可选路径）
 // 说明：
 //   - 每个 limb 存 9 位十进制，低位在前；d[0] 是最低一位。
-//   - 与二进制内核共享 gjbin 命名空间和公共 BigInt API。
+//   - 命名空间 gjbin；只实现部分 BigInt 接口，不含 BigRat/BigFloat。
+//   - 默认内核（GJ_DECIMAL_KERNEL=0）不编译本段代码。
 //   - 模块：整数运算、进位借位、取模、幂、数据封装。
 // ============================================================
  
@@ -42,6 +141,7 @@
 #include <condition_variable>
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <functional>
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("O3,unroll-loops")
@@ -84,7 +184,7 @@ static_assert((long long)GJ_CAP * 9 <= (long long)GJ_CAP_DIGITS + 9,
 #endif
 
 #ifndef GJ_NTT_THRESHOLD
-#define GJ_NTT_THRESHOLD 176
+#define GJ_NTT_THRESHOLD 224
 #endif
  
  
@@ -133,8 +233,23 @@ namespace gjbin {
  
 struct GJPoolCache {
     struct Block { void *p; size_t bytes; };
+    // 小对象精确尺寸桶：8..256 字节、4 字节步长（实际使用 idx 2..64）。
+    static const int NCLS = 65;
+    void *small[NCLS];
+    unsigned char cnt[NCLS];
     std::vector<Block> c;
+    GJPoolCache() {
+        for (int i = 0; i < NCLS; i++) { small[i] = nullptr; cnt[i] = 0; }
+    }
+    static int cls(size_t bytes) {
+        if (bytes >= 8 && bytes <= 256 && (bytes & 3) == 0) return (int)(bytes >> 2);
+        return -1;
+    }
     void release() noexcept {
+        for (int i = 2; i < NCLS; i++) {
+            void *p = small[i]; small[i] = nullptr; cnt[i] = 0;
+            while (p) { void *nx = *(void**)p; ::operator delete(p); p = nx; }
+        }
         for (size_t i = 0; i < c.size(); i++) ::operator delete(c[i].p);
         c.clear();
     }
@@ -174,6 +289,12 @@ struct GJPool {
     static void *alloc(size_t bytes) {
         if (bytes == 0) bytes = 1;
         GJPoolCache &cc = cache();
+        int k = GJPoolCache::cls(bytes);
+        if (k >= 0) {
+            void *p = cc.small[k];
+            if (p) { cc.small[k] = *(void**)p; cc.cnt[k]--; return p; }
+            return ::operator new(bytes);
+        }
         for (size_t i = 0; i < cc.c.size(); i++) if (cc.c[i].bytes == bytes) {
             void *p = cc.c[i].p; cc.c[i] = cc.c.back(); cc.c.pop_back(); return p;
         }
@@ -182,6 +303,13 @@ struct GJPool {
     static void dealloc(void *p, size_t bytes) noexcept {
         if (!p) return;
         try {
+            int k = GJPoolCache::cls(bytes);
+            if (k >= 0) {
+                if (gjPoolCacheDead()) { ::operator delete(p); return; }
+                GJPoolCache &cc = cache();
+                if (cc.cnt[k] < 8) { *(void**)p = cc.small[k]; cc.small[k] = p; cc.cnt[k]++; return; }
+                ::operator delete(p); return;
+            }
             if (bytes != 0 && bytes <= (size_t)1024 * 1024 * 1024) {
                 GJPoolCache &cc = cache();
                 if (cc.c.size() < 48) {
@@ -339,11 +467,12 @@ inline BigInt Min(const BigInt &a, const BigInt &b) { return cmp(a, b) <= 0 ? a 
 inline BigInt Max(const BigInt &a, const BigInt &b) { return cmp(a, b) >= 0 ? a : b; }
 inline void   Swap(BigInt &a, BigInt &b) { std::swap(a, b); }
 inline std::string ToString(const BigInt &x) { return x.str(); }
-inline BigInt ToBigInt(const std::string &s) { return BigInt(s); }
+inline BigInt ParseAuto(const std::string &s);
+inline BigInt ToBigInt(const std::string &s) { return ParseAuto(s); }
 
  
 inline bool TryParse(const std::string &s, BigInt &out) {
-    try { out = BigInt(s); return true; } catch (...) { return false; }
+    try { out = ParseAuto(s); return true; } catch (...) { return false; }
 }
  
 inline BigInt ParseOr(const std::string &s, const BigInt &def) {
@@ -358,12 +487,15 @@ inline std::ostream &operator<<(std::ostream &os, const BigInt &x);
 inline std::istream &operator>>(std::istream &is, BigInt &x);
 
  
+inline std::string Plus(const std::string &a, const std::string &b);
 inline std::string Plu(const std::string &a, const std::string &b);
 inline std::string Sub(const std::string &a, const std::string &b);
 inline std::string Mul(const std::string &a, const std::string &b);
 inline std::string Div(const std::string &a, const std::string &b);
 inline std::string Mod(const std::string &a, const std::string &b);
 inline std::string Pow(const std::string &a, const std::string &b);
+inline BigInt      Plus(const BigInt &a, const BigInt &b);
+inline BigInt      Pow(const BigInt &a, const BigInt &b);
 
  
 inline std::string jia      (const std::string &a, const std::string &b);
@@ -397,6 +529,7 @@ inline BigInt      Fac(const BigInt &n);
 inline std::string Fac(const std::string &s);
 inline BigInt      Isqrt(const BigInt &n);
 inline long long   Isqrt(long long v);
+inline std::string Sqrt(const BigInt &v);
 inline std::string Sqrt(const std::string &s);
 inline std::string ModPow(const std::string &a, const std::string &e, const std::string &m);
 inline long long   ModPow(long long a, long long e, long long m);
@@ -601,7 +734,9 @@ inline int cmp(const BigInt &a, const BigInt &b) {
 
  
 // NTT 乘法底层实现。
-namespace GJ_NTT { void parRunCb(int total, const std::function<void(int,int)> &f); }
+namespace GJ_NTT { template<class F> void parRunCb(int total, F &&f); }
+// 十进制加减法的并行阈值（limb 数）；默认 200000，可在运行期调整后调用后续运算。
+inline int &gjdecParThreshold() { static int t = 200000; return t; }
 
 inline BigInt addAbs(const BigInt &a, const BigInt &b) {
     using namespace GJ_;
@@ -614,12 +749,38 @@ inline BigInt addAbs(const BigInt &a, const BigInt &b) {
     const u32 *ap = BigInt::Priv::D(a).data(), *bp = BigInt::Priv::D(b).data();
     const int mn = la < lb ? la : lb;
     const u32 BS = (u32)BASE;
-    if (n < 200000) {
-        u32 carry = 0;
-        int i = 1;
-        for (; i <= mn; i++) { u32 x = ap[i] + bp[i] + carry; u32 c = x >= BS; rp[i] = x - c * BS; carry = c; }
+    if (n < gjdecParThreshold()) {
+        if (n == 1) {
+            u32 x = ap[1] + bp[1]; u32 c = (u32)(x >= BS); rp[1] = c ? (x - BS) : x;
+            BigInt::Priv::L(r) = 1;
+            if (c) rp[++BigInt::Priv::L(r)] = 1;
+            return r;
+        }
+        if (n == 2) {
+            if (mn == 2) {
+                u32 x = ap[1] + bp[1]; u32 c = (u32)(x >= BS); rp[1] = c ? (x - BS) : x;
+                x = ap[2] + bp[2] + c; c = (u32)(x >= BS); rp[2] = c ? (x - BS) : x;
+                BigInt::Priv::L(r) = 2;
+                if (c) rp[++BigInt::Priv::L(r)] = 1;
+                return r;
+            }
+            const u32 *Lp = la >= lb ? ap : bp; const u32 *Sp = la >= lb ? bp : ap;
+            u32 x = Lp[1] + Sp[1]; u32 c = (u32)(x >= BS); rp[1] = c ? (x - BS) : x;
+            x = Lp[2] + c; c = (u32)(x >= BS); rp[2] = c ? (x - BS) : x;
+            BigInt::Priv::L(r) = 2;
+            if (c) rp[++BigInt::Priv::L(r)] = 1;
+            return r;
+        }
+        u32 carry = 0; int i = 1;
+        for (; i + 4 <= mn; i += 4) {
+            u32 x = ap[i] + bp[i] + carry; carry = (u32)(x >= BS); rp[i] = carry ? (x - BS) : x;
+            x = ap[i+1] + bp[i+1] + carry; carry = (u32)(x >= BS); rp[i+1] = carry ? (x - BS) : x;
+            x = ap[i+2] + bp[i+2] + carry; carry = (u32)(x >= BS); rp[i+2] = carry ? (x - BS) : x;
+            x = ap[i+3] + bp[i+3] + carry; carry = (u32)(x >= BS); rp[i+3] = carry ? (x - BS) : x;
+        }
+        for (; i <= mn; i++) { u32 x = ap[i] + bp[i] + carry; u32 c = (u32)(x >= BS); rp[i] = c ? (x - BS) : x; carry = c; }
         const u32 *L = la >= lb ? ap : bp;
-        for (; i <= n; i++) { u32 x = L[i] + carry; u32 c = x >= BS; rp[i] = x - c * BS; carry = c; }
+        for (; i <= n; i++) { u32 x = L[i] + carry; u32 c = (u32)(x >= BS); rp[i] = c ? (x - BS) : x; carry = c; }
         BigInt::Priv::L(r) = n;
         if (carry) { ensureRaw(BigInt::Priv::D(r), n + 3); rp[++BigInt::Priv::L(r)] = 1; }
         return r;
@@ -664,8 +825,23 @@ inline BigInt subAbs(const BigInt &a, const BigInt &b) {
     u32 *rp = BigInt::Priv::D(r).data();
     const u32 *ap = BigInt::Priv::D(a).data(), *bp = BigInt::Priv::D(b).data();
     const u32 BS = (u32)BASE;
-    if (la < 200000) {
+    if (la < gjdecParThreshold()) {
+        if (la == 1) {
+            u32 bi = bp[1]; u32 nbw = (u32)(ap[1] < bi); rp[1] = ap[1] - bi + nbw * BS;
+            BigInt::Priv::L(r) = 1; trim(r); return r;
+        }
+        if (la == 2 && lb == 2) {
+            u32 bi = bp[1]; u32 nbw = (u32)(ap[1] < bi); rp[1] = ap[1] - bi + nbw * BS; u32 borrow = nbw;
+            bi = bp[2] + borrow; nbw = (u32)(ap[2] < bi); rp[2] = ap[2] - bi + nbw * BS;
+            BigInt::Priv::L(r) = 2; trim(r); return r;
+        }
         u32 borrow = 0; int i = 1;
+        for (; i + 4 <= lb; i += 4) {
+            u32 bi = bp[i] + borrow; u32 nb = (u32)(ap[i] < bi); rp[i] = ap[i] - bi + nb * BS; borrow = nb;
+            bi = bp[i+1] + borrow; nb = (u32)(ap[i+1] < bi); rp[i+1] = ap[i+1] - bi + nb * BS; borrow = nb;
+            bi = bp[i+2] + borrow; nb = (u32)(ap[i+2] < bi); rp[i+2] = ap[i+2] - bi + nb * BS; borrow = nb;
+            bi = bp[i+3] + borrow; nb = (u32)(ap[i+3] < bi); rp[i+3] = ap[i+3] - bi + nb * BS; borrow = nb;
+        }
         for (; i <= lb; i++) { u32 bi = bp[i] + borrow; u32 nbw = (u32)(ap[i] < bi); rp[i] = ap[i] - bi + nbw * BS; borrow = nbw; }
         for (; i <= la; i++) { u32 nbw = (u32)(ap[i] < borrow); rp[i] = ap[i] - borrow + nbw * BS; borrow = nbw; }
         BigInt::Priv::L(r) = la; trim(r); return r;
@@ -877,11 +1053,11 @@ inline u32 pwmod(u64 a, u64 e) {
 #ifndef GJ_CPU_THREADS
 #define GJ_CPU_THREADS 0
 #endif
-inline bool &noParFlag() { static thread_local bool v = false; return v; }
+inline bool &noParFlag() { static GjTlsSlot<bool> slot; return slot.get(); }
 // True while the current thread is inside a CpuPool run: either the waiting
 // caller executing its own slice, or a worker executing a queued task.
 // Nested runs fall back to the serial path instead of deadlocking on runMutex.
-inline bool &inCpuPoolCall() { static thread_local bool v = false; return v; }
+inline bool &inCpuPoolCall() { static GjTlsSlot<bool> slot; return slot.get(); }
 struct CpuTask { int tid; int nt; std::function<void(int,int)> fn; };
 struct CpuPool {
     int nt;
@@ -893,8 +1069,7 @@ struct CpuPool {
     bool stop;
     std::exception_ptr workerError;
     CpuPool() : nt(1), remain(0), stop(false), workerError(nullptr) {
-        unsigned hc = std::thread::hardware_concurrency();
-        int n = (int)hc;
+        int n = gjThreadTarget();
 #if GJ_CPU_THREADS > 0
         n = GJ_CPU_THREADS;
 #endif
@@ -967,7 +1142,8 @@ struct CpuPool {
 inline CpuPool &cpuPool() { static CpuPool p; return p; }
 template<class F>
 inline void cpuParFor(int total, const F &f) {
-    if (inCpuPoolCall()) { f(0, 1); return; }
+    // 先判小规模，避免为小 NTT stage 走 TLS/线程池入口检查。
+    if (total < 16384 || inCpuPoolCall() || noParFlag()) { f(0, 1); return; }
     cpuPool().run(total, f);
 }
 template<class F>
@@ -975,9 +1151,11 @@ inline void cpuParForForce(int total, const F &f) {
     if (inCpuPoolCall()) { f(0, 1); return; }
     cpuPool().run(total, f, true);
 }
-inline void parRunCb(int total, const std::function<void(int,int)> &f) {
-    if (inCpuPoolCall()) { f(0, 1); return; }
-    cpuPool().run(total, [&](int tid, int nt){ f(tid, nt); }, true);
+template<class F>
+inline void parRunCb(int total, F &&f) {
+    if (total < 2 || inCpuPoolCall() || noParFlag()) { f(0, 1); return; }
+    F &fn = f;
+    cpuPool().run(total, [&](int tid, int nt){ fn(tid, nt); }, true);
 }
 template<u32 P, u32 G>
 struct Engine {
@@ -1285,14 +1463,14 @@ struct Engine {
 };
 
 template<u32 P, u32 G>
-inline Engine<P, G> &engine() { static thread_local Engine<P, G> e; return e; }
+inline Engine<P, G> &engine() { static GjTlsSlot<Engine<P, G> > slot; return slot.get(); }
 
 struct Pool {
     bool busy;
     u32vec A, B, R1, R2;
     Pool() : busy(false) {}
 };
-inline Pool &pool() { static thread_local Pool p; return p; }
+inline Pool &pool() { static GjTlsSlot<Pool> slot; return slot.get(); }
 
 struct PoolRelease {
     struct Guard {
@@ -1402,7 +1580,7 @@ struct CudaState {
     int seenOn;
     CudaState() : probed(0), usable(0), fails(0), seenOn(0) {}
 };
-inline CudaState &cudaState() { static thread_local CudaState s; return s; }
+inline CudaState &cudaState() { static GjTlsSlot<CudaState> slot; return slot.get(); }
 inline void cudaResetState() {
     CudaState &s = cudaState();
     s.probed = 0; s.usable = 0; s.fails = 0; s.seenOn = 0;
@@ -2117,7 +2295,7 @@ struct Engine64 {
         else if (rem == 2) { inv2(a, cur); cur += 2; }
         if (cur <= logn) invStage(a, cur);
     }};
-inline Engine64 &engine64() { static thread_local Engine64 e; return e; }
+inline Engine64 &engine64() { static GjTlsSlot<Engine64> slot; return slot.get(); }
 
 struct RowEng64 {
     int n, logn;
@@ -2448,7 +2626,7 @@ struct FourEng64 {
         });
     }
 };
-inline FourEng64 &four64() { static thread_local FourEng64 e; return e; }
+inline FourEng64 &four64() { static GjTlsSlot<FourEng64> slot; return slot.get(); }
 
 static inline u32 lim9_dig3(const u32 *d, int l, int o) {
     u32 v = d[l];
@@ -2459,7 +2637,7 @@ static inline u32 lim9_dig3(const u32 *d, int l, int o) {
     std::vector<u64> A, B;
     u32vec digits;
 };
-inline Buf64 &buf64() { static thread_local Buf64 b; return b; }
+inline Buf64 &buf64() { static GjTlsSlot<Buf64> slot; return slot.get(); }
 inline BigInt mulCoreBase1e6_1p(const BigInt &a, const BigInt &b, bool square) {
     Buf64 &tb = buf64();
     const u32vec &da = BigInt::Priv::D(a);
@@ -3222,13 +3400,13 @@ inline void divmodAbs(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
 }
 
 #ifndef GJ_BZ_THRESHOLD
-#define GJ_BZ_THRESHOLD 64         
+#define GJ_BZ_THRESHOLD 2000         
 #endif
 #ifndef GJ_BZ_BASE
 #define GJ_BZ_BASE 32              
 #endif
 
-inline bool &bzFailed() { static thread_local bool f = false; return f; }
+inline bool &bzFailed() { static GjTlsSlot<bool> slot; return slot.get(); }
 
 inline BigInt limbShift(const BigInt &x, int k) {           
     BigInt y;
@@ -3366,7 +3544,7 @@ inline void divmodBZraw(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) 
     q = Q; r = R;
 }
 
-inline long long &bzFallbackCount() { static thread_local long long c = 0; return c; }
+inline long long &bzFallbackCount() { static GjTlsSlot<long long> slot; return slot.get(); }
 
  
 inline void divmodBZ(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
@@ -3656,6 +3834,7 @@ inline BigInt pow(const BigInt &base, const BigInt &exp) {
     BigInt::Priv::N(ans) = baseNeg && exp.isOdd() && !ans.isZero();
     return ans;
 }
+inline BigInt Pow(const BigInt &a, const BigInt &b) { return pow(a, b); }
 
 inline std::ostream &operator<<(std::ostream &os, const BigInt &x) {
     os << x.str(); return os;
@@ -3675,15 +3854,17 @@ inline std::istream &operator>>(std::istream &is, BigInt &x) {
     return is;
 }
 
+inline BigInt ParseAuto(const std::string &s);
 namespace GJ_ {
 inline std::string wrap2(const std::string &a, const std::string &b,
                          BigInt (*fn)(const BigInt &, const BigInt &)) {
-    try { BigInt x(a), y(b); return fn(x, y).str(); }
+    try { BigInt x = ParseAuto(a), y = ParseAuto(b); return fn(x, y).str(); }
     catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
 }
 }  
 
-inline std::string Plu(const std::string &a, const std::string &b) { return GJ_::wrap2(a, b, add); }
+inline std::string Plus(const std::string &a, const std::string &b) { return GJ_::wrap2(a, b, add); }
+inline std::string Plu(const std::string &a, const std::string &b) { return Plus(a, b); }
 inline std::string Sub(const std::string &a, const std::string &b) { return GJ_::wrap2(a, b, sub); }
 inline std::string Mul(const std::string &a, const std::string &b) { return GJ_::wrap2(a, b, mul); }
 inline std::string Div(const std::string &a, const std::string &b) { return GJ_::wrap2(a, b, div); }
@@ -3698,6 +3879,7 @@ inline std::string quyu(const std::string &a, const std::string &b) { return Mod
 inline std::string chengfang(const std::string &a, const std::string &b) { return Pow(a, b); }
 inline std::string chengfang1(const std::string &a, const std::string &b) { return Pow(a, b); }
 
+inline BigInt Plus(const BigInt &a, const BigInt &b) { return add(a, b); }
 inline BigInt jia(const BigInt &a, const BigInt &b) { return add(a, b); }
 inline BigInt jian(const BigInt &a, const BigInt &b) { return sub(a, b); }
 inline BigInt cheng(const BigInt &a, const BigInt &b) { return mul(a, b); }
@@ -4562,7 +4744,7 @@ inline BigInt egcdClassic(const BigInt &a, const BigInt &b, BigInt &x, BigInt &y
     return g;
 }
 
-// ��չŷ����ã����� gcd������������ a*x + b*y = gcd �� x��y��
+// 扩展欧几里得：求 gcd 及系数，满足 a*x + b*y = gcd，g 为 x、y 的 gcd
 inline BigInt Egcd(const BigInt &a, const BigInt &b, BigInt &x, BigInt &y);
 inline bool ModInverse(const BigInt &a, const BigInt &m, BigInt &inv) {
     using namespace GJ_;
@@ -4617,30 +4799,11 @@ inline bool mrPassWithBase(const BigInt &n, const BigInt &nm1, const BigInt &d, 
     }
     return false;
 }
-inline bool IsProbablePrime(const BigInt &n, int rounds = 12, bool preSived = false) {
+inline bool ippCore(const BigInt &n, const BigInt &nm1, const BigInt &d, int s, int total, bool skipFirst) {
     using namespace GJ_;
-    if (BigInt::Priv::N(n) || n.isZero()) return false;
-    if (cmpAbs(n, one()) == 0) return false;
-    if (cmpAbs(n, two()) == 0 || cmpAbs(n, BigInt(3)) == 0) return true;
-    if (isEvenInt(n)) return false;
-    if (!preSived) {
-        const std::vector<unsigned> &sp = smallTrialPrimes();
-        for (size_t i = 1; i < sp.size(); i++) {
-            BigInt q; u32 r = 0;
-            divmodSmall(n, sp[i], q, r);
-            if (r == 0) return cmpAbs(n, BigInt((long long)sp[i])) == 0;
-        }
-    }
-
-    BigInt nm1 = sub(n, one());
-    int s = 0;
-    BigInt d = nm1;
-    while (isEvenInt(d)) { BigInt h; u32 r = 0; divmodSmall(d, 2u, h, r); d = h; s++; }
-
     unsigned long long seed = 88172645463325252ULL;
     const unsigned small_b[] = {2u,3u,5u,7u,11u,13u,17u,19u,23u,29u,31u,37u};
     int nb = (int)(sizeof(small_b)/sizeof(small_b[0]));
-    int total = rounds > nb ? rounds : nb;
     std::vector<BigInt> bases;
     bases.reserve((size_t)total);
     for (int i = 0; i < total; i++) {
@@ -4659,8 +4822,7 @@ inline bool IsProbablePrime(const BigInt &n, int rounds = 12, bool preSived = fa
         if (cmpAbs(a, two()) < 0) a = two();
         bases.push_back(a);
     }
-    std::vector<unsigned char> weak((size_t)total, 0);
-    {
+    if (!skipFirst) {
         BigInt x = powMod(bases[0], d, n);
         if (!(cmpAbs(x, one()) == 0 || cmpAbs(x, nm1) == 0)) {
             bool composite = true;
@@ -4673,6 +4835,7 @@ inline bool IsProbablePrime(const BigInt &n, int rounds = 12, bool preSived = fa
     }
     int remaining = total - 1;
     if (remaining > 0) {
+        std::vector<unsigned char> weak((size_t)remaining, 0);
         if (remaining >= 4 && !noParFlag()) {
             auto work = [&](int tid, int nt) {
                 for (int idx = tid; idx < remaining; idx += nt) {
@@ -4688,6 +4851,45 @@ inline bool IsProbablePrime(const BigInt &n, int rounds = 12, bool preSived = fa
         }
     }
     return true;
+}
+
+inline bool IsProbablePrime(const BigInt &n, int rounds = 12, bool preSived = false) {
+    using namespace GJ_;
+    if (BigInt::Priv::N(n) || n.isZero()) return false;
+    if (cmpAbs(n, one()) == 0) return false;
+    if (cmpAbs(n, two()) == 0 || cmpAbs(n, BigInt(3)) == 0) return true;
+    if (isEvenInt(n)) return false;
+    if (!preSived) {
+        const std::vector<unsigned> &sp = smallTrialPrimes();
+        for (size_t i = 1; i < sp.size(); i++) {
+            BigInt q; u32 r = 0;
+            divmodSmall(n, sp[i], q, r);
+            if (r == 0) return cmpAbs(n, BigInt((long long)sp[i])) == 0;
+        }
+    }
+    BigInt nm1 = sub(n, one());
+    int s = 0;
+    BigInt d = nm1;
+    while (isEvenInt(d)) { BigInt h; u32 r = 0; divmodSmall(d, 2u, h, r); d = h; s++; }
+    int nb = 12;
+    int total = rounds > nb ? rounds : nb;
+    return ippCore(n, nm1, d, s, total, false);
+}
+
+// Reuse first-round base-2 verdict: caller already sifted small primes; skip base-2 powMod when passed; all other rounds stay full strong checks.
+inline bool IsProbablePrimeReuse(const BigInt &n, bool base2Passed, int rounds) {
+    using namespace GJ_;
+    if (BigInt::Priv::N(n) || n.isZero()) return false;
+    if (cmpAbs(n, one()) == 0) return false;
+    if (cmpAbs(n, two()) == 0 || cmpAbs(n, BigInt(3)) == 0) return true;
+    if (isEvenInt(n)) return false;
+    BigInt nm1 = sub(n, one());
+    int s = 0;
+    BigInt d = nm1;
+    while (isEvenInt(d)) { BigInt h; u32 r = 0; divmodSmall(d, 2u, h, r); d = h; s++; }
+    int nb = 12;
+    int total = rounds > nb ? rounds : nb;
+    return ippCore(n, nm1, d, s, total, base2Passed);
 }
 
 inline BigInt NextPrime(const BigInt &n) {
@@ -4738,7 +4940,7 @@ inline BigInt NextPrime(const BigInt &n) {
             for (int j = 0; j < cnt; j++) {
                 if (!pass[(size_t)j]) continue;
                 const BigInt &cc = cand[base + (size_t)j];
-                if (IsProbablePrime(cc, 20, true)) return cc;
+                if (IsProbablePrimeReuse(cc, true, 20)) return cc;
             }
             base += (size_t)cnt;
         }
@@ -4934,7 +5136,7 @@ inline GjHMat gjHalfGcd(const BigInt &a, const BigInt &b) {
 }
 
  
-// ---------- ���ۣ�GCD / ��չŷ����� / ģ�� / ģ�� / ���� ----------
+// ---------- 数论：GCD / 扩展欧几里得 / 模逆 / 模幂 / 阶乘 ----------
 inline BigInt Gcd(BigInt a, BigInt b) {
     using namespace GJ_;
     a = absVal(a); b = absVal(b);
@@ -5559,8 +5761,12 @@ inline long long Isqrt(long long v) {
     return x;
 }
 
+inline std::string Sqrt(const BigInt &v) {
+    try { return Isqrt(v).str(); }
+    catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
 inline std::string Sqrt(const std::string &s) {
-    try { return Isqrt(BigInt(s)).str(); }
+    try { return Sqrt(BigInt(s)); }
     catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
 }
 
@@ -6131,6 +6337,51 @@ inline std::string base_to_dec(const std::string &s, int base) {
     catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
 }
 
+// 十进制/二进制内部判定与转换：ParseAuto/FromAuto 自动识别 0b/0x 前缀。
+// 开关可调：编译期 -DGJ_AUTO_BASE_DETECT=0，或运行时 GjSetAutoBaseDetect(false)。
+#endif
+inline bool &gjAutoBaseDetectFlag() { static bool on = (GJ_AUTO_BASE_DETECT != 0); return on; }
+inline bool GjAutoBaseDetectOn() { return gjAutoBaseDetectFlag(); }
+inline bool GjSetAutoBaseDetect(bool on) { bool old = gjAutoBaseDetectFlag(); gjAutoBaseDetectFlag() = on; return old; }
+inline int GjDetectBase(const std::string &s) {
+    size_t i = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
+    if (i + 1 < s.size() && s[i] == '0') {
+        char c = s[i + 1];
+        if (c == 'b' || c == 'B') return 2;
+        if (c == 'x' || c == 'X') return 16;
+        if (c == 'o' || c == 'O') return 8;
+    }
+    return 10;
+}
+inline BigInt ParseAuto(const std::string &s) {
+    if (!GjAutoBaseDetectOn()) return BigInt(s);
+    size_t i = 0; bool neg = false;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) { neg = (s[i] == '-'); i++; }
+    if (i + 1 < s.size() && s[i] == '0') {
+        char c = s[i + 1]; int base = 0;
+        if (c == 'b' || c == 'B') base = 2;
+        else if (c == 'x' || c == 'X') base = 16;
+        else if (c == 'o' || c == 'O') base = 8;
+        if (base) {
+#if GJ_ENABLE_EXTENDED
+            std::string digits = s.substr(i + 2);
+            if (digits.empty()) throw std::invalid_argument("GJDJF: missing digits after base prefix");
+            if (neg) digits.insert(digits.begin(), '-');
+            return FromBase(digits, base);
+#endif
+        }
+    }
+    return BigInt(s);
+}
+inline BigInt FromAuto(const std::string &s) { return ParseAuto(s); }
+#if GJ_ENABLE_EXTENDED
+inline std::string ToBinaryString(const BigInt &x) { return ToBase(x, 2); }
+inline std::string ToDecimalString(const BigInt &x) { return x.str(); }
+inline std::string ConvertBase(const std::string &s, int fromBase, int toBase) {
+    return ToBase(FromBase(s, fromBase), toBase);
+}
+
 inline std::vector<std::string> SortNum(std::vector<std::string> v) {
     std::vector<BigInt> t; t.reserve(v.size());
     for (size_t i = 0; i < v.size(); i++) t.push_back(BigInt(v[i]));
@@ -6379,6 +6630,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
 }    
 #endif
 
+#if GJ_ENABLE_EXTENDED
 namespace GJ_EXPR {
 
 inline std::string normalizeAscii(const std::string &in) {
@@ -6699,8 +6951,8 @@ inline Poly polyPow(const Poly &a, const BigInt &e) {
     }
     long long k = 0;
     if (!GJ_::toLongLong(e, 100000LL, k))
-        throw std::runtime_error("GJDJF Eval: ����ʽ��ָ��̫��");
-    if (k < 0) throw std::runtime_error("GJDJF Eval: ����ʽ��֧�ָ�ָ��");
+        throw std::runtime_error("GJDJF Eval: 表达式指数太大");
+    if (k < 0) throw std::runtime_error("GJDJF Eval: 表达式不支持负指数");
     Poly r = polyConst(ratFromInt(1));
     Poly base = a;
     while (k > 0) {
@@ -6775,7 +7027,7 @@ inline void skipWs(const std::string &s, std::size_t &i) {
     for (std::size_t k = 0; k < i && k < s.size(); k++)
         if (((unsigned char)s[k] & 0xC0) != 0x80) pos++;
     char buf[96];
-    std::snprintf(buf, sizeof(buf), " (�� %d ���ַ���)", (int)pos + 1);
+    std::snprintf(buf, sizeof(buf), " (第 %d 个字符处)", (int)pos + 1);
     throw std::runtime_error(std::string("GJDJF Eval: ") + msg + buf);
 }
 
@@ -6928,7 +7180,7 @@ public:
     Rat run() {
         Rat v = parseAdd();
         skipWs(s_, i_);
-        if (i_ < s_.size()) fail("ʽ�Ӻ��滹�ж��������");
+        if (i_ < s_.size()) fail("表达式后面还有多余字符");
         return v;
     }
 
@@ -6942,7 +7194,7 @@ private:
     [[noreturn]] void fail(const std::string &msg) const { needPos(s_, i_, msg.c_str()); }
 
     BigInt asInt(const Rat &v, const char *what) {
-        if (!ratIsInt(v)) fail(std::string("���� ") + what + " ֻ������, �յ�һ��С��/����");
+        if (!ratIsInt(v)) fail(std::string("函数 ") + what + " 只接受整数参数，收到分数/小数");
         return v.n;
     }
 
@@ -6978,12 +7230,12 @@ private:
             } else if (c == '/') {
                 i_++;
                 Rat r = parseUnary();
-                if (ratIsZero(r)) fail("���� 0");
+                if (ratIsZero(r)) fail("除以 0");
                 v = ratDiv(v, r);
             } else if (c == '%') {
                 i_++;
                 Rat r = parseUnary();
-                if (ratIsZero(r)) fail("�� 0 ȡģ");
+                if (ratIsZero(r)) fail("对 0 取模");
                 BigInt a = asInt(v, "mod"), b = asInt(r, "mod");
                 v = ratFromInt(mod(a, b));
             } else {
@@ -7026,10 +7278,10 @@ private:
             bool twice = false;
             if (i_ < s_.size() && s_[i_] == '!') { twice = true; i_++; }
             BigInt n = asInt(v, twice ? "!!" : "!");
-            if (BigInt::Priv::N(n)) fail("�׳˵Ĳ�������Ϊ����");
+            if (BigInt::Priv::N(n)) fail("阶乘的参数不能为负数");
             if (twice) {
                 long long k = 0;
-                if (!GJ_::toLongLong(n, 200000LL, k)) fail("˫�׳˵Ĳ���̫��");
+                if (!GJ_::toLongLong(n, 200000LL, k)) fail("双阶乘的参数太大");
                 BigInt r(1);
                 for (long long x = k; x > 0; x -= 2) r = mul(r, BigInt(x));
                 v = ratFromInt(r);
@@ -7037,7 +7289,7 @@ private:
                 try {
                     v = ratFromInt(Fac(n));
                 } catch (const std::exception &ex) {
-                    std::string m = "�׳��㲻��: ";
+                    std::string m = "阶乘运算失败: ";
                     m += ex.what();
                     fail(m);
                 }
@@ -7048,26 +7300,26 @@ private:
      
     Rat parsePrimary() {
         skipSpace();
-        if (i_ >= s_.size()) fail("ʽ�Ӳ�����, ��һ��������");
+        if (i_ >= s_.size()) fail("表达式不完整，缺少后续内容");
         char c = s_[i_];
         if (c == '(' || c == '[' || c == '{') {
             char close = (c == '(') ? ')' : (c == '[' ? ']' : '}');
-            if (++depth_ > 200) fail("����Ƕ��̫��");
+            if (++depth_ > 200) fail("括号嵌套太深");
             i_++;
             Rat v = parseAdd();
             skipSpace();
-            if (i_ >= s_.size() || s_[i_] != close) fail(std::string("��һ�������� '") + close + "'");
+            if (i_ >= s_.size() || s_[i_] != close) fail(std::string("缺少右括号 '") + close + "'");
             i_++;
             depth_--;
             return v;
         }
         if (std::isdigit((unsigned char)c) || c == '.') {
             Rat v;
-            if (!scanNumber(s_, i_, v)) fail("����д����");
+            if (!scanNumber(s_, i_, v)) fail("数字格式错误");
             return v;
         }
         if (std::isalpha((unsigned char)c)) return parseCall();
-        fail("����ֻ��д���֡�����������");
+        fail("变量名只允许字母、数字和下划线");
     }
 
      
@@ -7086,7 +7338,7 @@ private:
         skipSpace();
         if (i_ >= s_.size() || s_[i_] != '(') {
             i_ = st;
-            fail("����ʶ������ '" + name + "' (����ֻ��д���ֻ�������)");
+            fail("未知标识符 '" + name + "' (函数名只允许字母或下划线)");
         }
         i_++;
         std::vector<Rat> args;
@@ -7099,7 +7351,7 @@ private:
                 skipSpace();
                 if (i_ < s_.size() && s_[i_] == ',') { i_++; continue; }
                 if (i_ < s_.size() && s_[i_] == ')') { i_++; break; }
-                fail("����֮��Ҫ�� ',' ����, ĩβҪ�� ')'");
+                fail("函数参数之间需要 ',' 分隔，结尾需要 ')'");
             }
         }
         return apply(name, args);
@@ -7108,18 +7360,18 @@ private:
     void need(const std::string &n, std::size_t got, std::size_t lo, std::size_t hi) {
         if (got >= lo && got <= hi) return;
         char buf[160];
-        if (lo == hi) std::snprintf(buf, sizeof(buf), "���� %s Ҫ %d ������, �յ� %d ��", n.c_str(), (int)lo, (int)got);
-        else std::snprintf(buf, sizeof(buf), "���� %s Ҫ %d~%d ������, �յ� %d ��", n.c_str(), (int)lo, (int)hi, (int)got);
+        if (lo == hi) std::snprintf(buf, sizeof(buf), "函数 %s 需要 %d 个参数，收到 %d 个", n.c_str(), (int)lo, (int)got);
+        else std::snprintf(buf, sizeof(buf), "函数 %s 需要 %d~%d 个参数，收到 %d 个", n.c_str(), (int)lo, (int)hi, (int)got);
         fail(buf);
     }
 
     Rat powerOf(const Rat &b, const Rat &e) {
-        if (!ratIsInt(e)) fail("ָ������������ (��֧��С������)");
+        if (!ratIsInt(e)) fail("指数必须是非负整数 (不支持小数指数)");
         bool negExp = (cmp(e.n, BigInt(0)) < 0);
         BigInt eabs = negExp ? sub(BigInt(0), e.n) : e.n;
 
          
-        if (b.d.isOne() && b.n.isZero() && negExp) fail("���� 0 (0 �ĸ��η�)");
+        if (b.d.isOne() && b.n.isZero() && negExp) fail("除以 0 (0 的负次幂)");
 
          
         bool trivialBase = (b.d.isOne() && (b.n.isZero() || abs(b.n).isOne()));
@@ -7128,15 +7380,14 @@ private:
         long long babs = 0, kk = 0;
         bool baseSmall = (b.d.isOne() && GJ_::toLongLong(abs(b.n), 1000000000LL, babs) && babs > 1);
         if (!trivialBase && !GJ_::toLongLong(eabs, 1000000000LL, kk)) {
-            std::string m = "ָ��̫��";
+            std::string m = "指数太大";
             if (baseSmall) {
                 double est = std::atof(eabs.str().c_str()) * std::log10((double)babs);
                 char buf[192];
-                std::snprintf(buf, sizeof(buf), ": ���Լ�� %.1e λ����, ���� %d λ (GJ_CAP_DIGITS)",
-                              est, (int)GJ_CAP_DIGITS);
+                std::snprintf(buf, sizeof(buf), ": 估算约 %.1e 位数字, 超过 %d 位 (GJ_CAP_DIGITS)", est, (int)GJ_CAP_DIGITS);
                 m += buf;
             } else {
-                m += ": ���λ��Զ������ (GJ_CAP_DIGITS)";
+                m += ": 位数远超上限 (GJ_CAP_DIGITS)";
             }
             fail(m);
         }
@@ -7144,8 +7395,7 @@ private:
             double est = (double)kk * std::log10((double)babs);
             if (est > (double)GJ_CAP_DIGITS) {
                 char buf[224];
-                std::snprintf(buf, sizeof(buf), "���Լ�� %.3g λ����, �������� %d λ (GJ_CAP_DIGITS)",
-                              est, (int)GJ_CAP_DIGITS);
+                std::snprintf(buf, sizeof(buf), "估算约 %.3g 位数字, 超过上限 %d 位 (GJ_CAP_DIGITS)", est, (int)GJ_CAP_DIGITS);
                 fail(buf);
             }
         }
@@ -7165,8 +7415,8 @@ private:
         } catch (const std::exception &ex) {
             std::string w = ex.what();
             std::string m;
-            if (w.find("CAP digits") != std::string::npos) m = "�������λ������ (GJ_CAP_DIGITS), �㲻��";
-            else m = std::string("�˷��㲻��: ") + w;
+            if (w.find("CAP digits") != std::string::npos) m = "结果位数超过上限 (GJ_CAP_DIGITS), 不够用";
+            else m = std::string("乘法运算失败: ") + w;
             fail(m);
         }
         if (cacheable) {
@@ -7178,9 +7428,9 @@ private:
 
     Rat combOf(const BigInt &n, const BigInt &k) {
         long long kk = 0, nn = 0;
-        if (!GJ_::toLongLong(k, 4000000LL, kk)) fail("comb �� k ̫��");
+        if (!GJ_::toLongLong(k, 4000000LL, kk)) fail("comb 的 k 太大");
         if (!GJ_::toLongLong(n, 4000000LL, nn)) {
-            if (kk > 100000) fail("comb �� n ̫��");
+            if (kk > 100000) fail("comb 的 n 太大");
             BigInt r(1);
             for (long long t = 0; t < kk; t++) {
                 r = mul(r, sub(n, BigInt((long long)t)));
@@ -7210,11 +7460,11 @@ private:
         if (n == "fac" || n == "factorial") {
             need(n, a.size(), 1, 1);
             BigInt v = asInt(a[0], "fac");
-            if (BigInt::Priv::N(v)) fail("�׳˵Ĳ�������Ϊ����");
+            if (BigInt::Priv::N(v)) fail("阶乘的参数不能为负数");
             try {
                 return ratFromInt(Fac(v));
             } catch (const std::exception &ex) {
-                std::string m = "�׳��㲻��: ";
+                std::string m = "阶乘运算失败: ";
                 m += ex.what();
                 fail(m);
             }
@@ -7222,19 +7472,19 @@ private:
         if (n == "comb" || n == "choose" || n == "binomial") {
             need(n, a.size(), 2, 2);
             BigInt x = asInt(a[0], "comb"), y = asInt(a[1], "comb");
-            if (BigInt::Priv::N(x) || BigInt::Priv::N(y)) fail("comb �Ĳ�������Ϊ����");
+            if (BigInt::Priv::N(x) || BigInt::Priv::N(y)) fail("comb 的参数不能为负数");
             return combOf(x, y);
         }
         if (n == "isqrt" || n == "sqrt") {
             need(n, a.size(), 1, 1);
             if (n == "isqrt") {
                 BigInt v = asInt(a[0], "isqrt");
-                if (BigInt::Priv::N(v)) fail("�����Ĳ�������Ϊ����");
+                if (BigInt::Priv::N(v)) fail("阶乘的参数不能为负数");
                 return ratFromInt(Isqrt(v));
             }
              
             Rat x = a[0];
-            if (ratSign(x) < 0) fail("�����Ĳ�������Ϊ����");
+            if (ratSign(x) < 0) fail("平方根的参数不能为负数");
             if (x.n.isZero()) return x;
             BigInt sq = mul(x.n, x.d);               
             BigInt r = Isqrt(sq);
@@ -7264,19 +7514,19 @@ private:
         }
         if (n == "mod") {
             need(n, a.size(), 2, 2);
-            if (ratIsZero(a[1])) fail("�� 0 ȡģ");
+            if (ratIsZero(a[1])) fail("对 0 取模");
             return ratFromInt(mod(asInt(a[0], "mod"), asInt(a[1], "mod")));
         }
         if (n == "div" || n == "idiv" || n == "quot") {
             need(n, a.size(), 2, 2);
-            if (ratIsZero(a[1])) fail("���� 0");
+            if (ratIsZero(a[1])) fail("除以 0");
             return ratFromInt(div(asInt(a[0], "div"), asInt(a[1], "div")));
         }
         if (n == "powmod" || n == "modpow") {
             need(n, a.size(), 3, 3);
             BigInt b = asInt(a[0], "powmod"), e = asInt(a[1], "powmod"), m = asInt(a[2], "powmod");
-            if (m.isZero()) fail("powmod ��ģ������ 0");
-            if (BigInt::Priv::N(e)) fail("powmod ��ָ������Ϊ����");
+            if (m.isZero()) fail("powmod 的模数不能为 0");
+            if (BigInt::Priv::N(e)) fail("powmod 的指数不能为负数");
             return ratFromInt(PowMod(b, e, m));
         }
         if (n == "isprime" || n == "prime") {
@@ -7287,7 +7537,7 @@ private:
             need(n, a.size(), 1, 1);
             return ratFromInt((long long)abs(asInt(a[0], "digits")).digits());
         }
-        fail("����ʶ�ĺ��� '" + n + "'");
+        fail("未识别的函数 '" + n + "'");
     }
 
     std::vector<std::string> powKeys_;
@@ -7302,7 +7552,7 @@ public:
     Poly run() {
         Poly v = parseAdd();
         skipWs(s_, i_);
-        if (i_ < s_.size()) fail("ʽ�Ӻ��滹�ж��������");
+        if (i_ < s_.size()) fail("表达式后面还有多余字符");
         return v;
     }
 
@@ -7341,8 +7591,8 @@ private:
             } else if (c == '/') {
                 i_++;
                 Poly r = parseUnary();
-                if (r.t.empty()) fail("���� 0");
-                if (r.t.size() > 1) fail("����ֻ֧�ֳ��Ե���ʽ����, ��֧�ֳ��Զ���ʽ");
+                if (r.t.empty()) fail("除以 0");
+                if (r.t.size() > 1) fail("这里只支持除以单项式，不支持除以多项式");
                 std::string divisor = r.t[0].first;
                 Rat kk = r.t[0].second;
                 if (divisor.empty()) {
@@ -7361,7 +7611,7 @@ private:
                             for (std::size_t y = 0; y < fa.size(); y++)
                                 if (fa[y].first == fm[x].first) fa[y].second -= fm[x].second;
                         }
-                        if (!ok) fail("��������ָ�����, ���򵵲�֧��");
+                        if (!ok) fail("多项式指数必须为非负整数，否则不支持");
                         out.addTerm(monoBuild(fa), ratDiv(v.t[q].second, kk));
                     }
                     v = out;
@@ -7394,9 +7644,9 @@ private:
             if (i_ < s_.size() && s_[i_] == '-') { neg = true; i_++; }
             if (i_ >= s_.size() || !scanNumber(s_, i_, e) || !ratIsInt(e)) {
                 i_ = st;
-                fail("����ʽ��ָ������������");
+                fail("多项式的指数必须为非负整数");
             }
-            if (neg) fail("���򵵲�֧�ָ�ָ�� (��õ���ʽ)");
+            if (neg) fail("多项式不支持负指数 (请改用分式)");
             return polyPow(base, e.n);
         }
         return base;
@@ -7404,22 +7654,22 @@ private:
 
     Poly parsePrimary() {
         skipWs(s_, i_);
-        if (i_ >= s_.size()) fail("ʽ�Ӳ�����, ��һ��������");
+        if (i_ >= s_.size()) fail("表达式不完整，缺少后续内容");
         char c = s_[i_];
         if (c == '(' || c == '[' || c == '{') {
             char close = (c == '(') ? ')' : (c == '[' ? ']' : '}');
-            if (++depth_ > 200) fail("����Ƕ��̫��");
+            if (++depth_ > 200) fail("括号嵌套太深");
             i_++;
             Poly v = parseAdd();
             skipWs(s_, i_);
-            if (i_ >= s_.size() || s_[i_] != close) fail(std::string("��һ�������� '") + close + "'");
+            if (i_ >= s_.size() || s_[i_] != close) fail(std::string("缺少右括号 '") + close + "'");
             i_++;
             depth_--;
             return v;
         }
         if (std::isdigit((unsigned char)c) || c == '.') {
             Rat v;
-            if (!scanNumber(s_, i_, v)) fail("����д����");
+            if (!scanNumber(s_, i_, v)) fail("数字格式错误");
             return polyConst(v);
         }
         if (std::isalpha((unsigned char)c)) {
@@ -7433,11 +7683,11 @@ private:
             skipWs(s_, j);
             if (j < s_.size() && s_[j] == '(') {
                 i_ = st;
-                fail("���򵵲�֧�ֺ������� ' " + name + " '");
+                fail("多项式不支持函数调用 ' " + name + " '");
             }
             return polyVar(name);
         }
-        fail("����ֻ��д���֡�����������");
+        fail("变量名只允许字母、数字和下划线");
     }
 };
 
@@ -7448,11 +7698,11 @@ inline BigInt Eval(const std::string &expr) {
     s = GJ_EXPR::topLevelCancel(s);
     if (s.empty()) return BigInt(0);
     if (GJ_EXPR::exprHasVar(s))
-        throw std::runtime_error("GJDJF Eval: ʽ�����б���, ���ܵ���ֵ�� (�� Simplify / Subs)");
+        throw std::runtime_error("GJDJF Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
     GJ_EXPR::Parser p(s);
     GJ_EXPR::Rat v = p.run();
     if (!GJ_EXPR::ratIsInt(v))
-        throw std::runtime_error("GJDJF Eval: �����������, �� EvalStr ȡС���� EvalFrac ȡ����");
+        throw std::runtime_error("GJDJF Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
     return v.n;
 }
 inline BigInt Eval(const char *expr) { return Eval(std::string(expr ? expr : "")); }
@@ -7488,7 +7738,7 @@ inline std::string EvalFrac(const std::string &expr) {
         s = GJ_EXPR::topLevelCancel(s);
         if (s.empty()) return std::string("0");
         if (GJ_EXPR::exprHasVar(s))
-            throw std::runtime_error("GJDJF Eval: ʽ�����б���, ���ܵ���ֵ�� (�� Simplify / Subs)");
+            throw std::runtime_error("GJDJF Eval: 表达式含变量，无法求数值 (请用 Simplify / Subs)");
         GJ_EXPR::Parser p(s);
         return GJ_EXPR::ratFormatExact(p.run());
     } catch (const std::exception &ex) {
@@ -7536,6 +7786,7 @@ inline std::string Subs(const char *expr, const char *var, const char *value) {
     return Subs(std::string(expr ? expr : ""), std::string(var ? var : ""), std::string(value ? value : ""));
 }
 
+#endif
 inline BigInt::BigInt(unsigned long long v) : len(1), neg(false) {
     d.assign(2, 0);
     if (v) *this = BigInt(std::to_string(v));
@@ -7558,6 +7809,7 @@ inline void divmod(const BigInt &a, const BigInt &b, BigInt &q, BigInt &r) {
     q = div(a, b);
     r = mod(a, b);
 }
+#if GJ_ENABLE_EXTENDED
 inline BigInt gcd(const BigInt &a, const BigInt &b) { return Gcd(a, b); }
 inline BigInt gcdBinary(const BigInt &a, const BigInt &b) { return Gcd(a, b); }
 inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) { return Gcd(a, b); }
@@ -7577,6 +7829,7 @@ inline bool modInverse(const BigInt &a, const BigInt &m, BigInt &inv) { return M
 inline bool isProbablePrime(const BigInt &n, int = 25) { return IsPrime(n); }
 inline bool isprime(const BigInt &n) { return IsPrime(n); }
 inline BigInt nextPrime(const BigInt &n) { return NextPrime(n); }
+#endif
 
 inline BigInt decPow2(size_t s) {
     BigInt r(1), b(2);
@@ -7589,7 +7842,7 @@ inline BigInt decPow2(size_t s) {
     return r;
 }
  
-// ---------- ��λ��λ��ȡ����������ں˱���ͬ���� ----------
+// ---------- 位/字节提取，保证与内核保持一致 ----------
 inline BigInt shlBits(const BigInt &a, size_t s) {
     if (a.isZero() || s == 0) return a;
     return mul(a, decPow2(s));
@@ -7597,7 +7850,7 @@ inline BigInt shlBits(const BigInt &a, size_t s) {
 inline BigInt shrBits(const BigInt &a, size_t s) {
     if (a.isZero() || s == 0) return a;
     BigInt aa = abs(a), q, r;
-    divmodAbs(aa, decPow2(s), q, r);
+    GJ_::divmodAbs(aa, decPow2(s), q, r);
     if (BigInt::Priv::N(a) && !q.isZero()) BigInt::Priv::N(q) = true;
     return q;
 }
@@ -7645,7 +7898,7 @@ inline unsigned long long decCtzImpl(const BigInt &a) {
     size_t lo = (size_t)(j - 1) * 9, hi = b.bitLength();
     while (lo + 1 < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        BigInt q, r; divmodAbs(b, decPow2(mid), q, r);
+        BigInt q, r; GJ_::divmodAbs(b, decPow2(mid), q, r);
         if (r.isZero()) lo = mid; else hi = mid;
     }
     return lo;
@@ -7664,7 +7917,7 @@ inline void BigInt::shrBitsInPlace(size_t s) { *this = shrBits(*this, s); }
 #else
 
 // ============================================================
-// �������ںˣ�base 2^64 little-endian limb + ����λ
+// 二进制内核：base 2^64 little-endian limb + 符号位
 // ============================================================
 #include <algorithm>
 #include <atomic>
@@ -7698,6 +7951,68 @@ inline void BigInt::shrBitsInPlace(size_t s) { *this = shrBits(*this, s); }
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+#ifndef GJ_TLS_SLOT_DEFINED
+// ---- GJ_PORT_P3: 安全的线程本地存储 ----
+// MinGW/GCC on Windows implements C++ thread_local via emutls.  On worker
+// threads (std::thread/pthread), libwinpthread runs its emutls TSD destructor
+// before the C++ thread_local destructor list, so emutls storage is already
+// freed when non-trivial thread_local destructors run.  That caused
+// intermittent heap corruption/terminate after 8t/16t stress phases.
+// GjTlsSlot stores the object outside emutls and releases it through a real
+// per-thread callback (FLS on Windows, pthread key elsewhere).
+template<class T>
+struct GjTlsSlot {
+#if defined(_WIN32)
+    struct Box {
+        DWORD key;
+        T obj{};
+        explicit Box(DWORD k) : key(k) {}
+    };
+    DWORD key;
+    static VOID WINAPI callback(PVOID p) {
+        Box *b = (Box*)p;
+        if (b) {
+            FlsSetValue(b->key, nullptr);
+            delete b;
+        }
+    }
+    GjTlsSlot() : key(FlsAlloc(&GjTlsSlot::callback)) {}
+    T &get() {
+        void *p = FlsGetValue(key);
+        if (!p) {
+            Box *b = new Box(key);
+            if (!FlsSetValue(key, b)) {
+                delete b;
+                throw std::bad_alloc();
+            }
+            p = b;
+        }
+        return ((Box*)p)->obj;
+    }
+#else
+    pthread_key_t key;
+    static void destroy(void *p) { delete (T*)p; }
+    GjTlsSlot() {
+        if (pthread_key_create(&key, &GjTlsSlot::destroy) != 0)
+            throw std::bad_alloc();
+    }
+    T &get() {
+        void *p = pthread_getspecific(key);
+        if (!p) {
+            p = new T();
+            if (pthread_setspecific(key, p) != 0) {
+                delete (T*)p;
+                throw std::bad_alloc();
+            }
+        }
+        return *(T*)p;
+    }
+#endif
+};
 #endif
 
 // ---- GJ_PORT_P3: 跨平台线程/核/暂停/亲和性/对齐与 64x64->128 封装 ----
@@ -7776,34 +8091,103 @@ inline void alignedFree(void *p) {
 }
 } // namespace gjport
 
-// ---- GJ_PORT_P3: 线程本地块缓存；默认通用 thread_local，Windows TEB 仅可选加速 ----
-// Windows x64 TEB gs:0x1480 直读需显式打开 GJBIN_USE_TEB_FASTPATH=1；关闭时所有平台走标准 thread_local。
+// ---- GJ_PORT_P3: 线程本地块缓存；随线程退出通过 GjTlsSlot 回收 ----
+// 旧实现把 GjAlloc 缓存链表指针放在 TEB TlsSlots 直读槽中，线程退出时没有
+// 清理回调：每退出一个 worker 线程就永久泄漏最多 4 个已缓存块（24h soak 中
+// 线程反复创建/退出会造成明显 WS 增长）。改为 FLS/pthread key 持有缓存头，
+// 线程退出回调中逐块释放。
 struct GjAllocHdr { size_t bytes; size_t pad; };
-#ifndef GJBIN_USE_TEB_FASTPATH
-#define GJBIN_USE_TEB_FASTPATH 1
+struct GjAllocCache {
+    GjAllocHdr *head = nullptr;
+    bool dead = false;
+    // 小对象精确尺寸桶：8..128 字节、8 字节步长，共 16 档。
+    // 仅用于快速分配/释放；其他尺寸仍走原来的 head 链表。
+    static const int NCLASS = 16;
+    GjAllocHdr *bkt[NCLASS] = {};
+    unsigned char bcnt[NCLASS] = {};
+    static int cls(size_t bytes) {
+        if (bytes >= 8 && bytes <= 128 && (bytes & 7) == 0) return (int)(bytes >> 3) - 1;
+        return -1;
+    }
+    void release() {
+        GjAllocHdr *h = head;
+        head = nullptr;
+        while (h) {
+            GjAllocHdr *nxt = (GjAllocHdr*)h->pad;
+            ::operator delete((void*)h);
+            h = nxt;
+        }
+        for (int i = 0; i < NCLASS; i++) {
+            h = bkt[i]; bkt[i] = nullptr; bcnt[i] = 0;
+            while (h) {
+                GjAllocHdr *nxt = (GjAllocHdr*)h->pad;
+                ::operator delete((void*)h);
+                h = nxt;
+            }
+        }
+    }
+#if defined(_WIN32)
+    static VOID WINAPI flsCallback(PVOID p) {
+        GjAllocCache *c = (GjAllocCache*)p;
+        if (c) { c->release(); c->dead = true; }
+    }
+#else
+    static void pthreadCallback(void *p) {
+        GjAllocCache *c = (GjAllocCache*)p;
+        if (c) { c->release(); c->dead = true; }
+    }
 #endif
-#if GJBIN_USE_TEB_FASTPATH && defined(_WIN64) && (defined(__x86_64__) || defined(__amd64__)) && defined(__GNUC__)
+};
+#if defined(_WIN64) && (defined(__x86_64__) || defined(__amd64__)) && defined(__GNUC__)
 static inline DWORD gjallocTlsIndex() {
     static const DWORD idx = (DWORD)TlsAlloc();
     return idx;
 }
-static inline void *gjallocGet() {
+static inline void *gjallocTlsGetRaw() {
     DWORD idx = gjallocTlsIndex();
     if (idx >= 64) return nullptr;
     void *r;
     __asm__("movq %%gs:0x1480(,%1,8), %0" : "=r"(r) : "r"((unsigned long long)idx));
     return r;
 }
-static inline void gjallocSet(void *p) {
+static inline void gjallocTlsSetRaw(void *p) {
     DWORD idx = gjallocTlsIndex();
     if (idx >= 64) return;
     __asm__("movq %0, %%gs:0x1480(,%1,8)" :: "r"(p), "r"((unsigned long long)idx) : "memory");
 }
-#else
-static inline void *&gjallocSlotRef() { static thread_local void *slot = nullptr; return slot; }
-static inline void *gjallocGet() { return gjallocSlotRef(); }
-static inline void gjallocSet(void *p) { gjallocSlotRef() = p; }
 #endif
+inline GjAllocCache &gjallocCache() {
+#if defined(_WIN64) && (defined(__x86_64__) || defined(__amd64__)) && defined(__GNUC__)
+    if (gjallocTlsIndex() < 64) {
+        void *p = gjallocTlsGetRaw();
+        if (!p) {
+            GjAllocCache *c = new GjAllocCache();
+            gjallocTlsSetRaw(c);
+            static const DWORD key = FlsAlloc(&GjAllocCache::flsCallback);
+            if (key != FLS_OUT_OF_INDEXES) FlsSetValue(key, c);
+            p = c;
+        }
+        return *(GjAllocCache*)p;
+    }
+    static GjTlsSlot<GjAllocCache> fallback;
+    return fallback.get();
+#elif defined(_WIN32)
+    // Keep the box alive after the callback (dead=true) so any deallocate from a
+    // later FLS destructor bypasses the cache instead of creating a fresh,
+    // never-cleaned cache.  Only one tiny box per thread is retained.
+    static const DWORD key = FlsAlloc(&GjAllocCache::flsCallback);
+    void *p = FlsGetValue(key);
+    if (!p) {
+        GjAllocCache *c = new GjAllocCache();
+        if (!FlsSetValue(key, c)) { delete c; throw std::bad_alloc(); }
+        p = c;
+    }
+    return *(GjAllocCache*)p;
+#else
+    static thread_local GjAllocCache cache;
+    return cache;
+#endif
+}
 template<class T>
 struct GjAlloc {
     using value_type = T;
@@ -7812,34 +8196,39 @@ struct GjAlloc {
     T *allocate(size_t n) {
         if (n > (size_t)-1 / sizeof(T)) throw std::bad_array_new_length();
         size_t bytes = (n ? n : 1) * sizeof(T);
-#if defined(_WIN64) && (defined(__x86_64__) || defined(__amd64__)) && defined(__GNUC__)
-        if (bytes >= 8) {
-            // TLS 缓存：优先取走链表头块，避免直接调用 operator new
-            GjAllocHdr *head = (GjAllocHdr*)gjallocGet();
-            if (head && head->bytes == bytes) {
-                gjallocSet((void*)head->pad);
-                head->pad = 0;
-                return (T*)(head + 1);
-            }
-            GjAllocHdr *prev = nullptr, *bestPrev = nullptr, *best = nullptr;
-            GjAllocHdr *cur = head;
-            int steps = 0;
-            while (cur && steps < 4) {
-                GjAllocHdr *nxt = (GjAllocHdr*)cur->pad;
-                if (cur->bytes >= bytes && (!best || cur->bytes < best->bytes)) {
-                    best = cur; bestPrev = prev;
-                    if (cur->bytes == bytes) break; // 精确匹配直接取走，不再扫描链表
+if (bytes >= 8) {
+            // 线程本地缓存：小对象优先走 O(1) 精确桶，其余尺寸走原 head 链表。
+            GjAllocCache &cache = gjallocCache();
+            int bc = GjAllocCache::cls(bytes);
+            if (!cache.dead && bc >= 0) {
+                GjAllocHdr *h = cache.bkt[bc];
+                if (h) {
+                    cache.bkt[bc] = (GjAllocHdr*)h->pad;
+                    cache.bcnt[bc]--;
+                    h->pad = 0;
+                    return (T*)(h + 1);
                 }
-                prev = cur; cur = nxt; steps++;
-            }
-            if (best) {
-                if (bestPrev) bestPrev->pad = (size_t)((GjAllocHdr*)best->pad);
-                else gjallocSet((void*)(GjAllocHdr*)best->pad);
-                best->pad = 0;
-                return (T*)(best + 1);
+            } else if (!cache.dead) {
+                GjAllocHdr *head = cache.head;
+                GjAllocHdr *prev = nullptr, *bestPrev = nullptr, *best = nullptr;
+                GjAllocHdr *cur = head;
+                int steps = 0;
+                while (cur && steps < 4) {
+                    GjAllocHdr *nxt = (GjAllocHdr*)cur->pad;
+                    if (cur->bytes >= bytes && (!best || cur->bytes < best->bytes)) {
+                        best = cur; bestPrev = prev;
+                        if (cur->bytes == bytes) break; // 精确匹配直接取走，不再扫描链表
+                    }
+                    prev = cur; cur = nxt; steps++;
+                }
+                if (best) {
+                    if (bestPrev) bestPrev->pad = (size_t)((GjAllocHdr*)best->pad);
+                    else cache.head = (GjAllocHdr*)best->pad;
+                    best->pad = 0;
+                    return (T*)(best + 1);
+                }
             }
         }
-#endif
         GjAllocHdr *h = (GjAllocHdr*)::operator new(sizeof(GjAllocHdr) + bytes);
         h->bytes = bytes; h->pad = 0;
         return (T*)(h + 1);
@@ -7847,9 +8236,21 @@ struct GjAlloc {
     void deallocate(T *p, size_t) noexcept {
         if (!p) return;
         GjAllocHdr *h = ((GjAllocHdr*)p) - 1;
-#if defined(_WIN64) && (defined(__x86_64__) || defined(__amd64__)) && defined(__GNUC__)
-        if (h->bytes >= 8 && h->bytes <= (1u << 20)) {
-            GjAllocHdr *head = (GjAllocHdr*)gjallocGet();
+if (h->bytes >= 8 && h->bytes <= (1u << 20)) {
+            GjAllocCache &cache = gjallocCache();
+            if (!cache.dead) {
+                int bc = GjAllocCache::cls(h->bytes);
+                if (bc >= 0) {
+                    if (cache.bcnt[bc] < 4) {
+                        h->pad = (size_t)cache.bkt[bc];
+                        cache.bkt[bc] = h;
+                        cache.bcnt[bc]++;
+                        return;
+                    }
+                    ::operator delete((void*)h);
+                    return;
+                }
+                GjAllocHdr *head = cache.head;
             GjAllocHdr *cur = head;
             int cnt = 0;
             // 最多缓存 4 块（每块 <= 1 MiB，总计 <= 4 MiB）；满时淘汰最旧块，把新释放的块放入链表头
@@ -7864,10 +8265,10 @@ struct GjAlloc {
                 }
             }
             h->pad = (size_t)head;
-            gjallocSet(h);
+            cache.head = h;
             return;
+            }
         }
-#endif
         ::operator delete((void*)h);
     }
     template<class U, class... Args>
@@ -7951,8 +8352,11 @@ inline unsigned detectMask() {
     return m;
 }
 inline const char *requestedEnv() {
-    const char *f = std::getenv("GJ_FORCE_BACKEND");
-    return f ? f : "";
+    static const std::string f = []() -> std::string {
+        const char *e = std::getenv("GJ_FORCE_BACKEND");
+        return e ? std::string(e) : std::string();
+    }();
+    return f.c_str();
 }
 inline unsigned caps() {
     static const unsigned m = []() {
@@ -7989,42 +8393,53 @@ inline bool hasAvx512() { return (caps() & (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | 
 inline bool hasBmi2() { return (caps() & CAP_BMI2) != 0; }
 inline bool hasAdx()  { return (caps() & CAP_ADX) != 0; }
 inline int activeBackend() {
-    const unsigned m = caps();
-    if (hasAvx512()) return BE_AVX512;
-    if (hasAvx2()) return BE_AVX2;
-    if (hasAvx1() && hasSse2()) return BE_AVX1;
-    if (hasSse2()) return BE_SSE2;
-    return BE_SCALAR;
+    static const int id = []() {
+        const unsigned m = caps();
+        if ((m & (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2)) == (CAP_AVX512F | CAP_AVX2 | CAP_AVX1 | CAP_SSE2)) return BE_AVX512;
+        if ((m & (CAP_AVX1 | CAP_AVX2)) == (CAP_AVX1 | CAP_AVX2)) return BE_AVX2;
+        if ((m & CAP_AVX1) && (m & CAP_SSE2)) return BE_AVX1;
+        if (m & CAP_SSE2) return BE_SSE2;
+        return BE_SCALAR;
+    }();
+    return id;
 }
 inline const char *backendName() {
-    size_t n = 0; const BackendDesc *t = backendTable(n);
-    int id = activeBackend();
-    for (size_t i = 0; i < n; i++) if (t[i].id == id) return t[i].name;
-    return "scalar";
+    static const char *nm = []() {
+        size_t n = 0; const BackendDesc *t = backendTable(n);
+        int id = activeBackend();
+        for (size_t i = 0; i < n; i++) if (t[i].id == id) return t[i].name;
+        return "scalar";
+    }();
+    return nm;
 }
 inline const char *requestedBackend() {
-    const char *f = requestedEnv();
-    return (f && *f) ? f : "auto";
+    static const std::string v = []() {
+        const char *f = requestedEnv();
+        return (f && *f) ? std::string(f) : std::string("auto");
+    }();
+    return v.c_str();
 }
 } // namespace gjcpu
 
 // ------------------------------------------------------------
-//  CUDA / GPU ���У������� limb �棬Ĭ�ϲ����ã�
+//  CUDA / GPU 并行：按 limb 存，默认不启用
 // ------------------------------------------------------------
-// GJBIN_ENABLE_CUDA : �� 1 �Ű� GPU �ӿڱ��ͷ�ļ�����ʱ�����
-//                    dashu_bin_cuda.cu һ�������򣨻��������� obj����
-//                    ���������ڻᱨ�Ҳ��� gjbin_cuda_* ���š�
-//                    �� 0��Ĭ�ϣ�ʱͷ�ļ���ȫ�԰������� CUDA ������
-// ����ʱ���� gjbin_cuda_g_enabled Ĭ�� 0���رգ���
-//                    ����ͨ������* / sqr / powMod ...��ʱ������ GPU ������
-//                    ��Ҫʱ�� gjbin::Gpu::Enable()���� SetEnabled(true)��
-//                    ���Զ�������Disable() ��ʱ�ػ� CPU��
-// GJBIN_CUDA_MIN_LIMBS : �Զ������ż����� NTT �任���� n��u32 �֣�2 ���ݣ�
-//                    �ƣ�Ĭ�� 16384��Լ 5 ��λʮ���ƣ������� RTX 5060 ʵ�⣺
-//                    2 ��λ CPU 0.18ms / GPU 0.42ms��5 ��λ 0.76/0.46��
-//                    10 ��λ 2.32/0.62��20 ��λ 6.75/1.09�����ż�ȡ 16384
-//                    ��n��16384 �� ��5 ��λ���Զ��� GPU������ CPU ���죩��
-// GJBIN_CUDA_BATCH_MAX : �����ӿ�Ĭ�Ϸ����С��
+// GJBIN_ENABLE_CUDA : 置 1 才把 GPU 接口编译进头文件；此时必须把
+//                    dashu_bin_cuda.cu 一起编译（或链接其 obj），
+//                    否则链接时会报找不到 gjbin_cuda_* 符号。
+//                    置 0（默认）时头文件完全不依赖 CUDA 后端。
+// 运行时开关 gjbin_cuda_g_enabled 默认 0（关闭）：
+//                    普通运算（* / sqr / powMod ...）不会走 GPU 自动分流。
+//                    需要时用 gjbin::Gpu::Enable()（或 SetEnabled(true)）
+//                    手动打开；Disable() 则实时切回 CPU。
+// GJBIN_CUDA_MIN_LIMBS : 自动分流的最小长度（NTT 变换长度 n，u32 字，2 的幂），
+//                    默认 16384（约 5 万位十进制）。本机 RTX 5060 实测
+//                    （含完整 H2D + kernel + D2H + 主机 CRT）：
+//                    2 万位 GPU 0.154 ms / 单核 GMP 0.115 ms（不赢）；
+//                    5 万位 0.165 / 0.419 ms；10 万位 0.197 / 0.899 ms；
+//                    20 万位 0.483 / 3.037 ms（基线 DLL）。批量吞吐目前
+//                    仍弱于公开多槽位实现，详见 docs/BENCHMARKS.md。
+// GJBIN_CUDA_BATCH_MAX : 批量接口默认分批大小上限。
 // ------------------------------------------------------------
 #ifndef GJBIN_ENABLE_CUDA
 #define GJBIN_ENABLE_CUDA 0
@@ -8051,6 +8466,8 @@ int  gjbin_cuda_batch_mul(const uint64_t *A, const int *la, const uint64_t *B, c
 int  gjbin_cuda_last_error(void);
 void gjbin_cuda_release(void);
 void gjbin_cuda_release_all(void);
+int  gjbin_cuda_env_info(int *isMig, int *isMps, int *poolMax, int *coopAttr);
+int  gjbin_cuda_pool_info(int *created, int *idle, int *maxCtx, long long *acquires);
 extern int gjbin_cuda_g_enabled;
 int  gjbin_cuda_set_enabled(int on);
 int  gjbin_cuda_enabled(void);
@@ -8156,6 +8573,7 @@ u64 gjasm_lin_sub(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
 void gjasm_lin_add(u64 *r, const u64 *a, const u64 *b, size_t n, u64 ca, u64 cb);
 int gjasm_lehmer2_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
 int gjasm_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+void gjasm_mul_unbal(u64 *r, const u64 *a, size_t na, const u64 *b, size_t nb);
 }
 inline bool gj_fastMulAsm() { return gjcpu::hasBmi2() && gjcpu::hasAdx(); }
 #else
@@ -8831,9 +9249,45 @@ static const GjBinShiftDesc GJ_SHR_TABLE[] = {
     {gjcpu::BE_SCALAR, "scalar", 0,                      gjbin_scalar_shr_bits},
 };
 
+static inline u64 gjbin_small_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    switch (n) {
+    case 0: return 0;
+    case 1: { u128 z = (u128)a[0] + b[0]; r[0] = (u64)z; return (u64)(z >> 64); }
+    case 2: { u128 z = (u128)a[0] + b[0]; r[0] = (u64)z; u64 c = (u64)(z >> 64);
+              z = (u128)a[1] + b[1] + c; r[1] = (u64)z; return (u64)(z >> 64); }
+    case 3: { u128 z = (u128)a[0] + b[0]; r[0] = (u64)z; u64 c = (u64)(z >> 64);
+              z = (u128)a[1] + b[1] + c; r[1] = (u64)z; c = (u64)(z >> 64);
+              z = (u128)a[2] + b[2] + c; r[2] = (u64)z; return (u64)(z >> 64); }
+    case 4: { u128 z = (u128)a[0] + b[0]; r[0] = (u64)z; u64 c = (u64)(z >> 64);
+              z = (u128)a[1] + b[1] + c; r[1] = (u64)z; c = (u64)(z >> 64);
+              z = (u128)a[2] + b[2] + c; r[2] = (u64)z; c = (u64)(z >> 64);
+              z = (u128)a[3] + b[3] + c; r[3] = (u64)z; return (u64)(z >> 64); }
+    default: { u64 c = 0; for (size_t i = 0; i < n; i++) { u128 z = (u128)a[i] + b[i] + c; r[i] = (u64)z; c = (u64)(z >> 64); } return c; }
+    }
+}
+static inline u64 gjbin_small_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    switch (n) {
+    case 0: return 0;
+    case 1: { u64 av = a[0], bv = b[0]; r[0] = av - bv; return (u64)(av < bv); }
+    case 2: { u64 br = 0;
+              u64 av = a[0], bv = b[0]; u64 t = av - bv, b1 = (av < bv), b2 = 0; u64 t2 = t; r[0] = t2; br = b1 | b2;
+              av = a[1]; bv = b[1]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[1] = t2; return b1 | b2; }
+    case 3: { u64 br = 0;
+              u64 av = a[0], bv = b[0]; u64 t = av - bv, b1 = (av < bv), b2 = 0; u64 t2 = t; r[0] = t2; br = b1 | b2;
+              av = a[1]; bv = b[1]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[1] = t2; br = b1 | b2;
+              av = a[2]; bv = b[2]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[2] = t2; return b1 | b2; }
+    case 4: { u64 br = 0;
+              u64 av = a[0], bv = b[0]; u64 t = av - bv, b1 = (av < bv), b2 = 0; u64 t2 = t; r[0] = t2; br = b1 | b2;
+              av = a[1]; bv = b[1]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[1] = t2; br = b1 | b2;
+              av = a[2]; bv = b[2]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[2] = t2; br = b1 | b2;
+              av = a[3]; bv = b[3]; t = av - bv; b1 = (av < bv); t2 = t - br; b2 = (t < br); r[3] = t2; return b1 | b2; }
+    default: { u64 br = 0; for (size_t i = 0; i < n; i++) { u64 av = a[i], bv = b[i]; u64 t = av - bv, b1 = (av < bv); u64 t2 = t - br, b2 = (t < br); r[i] = t2; br = b1 | b2; } return br; }
+    }
+}
 static inline u64 gjbin_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
-    // Win64 的 adc 标量汇编在所有尺寸都快于当前 AVX2 进位链核，直接走它避免表分发开销。
+    // Win64 小 limb 走宿主内联快路径，避开 extern 汇编调用边界；n>=8 仍由 extern asm 胜出。
+    if (n <= 4) return gjbin_small_add_n(r, a, b, n);
     return gjbin_add_n(r, a, b, n);
 #else
     if (n <= GJBIN_SSE2_MIN) return gjbin_scalar_add_n(r, a, b, n);
@@ -8851,6 +9305,7 @@ static inline u64 gjbin_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n)
 }
 static inline u64 gjbin_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
+    if (n <= 4) return gjbin_small_sub_n(r, a, b, n);
     return gjbin_sub_n(r, a, b, n);
 #else
     if (n <= GJBIN_SSE2_MIN) return gjbin_scalar_sub_n(r, a, b, n);
@@ -8908,7 +9363,7 @@ inline int clz64(u64 x) {
 #endif
 }
 
-// 128/64 �޷��ų�����hi < d������ divq �� #DE���������̣�rem ���������
+// 128/64 无符号除法：用 hi < d 避免 divq 的 #DE（除零）异常，商和余数正常返回。
 inline u64 div128by64(u64 hi, u64 lo, u64 d, u64 &rem) {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
     u64 q;
@@ -8920,7 +9375,7 @@ inline u64 div128by64(u64 hi, u64 lo, u64 d, u64 &rem) {
     return (u64)(cur / d);
 #endif
 }
-// �ж� q * b <= a��q<2^64, b<2^128, a<2^128������ 64 λ�ֿ�˱��� 128 λ���
+// 判断 q * b <= a（q<2^64, b<2^128, a<2^128），用 64 位分块乘法比较 128 位结果。
 inline bool mul64x128Le(u64 q, u128 b, u128 a) {
     u64 b0 = (u64)b, b1 = (u64)(b >> 64);
     u128 p0 = (u128)b0 * q;
@@ -8935,7 +9390,7 @@ inline bool mul64x128Le(u64 q, u128 b, u128 a) {
     if (r1 != ah) return r1 < ah;
     return lo0 <= al;
 }
-// 64 λС�̳�����ǰ�� n/d < 8����֧less 3 λ�ָ���
+// 64 位小商除法：当前 n/d < 8，使用 3 位分支处理。
 static inline u64 div1Small(u64 n, u64 d, u64 &rem) {
     u64 r = n, q = 0, m;
     m = 0 - (u64)((r >> 2) >= d); r -= (d << 2) & m; q |= 4 & m;
@@ -8943,8 +9398,8 @@ static inline u64 div1Small(u64 n, u64 d, u64 &rem) {
     m = 0 - (u64)(r >= d);        r -= d & m;        q |= 1 & m;
     rem = r; return q;
 }
-// GMP hgcd2 ��� 128/128 ��λ���ࣺ���� q=floor(n/d)��n ��Ϊ������
-// ǰ�� n>=d��n��d �� 64 λ���� 0���� < 2^64��
+// GMP hgcd2 风格的 128/128 位除法：计算 q=floor(n/d)，n 为被除数。
+// 前提 n>=d，n、d 的 64 位高位不全为 0（均 < 2^64）。
 static inline u64 div2_rem128(u128 &n, u128 d) {
     u64 n1 = (u64)(n >> 64), n0 = (u64)n;
     u64 d1 = (u64)(d >> 64), d0 = (u64)d;
@@ -8973,14 +9428,14 @@ static inline u64 div2_rem128(u128 &n, u128 d) {
     n = ((u128)n1 << 64) | n0;
     return q;
 }
-// 64x64 -> �з��� 128��q �޷��š�m �з��ţ�
+// 64x64 -> 有符号 128 位（q 无符号，m 有符号）
 static inline i128 mul_q_i64(u64 q, i64 m) {
     u64 am = (m < 0) ? (0ULL - (u64)m) : (u64)m;
     u128 p = (u128)q * am;
     return (m < 0) ? -(i128)p : (i128)p;
 }
-// 128/128 ������������������ǰ����a / b < 2^64��
-// ��Сʱ�ø� 64 λ��֧lessС�̹�����У�������̻��˹�һ��Ӳ�� divq��
+// 128/128 除法：只有当商满足 a / b < 2^64 时有效。
+// 较小时用这个 64 位分支小商估算，否则走通用硬件 divq。
 inline u64 divmod128Fast(u128 a, u128 b, u128 &remOut) {
     u64 ah = (u64)(a >> 64), al = (u64)a;
     u64 bh = (u64)(b >> 64), bl = (u64)b;
@@ -8990,7 +9445,7 @@ inline u64 divmod128Fast(u128 a, u128 b, u128 &remOut) {
         remOut = rem;
         return q;
     }
-    if ((ah >> 3) < bh) {                         // �� 64 λ��ֵ�� <= 7
+    if ((ah >> 3) < bh) {                         // 商 64 位高位 <= 7
         u64 remH;
         u64 q = div1Small(ah, bh, remH);
         while (q && !mul64x128Le(q, b, a)) q--;
@@ -9036,7 +9491,7 @@ inline int ctz64(u64 x) {
 }
 
 // ------------------------------------------------------------
-//  BigInt: �޷��ž���ֵ d (little-endian)
+//  BigInt: 无符号绝对值 d (little-endian)
 // ------------------------------------------------------------
 class BigInt;
 inline void parallelFor(int total, const std::function<void(int, int)> &f);
@@ -9241,21 +9696,44 @@ public:
         }
         if (carry) d.push_back(carry);
     }
-    // �����ڷǸ�����ֵ: *this += b
+    // 用于非负绝对值: *this += b
     void addAbsInPlace(const BigInt &b) {
-        size_t n = d.size() < b.d.size() ? b.d.size() : d.size();
-        if (d.size() < n) d.resize(n, 0);
-        u64 carry = 0;
-        for (size_t i = 0; i < n; i++) {
-            u64 av = d[i];
-            u64 bv = i < b.d.size() ? b.d[i] : 0;
-            u128 cur = (u128)av + bv + carry;
-            d[i] = (u64)cur; carry = (u64)(cur >> 64);
+        size_t na = d.size(), nb = b.d.size();
+        if (na == nb) {
+            if (na == 0) { neg = false; return; }
+#if GJ_WIN64_GNU_ASM
+            u64 carry = gjbin_add_n_fast(d.data(), d.data(), b.d.data(), na);
+#else
+            u64 carry = 0;
+            for (size_t i = 0; i < na; i++) {
+                u128 cur = (u128)d[i] + b.d[i] + carry;
+                d[i] = (u64)cur; carry = (u64)(cur >> 64);
+            }
+#endif
+            if (carry) d.push_back(carry);
+        } else {
+            size_t n = na < nb ? na : nb, m = na < nb ? nb : na;
+            if (d.size() < m) d.resize(m, 0);
+            u64 carry = 0;
+#if GJ_WIN64_GNU_ASM
+            if (n) carry = gjbin_add_n_fast(d.data(), d.data(), b.d.data(), n);
+#else
+            for (size_t i = 0; i < n; i++) {
+                u128 cur = (u128)d[i] + b.d[i] + carry;
+                d[i] = (u64)cur; carry = (u64)(cur >> 64);
+            }
+#endif
+            if (na < nb) { for (size_t i = n; i < m; i++) d[i] = b.d[i]; }
+            while (carry && n < m) {
+                u64 v = d[n] + carry;
+                carry = (v < carry) ? 1 : 0;
+                d[n] = v; n++;
+            }
+            if (carry) d.push_back(1);
         }
-        if (carry) d.push_back(carry);
         neg = false;
     }
-    // �����ڷǸ�����ֵ�� *this >= b: *this -= b
+    // 用于非负绝对值: *this >= b 时 *this -= b
     void subAbsInPlace(const BigInt &b) {
         u64 borrow = 0;
         for (size_t i = 0; i < d.size(); i++) {
@@ -9304,7 +9782,7 @@ public:
         }
         return out;
     }
-    std::string toDec() const;      // ʵ�ּ� divmod ֮�� (���ν���ת��)
+    std::string toDec() const;      // 实现基于 divmod 的分治十进制转换
     std::string str() const { return toDec(); }
     friend std::ostream &operator<<(std::ostream &os, const BigInt &x) { return os << x.toDec(); }
     friend bool operator==(const BigInt &a, const BigInt &b) { return a.neg == b.neg && a.d == b.d; }
@@ -9312,7 +9790,7 @@ public:
 };
 
 // ------------------------------------------------------------
-//  ��������ֵ����
+//  十进制数值辅助
 // ------------------------------------------------------------
 inline int cmpAbs(const BigInt &a, const BigInt &b) {
     if (a.d.size() != b.d.size()) return a.d.size() < b.d.size() ? -1 : 1;
@@ -9339,7 +9817,7 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
     size_t na = a.d.size(), nb = b.d.size();
     if (na == nb) {
         if (na == 0) return r;
-        r.d.resize(na);
+        r.d.resize(na + 1); r.d[na] = 0;
 #if GJ_WIN64_GNU_ASM
         u64 carry = gjbin_add_n_fast(r.d.data(), a.d.data(), b.d.data(), na);
 #else
@@ -9349,32 +9827,32 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
             r.d[i] = (u64)cur; carry = (u64)(cur >> 64);
         }
 #endif
-        if (carry) r.d.push_back(1);
-        return r;   // �淶����ͬ����ӣ���� limb ���㣨���λ push 1�����ع淶
+        if (carry) r.d[na] = 1; else r.d.pop_back();
+        return r;   // 预分配 na+1 消除 carry 触发的二次分配
     }
     size_t n = na < nb ? na : nb, m = na < nb ? nb : na;
-    r.d.resize(m);
+    r.d.resize(m + 1); r.d[m] = 0;
     u64 carry = 0;
 #if GJ_WIN64_GNU_ASM
     if (n) carry = gjbin_add_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
     else carry = 0;
     const GjVec &lg = (na >= nb) ? a.d : b.d;
-    for (size_t i = n; i < m; i++) r.d[i] = lg[i];
+    if (m > n) std::memcpy(r.d.data() + n, lg.data() + n, (m - n) * sizeof(u64));
 #else
     for (size_t i = 0; i < n; i++) {
         u128 cur = (u128)a.d[i] + b.d[i] + carry;
         r.d[i] = (u64)cur; carry = (u64)(cur >> 64);
     }
     const GjVec &lg = (na >= nb) ? a.d : b.d;
-    for (size_t i = n; i < m; i++) r.d[i] = lg[i];
+    if (m > n) std::memcpy(r.d.data() + n, lg.data() + n, (m - n) * sizeof(u64));
 #endif
     while (carry && n < m) {
         u64 v = r.d[n] + carry;
         carry = (v < carry) ? 1 : 0;
         r.d[n] = v; n++;
     }
-    if (carry) r.d.push_back(1);
-    // �ӷ�����һ������֮�ͱع�һ������� limb ���㣩������ norm ���
+    if (carry) r.d[m] = 1; else r.d.pop_back();
+    // 加法：两个正数之和必大于任一操作数（按 limb 相加），最后 norm
     return r;
 }
 // require |a| >= |b|
@@ -9404,7 +9882,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
 #if GJ_WIN64_GNU_ASM
     if (n) borrow = gjbin_sub_n_fast(r.d.data(), a.d.data(), b.d.data(), n);
     else borrow = 0;
-    for (size_t i = n; i < na; i++) r.d[i] = a.d[i];
+    if (na > n) std::memcpy(r.d.data() + n, a.d.data() + n, (na - n) * sizeof(u64));
 #else
     for (size_t i = 0; i < n; i++) {
         u64 av = a.d[i], bv = b.d[i];
@@ -9412,7 +9890,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
         u64 t2 = t - borrow; u64 b2 = (t < borrow);
         r.d[i] = t2; borrow = b1 | b2;
     }
-    for (size_t i = n; i < na; i++) r.d[i] = a.d[i];
+    if (na > n) std::memcpy(r.d.data() + n, a.d.data() + n, (na - n) * sizeof(u64));
 #endif
     while (borrow && n < na) {
         u64 v = r.d[n];
@@ -9426,7 +9904,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
 inline BigInt add(const BigInt &a, const BigInt &b) {
     if (a.neg == b.neg) {
         BigInt r = addAbs(a, b);
-        r.neg = a.neg;   // ͬ���Ҷ��߽Թ淶����طǸ�������+�� neg=false
+        r.neg = a.neg;   // 同号且二者均规范，结果非负时 neg=false
         return r;
     }
     int c = cmpAbs(a, b);
@@ -9522,12 +10000,12 @@ inline BigInt shrBits(const BigInt &a, size_t s) {
 }
 
 // ------------------------------------------------------------
-//  �˷�: <=32 limb �� schoolbook(mulRaw)��>32 limb �� Karatsuba(gjmul)��
-//  ��ģ�󵽴���ģ��(gjntt::nttWins)�ж� NTT ��ʡ�ģ��������� NTT(gjntt)
+//  乘法: <=32 limb 用 schoolbook(mulRaw)，>32 limb 用 Karatsuba(gjmul)
+//  更大规模由大数模块(gjntt::nttWins)判断 NTT 是否更省，决定走 NTT(gjntt)
 // ------------------------------------------------------------
 // ------------------------------------------------------------
-//  ��д x86-64 ����ں� (Win64 ABI, mulx + adcx + adox)
-//  ��Ҫ BMI2 + ADX (i5-12600KF �� Haswell �� CPU ����)
+//  手写 x86-64 汇编内核 (Win64 ABI, mulx + adcx + adox)
+//  需要 BMI2 + ADX (i5-12600KF 等 Haswell 之后 CPU 支持)
 // ------------------------------------------------------------
 #if GJ_WIN64_GNU_ASM
 extern "C" u64 gjbin_addmul1u(u64 *r, const u64 *a, size_t n, u64 b);
@@ -15665,11 +16143,11 @@ __asm__(
 ".long .Lmb_tc7-.Lmb_tab\n"
 ".att_syntax prefix\n");
 #endif
-// �ӷ����ں�: r[0..n) = a[0..n) + b[0..n) + cin�����ؽ�λ (0/1)
+// 加法汇编内核: r[0..n) = a[0..n) + b[0..n) + cin，返回进位 (0/1)
 // Win64: rcx=r, rdx=a, r8=b, r9=n, [rsp+40]=cin
 extern "C" u64 gjbin_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
 extern "C" u64 gjbin_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-// �������ں�: r[0..n) = a[0..n) - b[0..n) - bin�����ؽ�λ (0/1)
+// 减法汇编内核: r[0..n) = a[0..n) - b[0..n) - bin，返回借位 (0/1)
 extern "C" u64 gjbin_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
 extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 
@@ -15677,7 +16155,7 @@ extern "C" u64 gjbin_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// �ĸ��������Զ���չ����8 limb/�飬������ call��lea/dec/jnz ���ƻ� CF��
+// 四个操作数自动展开成 8 limb/块，避免 call；lea/dec/jnz 不破坏 CF。
 ".weak gjbin_add_nc\n""gjbin_add_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_add_nc_norem\n""test r9, r9\n""jz .Lgjbin_add_nc_remonly\n""bt r10, 0\n"".Lgjbin_add_nc_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_nc_rem\n""jmp .Lgjbin_add_nc_grp\n"".Lgjbin_add_nc_remonly:\n""bt r10, 0\n"".Lgjbin_add_nc_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_nc_rem2\n""jmp .Lgjbin_add_nc_done\n"".Lgjbin_add_nc_norem:\n""test r9, r9\n""jz .Lgjbin_add_nc_zero\n""bt r10, 0\n"".Lgjbin_add_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_add_nc_grp\n""jmp .Lgjbin_add_nc_done\n"".Lgjbin_add_nc_zero:\n""bt r10, 0\n"".Lgjbin_add_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_add_n\n""gjbin_add_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_add_n_norem\n""test r9, r9\n""jz .Lgjbin_add_n_remonly\n""bt r10, 0\n"".Lgjbin_add_n_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_n_rem\n""jmp .Lgjbin_add_n_grp\n"".Lgjbin_add_n_remonly:\n""bt r10, 0\n"".Lgjbin_add_n_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_add_n_rem2\n""jmp .Lgjbin_add_n_done\n"".Lgjbin_add_n_norem:\n""test r9, r9\n""jz .Lgjbin_add_n_zero\n""bt r10, 0\n"".Lgjbin_add_n_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_add_n_grp\n""jmp .Lgjbin_add_n_done\n"".Lgjbin_add_n_zero:\n""bt r10, 0\n"".Lgjbin_add_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_sub_nc\n""gjbin_sub_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_sub_nc_norem\n""test r9, r9\n""jz .Lgjbin_sub_nc_remonly\n""bt r10, 0\n"".Lgjbin_sub_nc_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_nc_rem\n""jmp .Lgjbin_sub_nc_grp\n"".Lgjbin_sub_nc_remonly:\n""bt r10, 0\n"".Lgjbin_sub_nc_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_nc_rem2\n""jmp .Lgjbin_sub_nc_done\n"".Lgjbin_sub_nc_norem:\n""test r9, r9\n""jz .Lgjbin_sub_nc_zero\n""bt r10, 0\n"".Lgjbin_sub_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_sub_nc_grp\n""jmp .Lgjbin_sub_nc_done\n"".Lgjbin_sub_nc_zero:\n""bt r10, 0\n"".Lgjbin_sub_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak gjbin_sub_n\n""gjbin_sub_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lgjbin_sub_n_norem\n""test r9, r9\n""jz .Lgjbin_sub_n_remonly\n""bt r10, 0\n"".Lgjbin_sub_n_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_n_rem\n""jmp .Lgjbin_sub_n_grp\n"".Lgjbin_sub_n_remonly:\n""bt r10, 0\n"".Lgjbin_sub_n_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lgjbin_sub_n_rem2\n""jmp .Lgjbin_sub_n_done\n"".Lgjbin_sub_n_norem:\n""test r9, r9\n""jz .Lgjbin_sub_n_zero\n""bt r10, 0\n"".Lgjbin_sub_n_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lgjbin_sub_n_grp\n""jmp .Lgjbin_sub_n_done\n"".Lgjbin_sub_n_zero:\n""bt r10, 0\n"".Lgjbin_sub_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".att_syntax prefix\n");
 #endif
 #if GJ_WIN64_GNU_ASM
@@ -15796,7 +16274,7 @@ __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
 // u64 gjbin_submul1u(u64 *un, const u64 *v, size_t n, u64 q)
-// Win64: rcx=un, rdx=v, r8=n, r9=q; un[0..n+1) -= q*v[0..n); �������ս�λ
+// Win64: rcx=un, rdx=v, r8=n, r9=q; un[0..n+1) -= q*v[0..n)，返回最终借位
 ".weak gjasm_submul1u\n""gjasm_submul1u:\n"
 "push rbx\n""push rsi\n""push rdi\n"
 "mov rdi, rcx\n""mov r10, rdx\n""mov rdx, r9\n""mov rcx, r8\n"
@@ -15871,7 +16349,7 @@ __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
 // u64 gjbin_submul_ret(u64 *un, const u64 *v, size_t n, u64 q)
-// un[0..n) -= q*v[0..n); ����Ӧ�ٴ� un[n] ��ȥ�Ľ�λ/�߻� (���� un[n])
+// un[0..n) -= q*v[0..n)，并相应把 un[n] 减去借位/高位（返回 un[n]）
 ".weak gjasm_submul_ret\n"
 "gjasm_submul_ret:\n"
 "push rbx\n"
@@ -16001,6 +16479,9 @@ inline void mulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     }
 #if GJ_WIN64_GNU_ASM
     if (gjcpu::hasBmi2() && gjcpu::hasAdx()) {
+        // Hand-written unbalanced multiply: small side <=48, large side >=128.
+        if (na >= 8 && na <= 48 && nb >= 128 && nb > na) { gjasm_mul_unbal(r, a, na, b, nb); return; }
+        if (nb >= 8 && nb <= 48 && na >= 128 && na > nb) { gjasm_mul_unbal(r, b, nb, a, na); return; }
         if (na == nb) {
             switch (nb) {
                 case 1: gjbin_mul_eq1u(r, a, b); return;
@@ -16400,8 +16881,8 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 #endif
 }
 // ------------------------------------------------------------
-//  Karatsuba (�еȹ�ģ) + NTT ���������� (���ģ)
-//  limb Ϊ 2^64 ����; NTT ʱ��� 32 λ���� 3 ģ������ CRT ��ת
+//  Karatsuba (中等规模) + NTT 三模卷积 (大规模)
+//  limb 为 2^64 进制数；NTT 时拆成 32 位字，3 模数 CRT 还原
 // ------------------------------------------------------------
 #ifndef GJBIN_TOOM_THRESH
 #define GJBIN_TOOM_THRESH 384
@@ -16412,7 +16893,7 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 #define GJBIN_TOOM4_THRESH 1000000000
 #endif
 #ifndef GJBIN_TOOM_MUL_THRESH
-#define GJBIN_TOOM_MUL_THRESH 512
+#define GJBIN_TOOM_MUL_THRESH 560
 #endif
 #ifndef GJBIN_KARA_THRESH
 #define GJBIN_KARA_THRESH 48
@@ -16438,14 +16919,15 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 // (e.g. 1024-balance 114us vs 92us without NTT); AVX2 FFT takes over at 2048+.
 // Routing [1024,2048) to NTT slowed both standalone mul and GCD matrix products.
 #define GJBIN_NTT_THRESH 2048
-#endif   // NTT �����ż�: �ﵽ����ɴ���ģ�;����Ƿ��� NTT
+#endif   // NTT 阈值：达到该规模由代价模型决定是否走 NTT
 
 // AVX2 double-FFT multiplication (17-bit digits, radix-4 DIF/DIT, half-size real inverse).
 // Guarded at runtime by gjcpu::hasAvx2() and by the calibrated cost model in gjfft::fftWins().
 #ifndef GJBIN_FFT_THRESH
-// Single-thread crossover measured on i5-12600KF: Toom beats FFT below ~1550
-// limbs, FFT wins from ~1600 up (18-bit digits make 1600..2304 use N=16384).
-#define GJBIN_FFT_THRESH 1550
+// Single-thread crossover measured on i5-12600KF (pinned CPU, GJBIN_DISABLE_PAR=1):
+// in the N=8192 band FFT beats Toom/Kara from ~1000 limbs up; below ~900 Toom wins.
+// The cost model in gjfft::fftWins() still decides per size against measured FFT cost.
+#define GJBIN_FFT_THRESH 960
 #endif
 #ifndef GJBIN_FFT_MAX_N
 // 17-bit digits stay exact up to N=262144 (all-ones worst case coefficient
@@ -16461,7 +16943,23 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 #define GJBIN_HAVE_FFT_AVX2 0
 #endif
 
+// 递归分派需要：当规模超过单次 NTT 的模数长度上限时，Toom/Karatsuba 的子树
+// 在降到可覆盖长度后直接改走 NTT，而不是一直回退到 mulRaw。
+namespace gjntt {
+inline bool nttWins(size_t na, size_t nb, bool square);
+inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square);
+}
+
 namespace gjmul {
+
+// 运行期节点判定：当前子问题是否直接用 NTT。若长度超出模数支持的 3*2^21，
+// nttWins 会返回 false，调用方继续按 Toom/Karatsuba 拆分，直到子树落入范围。
+inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square) {
+    if (na < GJBIN_NTT_THRESH || nb < GJBIN_NTT_THRESH) return false;
+    if (!gjntt::nttWins(na, nb, square)) return false;
+    gjntt::nttMulRaw(a, na, b, nb, r, square);
+    return true;
+}
 
 // dst[0..dn) += src[0..sn)   (sn <= dn)
 inline void addInto(u64 *dst, size_t dn, const u64 *src, size_t sn) {
@@ -16495,7 +16993,7 @@ inline void addInto(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #endif
 }
 
-// dst[0..dn) -= src[0..sn)   (�ٶ� dst >= src)
+// dst[0..dn) -= src[0..sn)   (假定 dst >= src)
 inline void subFrom(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #if GJ_WIN64_GNU_ASM
     if (sn) {
@@ -16550,8 +17048,8 @@ inline void sumHalvesP(const u64 *x, size_t h, size_t t, u64 *out) {
 #endif
 }
 
-// ---- arena �� Karatsuba: �����м�����ȡ�Ե��÷������ sc �ݴ���, �ݹ����� new ----
-// �ݴ�������: ÿһ��ռ�� 2h + 2t + (2m+2) + 2m (�� + m), �ݹ���� log2 => Լ 8*min(na,nb)+256 limb
+// ---- arena 版 Karatsuba: 所有中间结果都从调用方给的 sc 缓冲入，递归不再 new ----
+// 内存布局：每层占用 2h + 2t + (2m+2) + 2m (约 4n + m)，递归深度 log2 => 约 8*min(na,nb)+256 limb
 inline void karaEqParImpl(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc);
 #if !GJ_WIN64_GNU_ASM
 extern "C" void gjbin_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
@@ -16592,9 +17090,10 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
     }
     if (!GJBIN_DISABLE_PAR && n >= GJBIN_KPAR_MIN && n <= GJBIN_KPAR_MAX) { karaEqParImpl(a, b, n, r, sc); return; }
     if (n <= GJBIN_KARA_THRESH) { mulRaw(a, n, b, n, r); return; }
+    if (n >= GJBIN_NTT_THRESH && tryNttNode(a, n, b, n, r, false)) return;
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
-    // ���ٵ������� p0/p2����λ��ֱ��д r[0..2h)����λ��ֱ��д r[2h..2n)
+    // 算出的两个子积 p0/p2，低位直接写 r[0..2h)，高位直接写 r[2h..2n)
     u64 *p1 = sc;
     u64 *sa = p1 + 2 * m + 2;
     u64 *sb = sa + m;
@@ -16617,7 +17116,7 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
 }
 
 
-// ---- Toom-3 (0, 1, -1, 2, ��) �˷�/ƽ��, ���ȳ�������; �ݴ���ȫ�����Ե��÷� sc ----
+// ---- Toom-3 (0, 1, -1, 2, ∞) 乘法/平方, 递归处理; 全部缓冲由调用方 sc 提供 ----
 inline void tvZero(u64 *p, size_t L) { std::memset(p, 0, L * sizeof(u64)); }
 inline int tvCmpMag(const u64 *x, const u64 *y, size_t L) {
     for (size_t i = L; i-- > 0;) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
@@ -16718,7 +17217,7 @@ inline void tvLoadPart(const u64 *a, size_t na, size_t t, int idx, u64 *out, siz
         if (cnt) std::memcpy(out, a + st, cnt * sizeof(u64));
     }
 }
-// ���� a �� point �� {0,1,-1,2,4} ����ֵ, д�� out(EL limbs), sign ��������
+// 对 a 在 point {0,1,-1,2,4} 处求值，写到 out(EL limbs)，sign 处理符号
 inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_t EL,
                    u64 *tmp1, u64 *tmp2, bool &neg) {
     neg = false;
@@ -16826,7 +17325,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
         out[i] = (u64)s; carry = (u64)(s >> 64);
     }
 }
-// ��ֵ: p[0..4] Ϊ W limb �ĳ˻�(�ɴ�����), ƴ�ӵ� r[0..rlen)
+// 插值: p[0..4] 为 W limb 的乘积(由调用方算)，拼接回 r[0..rlen)
 inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u64 *r, u64 *sc) {
     u64 *w2 = sc; sc += W;
     u64 *u1 = sc; sc += W;
@@ -16897,21 +17396,43 @@ struct ParJob {
     void (*fn)(int, void *);
     void *ctx;
     int total;
-    std::atomic<int> next, finished;
+    std::atomic<int> next, finished, workersExited, errFlag;
+    std::mutex errMu;
+    std::exception_ptr err;
+    ParJob() : fn(nullptr), ctx(nullptr), total(0), next(0), finished(0),
+               workersExited(0), errFlag(0), err(nullptr) {}
+    void reset() {
+        fn = nullptr; ctx = nullptr; total = 0;
+        next.store(0); finished.store(0);
+        workersExited.store(0); errFlag.store(0);
+        err = nullptr;
+    }
+    void recordError(std::exception_ptr e) {
+        std::lock_guard<std::mutex> lk(errMu);
+        if (!err) err = e;
+        errFlag.store(1, std::memory_order_release);
+    }
 };
 struct SpinPool {
     std::atomic<bool> busy;
     struct alignas(64) FastLine {
-        std::atomic<unsigned> gen;
+        // Pack generation and mode into one atomic word: low bit is mode
+        // (0 = general, 1 = fast), upper bits are the generation.  Separate
+        // gen/mode stores let a lagging worker observe the old fast generation
+        // together with mode=0 from the next general run and execute a stale
+        // ParJob slot.
+        std::atomic<uint64_t> state;
         void (*fn)(int, void *);
         void *ctx;
-        std::atomic<int> mode;
     } fast;
+    std::exception_ptr fastErr;
+    std::mutex fastErrMu;
+    std::atomic<int> fastErrFlag;
     struct alignas(64) DoneSlot { std::atomic<unsigned> v; };
+    static const int MAXW = 4;
     DoneSlot done[4];
     ParJob slots[32];
     int slotGen;
-    static const int MAXW = 4;
     int nw;
     GjCpuMask cpuPick[MAXW];
     int cpuCnt;
@@ -16944,17 +17465,44 @@ struct SpinPool {
         (void)out; return 0;
 #endif
     }
-    SpinPool() : busy(false), slotGen(0), nw(0), cpuCnt(0) {
-        fast.gen.store(0); fast.fn = nullptr; fast.ctx = nullptr; fast.mode.store(0, std::memory_order_relaxed);
+    SpinPool() : busy(false), fastErr(nullptr), fastErrFlag(0), slotGen(0), nw(0), cpuCnt(0) {
+        fast.state.store(0, std::memory_order_relaxed); fast.fn = nullptr; fast.ctx = nullptr;
         for (int i = 0; i < MAXW; i++) done[i].v.store(0);
         if (GJBIN_DISABLE_PAR) return;
-        unsigned hc = gjHardwareThreads();
-        nw = (hc <= 1) ? 0 : (int)(hc - 1);
+        int target = gjThreadTarget();
+        nw = (target <= 1) ? 0 : target - 1;
         if (nw > MAXW) nw = MAXW;
         cpuCnt = pickCpus(cpuPick);
         for (int i = 0; i < nw; i++) {
             GjCpuMask cpu = (i < cpuCnt) ? cpuPick[i] : (GjCpuMask)-1;
             std::thread([this, cpu, i] { worker(cpu, i); }).detach();
+        }
+    }
+    void fastRecordError(std::exception_ptr e) {
+        std::lock_guard<std::mutex> lk(fastErrMu);
+        if (!fastErr) fastErr = e;
+        fastErrFlag.store(1, std::memory_order_release);
+    }
+    std::exception_ptr fastTakeError() {
+        std::lock_guard<std::mutex> lk(fastErrMu);
+        std::exception_ptr e = fastErr;
+        fastErr = nullptr;
+        fastErrFlag.store(0, std::memory_order_relaxed);
+        return e;
+    }
+    template<class T>
+    static void waitValue(std::atomic<T> &v, T target) {
+        int spins = 0;
+        while (v.load(std::memory_order_acquire) != target) {
+            if (spins < (1 << 20)) { ++spins; gjCpuPause(); }
+            else { std::this_thread::yield(); spins = (1 << 19); }
+        }
+    }
+    static void waitAtLeast(std::atomic<int> &v, int target) {
+        int spins = 0;
+        while (v.load(std::memory_order_acquire) < target) {
+            if (spins < (1 << 20)) { ++spins; gjCpuPause(); }
+            else { std::this_thread::yield(); spins = (1 << 19); }
         }
     }
     void worker(GjCpuMask cpu, int id) {
@@ -16966,32 +17514,35 @@ struct SpinPool {
 #endif
         unsigned seen = 0;
         for (;;) {
-            unsigned g = fast.gen.load(std::memory_order_acquire);
+            uint64_t st = fast.state.load(std::memory_order_acquire);
+            unsigned g = (unsigned)(st >> 1);
             if (g == seen) {
                 int pc = 0;
                 do {
-                    g = fast.gen.load(std::memory_order_acquire);
+                    st = fast.state.load(std::memory_order_acquire);
+                    g = (unsigned)(st >> 1);
                     if ((++pc & 31) == 0) gjCpuPause();
                 } while (g == seen);
             }
             seen = g;
-            if (fast.mode.load(std::memory_order_relaxed) == 1) {
+            if ((st & 1ULL) != 0) {
                 if (id < 2) {
-                    fast.fn(id, fast.ctx);
+                    try { fast.fn(id, fast.ctx); }
+                    catch (...) { fastRecordError(std::current_exception()); }
                     done[id].v.store(seen, std::memory_order_release);
                 }
                 continue;
             }
             ParJob *j = &slots[seen & 31];
             for (;;) {
+                if (j->errFlag.load(std::memory_order_acquire)) break;
                 int idx = j->next.fetch_add(1, std::memory_order_relaxed);
-                if (idx >= j->total) {
-                    j->finished.fetch_add(1, std::memory_order_release);
-                    break;
-                }
-                j->fn(idx, j->ctx);
+                if (idx >= j->total) break;
+                try { j->fn(idx, j->ctx); }
+                catch (...) { j->recordError(std::current_exception()); }
                 j->finished.fetch_add(1, std::memory_order_release);
             }
+            j->workersExited.fetch_add(1, std::memory_order_release);
         }
     }
     void run(int total, void (*fn)(int, void *), void *ctx) {
@@ -17010,27 +17561,39 @@ struct SpinPool {
         int ng = slotGen + 1;
         slotGen = ng;
         if (total == 3 && nw >= 2) {
-            fast.fn = fn; fast.ctx = ctx; fast.mode.store(1, std::memory_order_relaxed);
-            fast.gen.store((unsigned)ng, std::memory_order_release);
-            fn(2, ctx);
-            int pc = 0;
-            while (done[0].v.load(std::memory_order_acquire) != (unsigned)ng ||
-                   done[1].v.load(std::memory_order_acquire) != (unsigned)ng) {
-                if ((++pc & 31) == 0) gjCpuPause();
+            fastErrFlag.store(0, std::memory_order_relaxed);
+            fast.fn = fn; fast.ctx = ctx;
+            fast.state.store((uint64_t((unsigned)ng) << 1) | 1ULL,
+                             std::memory_order_release);
+            try { fn(2, ctx); }
+            catch (...) { fastRecordError(std::current_exception()); }
+            waitValue(done[0].v, (unsigned)ng);
+            waitValue(done[1].v, (unsigned)ng);
+            if (fastErrFlag.load(std::memory_order_acquire)) {
+                std::exception_ptr e = fastTakeError();
+                if (e) std::rethrow_exception(e);
             }
         } else {
             ParJob &j = slots[ng & 31];
+            j.reset();
             j.fn = fn; j.ctx = ctx; j.total = total;
-            j.next.store(0); j.finished.store(0);
-            fast.mode.store(0, std::memory_order_relaxed);
-            fast.gen.store((unsigned)ng, std::memory_order_release);
+            fast.state.store((uint64_t((unsigned)ng) << 1),
+                             std::memory_order_release);
             for (;;) {
+                if (j.errFlag.load(std::memory_order_acquire)) break;
                 int idx = j.next.fetch_add(1, std::memory_order_relaxed);
                 if (idx >= total) break;
-                fn(idx, ctx);
+                try { fn(idx, ctx); }
+                catch (...) { j.recordError(std::current_exception()); }
                 j.finished.fetch_add(1, std::memory_order_release);
             }
-            while (j.finished.load(std::memory_order_acquire) < total + nw) gjCpuPause();
+            waitAtLeast(j.workersExited, nw);
+            std::exception_ptr e;
+            {
+                std::lock_guard<std::mutex> lk(j.errMu);
+                e = j.err;
+            }
+            if (e) std::rethrow_exception(e);
         }
     }
 };
@@ -17103,7 +17666,7 @@ inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
         toomInterp(c.P, pm1neg, W, t, 2 * n, r, save);
         return;
     }
-    // �ȳ� n>=threshold, r[0..2n)
+    // 等长 n>=threshold, r[0..2n)
     size_t t = (n + 2) / 3;
     size_t EL = t + 2;
     size_t W = 2 * EL + 4;
@@ -17202,22 +17765,33 @@ inline TVal tvDivU(TVal x, u64 d, u64 *out, size_t L) {
         }
         return {out, L, x.neg};
     }
-    // Small non-power-of-two divisor: use 64-bit divisions instead of __udivti3.
-    u64 Q = ~(u64)0 / d;
-    u64 R = 1 + (~(u64)0 % d); // 2^64 = Q*d + R
-    u64 rem = 0;
-    for (size_t i = L; i-- > 0;) {
-        u64 limb = x.p[i];
-        u128 t = (u128)rem * R + limb;
-        u64 hi = (u64)(t >> 64), lo = (u64)t;
-        u64 qadd, nrem;
-        if (hi == 0) { qadd = lo / d; nrem = lo % d; }
-        else {
-            u64 s = lo + R; // < d^2 + d, cannot overflow for small d
-            qadd = Q + s / d; nrem = s % d;
+    // Fast exact division by a small constant (all callers pass exact quotients).
+    // Factor out powers of two, then divide the odd part low -> high using its
+    // multiplicative inverse mod 2^64 (no per-limb hardware division).
+    unsigned sh = 0;
+    u64 od = d;
+    while ((od & 1ULL) == 0) { od >>= 1; sh++; }
+    if (sh) {
+        u64 carry = 0;
+        if (sh >= 64) { std::memset(out, 0, L * sizeof(u64)); return {out, L, x.neg}; }
+        for (size_t i = L; i-- > 0;) {
+            u64 v = x.p[i];
+            out[i] = (v >> sh) | (carry << (64 - sh));
+            carry = v & ((1ULL << sh) - 1);
         }
-        out[i] = rem * Q + qadd;
-        rem = nrem;
+    } else if (out != x.p) {
+        std::memcpy(out, x.p, L * sizeof(u64));
+    }
+    if (od != 1) {
+        u64 inv = od;
+        for (int k = 0; k < 6; k++) inv *= (2ULL - od * inv);
+        u64 carry = 0;
+        for (size_t i = 0; i < L; i++) {
+            u64 t = out[i] - carry;
+            u64 q = t * inv;
+            out[i] = q;
+            carry = (u64)(((u128)q * od + carry) >> 64);
+        }
     }
     return {out, L, x.neg};
 }
@@ -17283,6 +17857,63 @@ inline void tvEval4(const u64 *a, size_t na, size_t t, int point, u64 *out, size
                     u64 *tmp1, u64 *tmp2, bool &neg) {
     TVal r = tvEval4Raw(a, na, t, point, out, EL, tmp1, tmp2);
     neg = r.neg;
+}
+// Fused Toom-4 evaluation over all seven points. out[7] slots of EL limbs:
+// out[0]=a0, out[6]=a3; slots 1..5 hold a(1),a(-1),a(2),a(-2),a(3); outNeg[1..5] set.
+// Parts are read straight from a (no per-point memset/memcpy); signed points keep
+// magnitude in t1/t2 then normalize sign.
+inline void tvEval4All(const u64 *a, size_t na, size_t t, u64 *out, size_t EL,
+                       u64 *t1, u64 *t2, bool outNeg[7]) {
+    size_t len[4];
+    for (int k = 0; k < 4; k++) {
+        size_t st = (size_t)k * t;
+        len[k] = (st < na ? na - st : 0); if (len[k] > t) len[k] = t;
+    }
+    auto pl = [&](int k, size_t i) -> u64 { return i < len[k] ? a[(size_t)k * t + i] : (u64)0; };
+    outNeg[0] = false; outNeg[6] = false;
+    tvLoadPart(a, na, t, 0, out, EL);
+    tvLoadPart(a, na, t, 3, out + 6 * EL, EL);
+    // a(1) = a0+a1+a2+a3
+    { u64 *o = out + 1 * EL; u128 carry = 0;
+      for (size_t i = 0; i < EL; i++) {
+          u128 v = carry + (u128)pl(0,i) + pl(1,i) + pl(2,i) + pl(3,i);
+          o[i] = (u64)v; carry = v >> 64;
+      }
+      outNeg[1] = false; }
+    // a(-1) = (a0+a2) - (a1+a3)
+    { u64 *E = t1, *O = t2;
+      u128 c = 0;
+      for (size_t i = 0; i < EL; i++) { u128 v = c + pl(0,i) + pl(2,i); E[i] = (u64)v; c = v >> 64; }
+      c = 0;
+      for (size_t i = 0; i < EL; i++) { u128 v = c + pl(1,i) + pl(3,i); O[i] = (u64)v; c = v >> 64; }
+      u64 *o = out + 2 * EL; int cmp = tvCmpMag(E, O, EL);
+      if (cmp == 0) { tvZero(o, EL); outNeg[2] = false; }
+      else if (cmp > 0) { tvSubMag(o, E, O, EL); outNeg[2] = false; }
+      else { tvSubMag(o, O, E, EL); outNeg[2] = true; } }
+    // a(2) = a0+2a1+4a2+8a3
+    { u64 *o = out + 3 * EL; u128 carry = 0;
+      for (size_t i = 0; i < EL; i++) {
+          u128 v = carry + (u128)pl(0,i) + 2*(u128)pl(1,i) + 4*(u128)pl(2,i) + 8*(u128)pl(3,i);
+          o[i] = (u64)v; carry = v >> 64;
+      }
+      outNeg[3] = false; }
+    // a(-2) = (a0+4a2) - (2a1+8a3)
+    { u64 *E = t1, *O = t2;
+      u128 c = 0;
+      for (size_t i = 0; i < EL; i++) { u128 v = c + pl(0,i) + 4*(u128)pl(2,i); E[i] = (u64)v; c = v >> 64; }
+      c = 0;
+      for (size_t i = 0; i < EL; i++) { u128 v = c + 2*(u128)pl(1,i) + 8*(u128)pl(3,i); O[i] = (u64)v; c = v >> 64; }
+      u64 *o = out + 4 * EL; int cmp = tvCmpMag(E, O, EL);
+      if (cmp == 0) { tvZero(o, EL); outNeg[4] = false; }
+      else if (cmp > 0) { tvSubMag(o, E, O, EL); outNeg[4] = false; }
+      else { tvSubMag(o, O, E, EL); outNeg[4] = true; } }
+    // a(3) = a0+3a1+9a2+27a3
+    { u64 *o = out + 5 * EL; u128 carry = 0;
+      for (size_t i = 0; i < EL; i++) {
+          u128 v = carry + (u128)pl(0,i) + 3*(u128)pl(1,i) + 9*(u128)pl(2,i) + 27*(u128)pl(3,i);
+          o[i] = (u64)v; carry = v >> 64;
+      }
+      outNeg[5] = false; }
 }
 inline void toom4Interp(u64 **P, const bool *Pneg, size_t W, size_t t, size_t rlen, u64 *r, u64 *sc) {
     u64 *e1 = sc; u64 *em1 = sc + W; u64 *S1 = sc + 2 * W; u64 *D1 = sc + 3 * W;
@@ -17351,7 +17982,7 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     size_t EL = t + 4;
     size_t W = 2 * EL + 4;
     u64 *P[7];
-    for (int i = 0; i < 7; i++) { P[i] = sc; sc += W; tvZero(P[i], W); }
+    for (int i = 0; i < 7; i++) { P[i] = sc; sc += W; }
     u64 *eabuf = sc; sc += 7 * EL;
     u64 *ebbuf = sc; sc += 7 * EL;
     u64 *t1 = sc; sc += EL;
@@ -17359,16 +17990,10 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
     u64 *save = sc;
     bool par = !GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX;
     size_t C = mulKaraNeed(EL, EL) + 16;
-    bool Pneg[7] = {false, false, false, false, false, false, false};
-    static const int pts[6] = {0, 1, -1, 2, -2, 3};
-    for (int i = 0; i < 6; i++) {
-        bool na_, nb_;
-        tvEval4(a, n, t, pts[i], eabuf + i * EL, EL, t1, t2, na_);
-        tvEval4(b, n, t, pts[i], ebbuf + i * EL, EL, t1, t2, nb_);
-        Pneg[i] = na_ ^ nb_;
-    }
-    tvLoadPart(a, n, t, 3, eabuf + 6 * EL, EL);
-    tvLoadPart(b, n, t, 3, ebbuf + 6 * EL, EL);
+    bool negA[7], negB[7], Pneg[7];
+    tvEval4All(a, n, t, eabuf, EL, t1, t2, negA);
+    tvEval4All(b, n, t, ebbuf, EL, t1, t2, negB);
+    for (int i = 0; i < 7; i++) Pneg[i] = negA[i] ^ negB[i];
     if (par) {
         Toom4ParCtx c;
         for (int i = 0; i < 7; i++) {
@@ -17377,8 +18002,12 @@ inline void toom4MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
         }
         c.EL = EL; c.square = false;
         spinPool().run(7, toom4MulTask, &c);
+        for (int i = 0; i < 7; i++) tvZero(P[i] + 2 * EL, W - 2 * EL);
     } else {
-        for (int i = 0; i < 7; i++) mulKaraA(eabuf + i * EL, EL, ebbuf + i * EL, EL, P[i], save);
+        for (int i = 0; i < 7; i++) {
+            mulKaraA(eabuf + i * EL, EL, ebbuf + i * EL, EL, P[i], save);
+            tvZero(P[i] + 2 * EL, W - 2 * EL);
+        }
     }
     toom4Interp(P, Pneg, W, t, 2 * n, r, save);
 }
@@ -17387,27 +18016,26 @@ inline void toom4SqrA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     size_t EL = t + 4;
     size_t W = 2 * EL + 4;
     u64 *P[7];
-    for (int i = 0; i < 7; i++) { P[i] = sc; sc += W; tvZero(P[i], W); }
+    for (int i = 0; i < 7; i++) { P[i] = sc; sc += W; }
     u64 *eabuf = sc; sc += 7 * EL;
     u64 *t1 = sc; sc += EL;
     u64 *t2 = sc; sc += EL;
     u64 *save = sc;
     bool par = !GJBIN_DISABLE_PAR && n >= GJBIN_PAR_MIN && n <= GJBIN_PAR_MAX;
     size_t C = sqrKaraNeed(EL) + 16;
-    bool Pneg[7] = {false, false, false, false, false, false, false};
-    static const int pts[6] = {0, 1, -1, 2, -2, 3};
-    for (int i = 0; i < 6; i++) {
-        bool neg_;
-        tvEval4(a, n, t, pts[i], eabuf + i * EL, EL, t1, t2, neg_);
-    }
-    tvLoadPart(a, n, t, 3, eabuf + 6 * EL, EL);
+    bool Pneg[7];
+    tvEval4All(a, n, t, eabuf, EL, t1, t2, Pneg);
     if (par) {
         Toom4ParCtx c;
         for (int i = 0; i < 7; i++) { c.ea[i] = eabuf + i * EL; c.P[i] = P[i]; c.cs[i] = save + i * C; }
         c.EL = EL; c.square = true;
         spinPool().run(7, toom4SqrTask, &c);
+        for (int i = 0; i < 7; i++) tvZero(P[i] + 2 * EL, W - 2 * EL);
     } else {
-        for (int i = 0; i < 7; i++) sqrKaraA(eabuf + i * EL, EL, P[i], save);
+        for (int i = 0; i < 7; i++) {
+            sqrKaraA(eabuf + i * EL, EL, P[i], save);
+            tvZero(P[i] + 2 * EL, W - 2 * EL);
+        }
     }
     toom4Interp(P, Pneg, W, t, 2 * n, r, save);
 }
@@ -17470,11 +18098,13 @@ inline void toom3MulUnequalA(const u64 *a, size_t na, const u64 *b, size_t nb, u
     }
     toomInterp(P, pm1neg, W, t, na + nb, r, save);
 }
+static inline bool toom3EqWins(size_t n);
 inline void mulKaraA(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, u64 *sc) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
     if (na <= GJBIN_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
+    if (na >= GJBIN_NTT_THRESH && tryNttNode(a, na, b, nb, r, false)) return;
     if (na == nb && na >= GJBIN_TOOM4_THRESH) { toom4MulA(a, na, b, r, sc); return; }
-    if (na == nb && na >= GJBIN_TOOM_MUL_THRESH) { toom3MulA(a, na, b, r, sc); return; }
+    if (na == nb && toom3EqWins(na)) { toom3MulA(a, na, b, r, sc); return; }
     if (na == nb) { karaEqA(a, b, na, r, sc); return; }
     if (toom3UnequalEligible(na, nb)) { toom3MulUnequalA(a, na, b, nb, r, sc); return; }
     std::memset(r, 0, (na + nb) * sizeof(u64));
@@ -17518,6 +18148,7 @@ inline void sqrKaraParImpl(const u64 *a, size_t n, u64 *r, u64 *sc) {
 }
 inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     if (n <= GJBIN_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
+    if (n >= GJBIN_NTT_THRESH && tryNttNode(a, n, a, n, r, true)) return;
     if (n >= GJBIN_TOOM4_THRESH) { toom4SqrA(a, n, r, sc); return; }
     if (!GJBIN_DISABLE_PAR && n >= GJBIN_KPAR_MIN && n <= GJBIN_KPAR_MAX) { sqrKaraParImpl(a, n, r, sc); return; }
     if (n >= GJBIN_TOOM_THRESH) { toom3SqrA(a, n, r, sc); return; }
@@ -17535,13 +18166,25 @@ inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     addInto(r + h, 2 * n - h, p1, 2 * m);
 }
 
-// ÿ���߳�һ�ݸ��õ��ݴ��� (ֻ������, �������ò��ٷ���)
+// 每个线程一份该用的递归缓冲 (只读共享, 调用者不再分配)
 inline GjVec &karaScratch() {
-    static thread_local GjVec v;
-    return v;
+    static GjTlsSlot<GjVec> slot;
+    return slot.get();
 }
 
-// a: na, b: nb -> r: na+nb (Karatsuba ��װ: �ݴ���ȡ���̸߳��û���)
+// a: na, b: nb -> r: na+nb (Karatsuba 包装: 递归缓冲取当前线程复用缓冲)
+// Size-calibrated Toom-3 selection: measured on i5-12600KF, a 300..380 limb
+// equal product wins ~15% from Toom-3 (its ~1/3 children land on the fast
+// <=32-limb Karatsuba leaves); 430..530 loses because those children then
+// land on slower ~40-limb leaves.  Larger sizes use the normal threshold.
+static inline bool toom3EqWins(size_t n) {
+    if (n >= GJBIN_TOOM_MUL_THRESH) return true;
+    if (n >= 150 && n <= 190) return true;
+    if (n >= 300 && n <= 380) return true;
+    if (n >= 450 && n < GJBIN_TOOM_MUL_THRESH) return true;
+    return false;
+}
+
 inline size_t mulKaraNeed(size_t na, size_t nb) {
     if (na > nb) std::swap(na, nb);
     if (na <= GJBIN_KARA_THRESH) return 0;
@@ -17550,7 +18193,7 @@ inline size_t mulKaraNeed(size_t na, size_t nb) {
             bool par = !GJBIN_DISABLE_PAR && na >= GJBIN_PAR_MIN && na <= GJBIN_PAR_MAX;
             return toom4Need(na, false, par);
         }
-        if (na >= GJBIN_TOOM_MUL_THRESH) {
+        if (toom3EqWins(na)) {
             size_t t = (na + 2) / 3, EL = t + 2, W = 2 * EL + 4;
             if (!GJBIN_DISABLE_PAR && na >= GJBIN_PAR_MIN && na <= GJBIN_PAR_MAX) {
                 size_t C = mulKaraNeed(EL, EL) + 16;
@@ -17616,7 +18259,7 @@ inline void mulChunksParTask(int i, void *vp) {
             c->base + c->outOff[i]);
 }
 inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
-    // na < nb, 2..4 �� na ��С�ֿ飻ÿ���ö����ݴ��������������ٺϲ���
+    // na < nb, 2..4 个 na 的小分块；每块用独立递归缓冲，算完再合并非递归。
     size_t k = (nb + na - 1) / na;
     MulChunksParCtx ctx;
     ctx.a = a; ctx.na = na; ctx.b = b; ctx.nb = nb;
@@ -17629,8 +18272,8 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
         ctx.scOff[i] = scTotal; scTotal += mulKaraNeed(na, c) + 16;
     }
     (void)scTotal;
-    // ����������壺�����ڲ����� mulKara��ʹ�ø��߳� TLS �ݴ�������
-    // ���ܸ������߳� karaScratch()�������ط���ᶥ�� ctx.base��
+    // 拆分后各块：最终内部调用 mulKara，使用当前线程 TLS 递归缓冲。
+    // 并且每个线程调用 karaScratch()，返回本次顶层 ctx.base。
     GjVec outv(outTotal, 0);
     ctx.base = outv.data();
     ctx.scratchBase = nullptr;
@@ -17643,8 +18286,8 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
 inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
     if (na <= GJBIN_KARA_THRESH) { mulRaw(a, na, b, nb, r); return; }
-    // ���ȳ����� 130x131��������ɵȳ���ֱ���߸���ĵȳ� Karatsuba ·����
-    // ���ⲻ�ȳ��ֿ�����Ķ��� memset/addInto �����ݹ顣
+    // 拆分后若小内核 130x131，则各块直接走该更小的等长 Karatsuba 路径。
+    // 块长不等，分别用 memset/addInto 合并递归。
     if (nb > na && nb <= na + (na >> 2)) {
         size_t eqNeed = mulKaraNeed(nb, nb);
         size_t total = nb + 2 * nb + eqNeed + 8;
@@ -17676,7 +18319,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     mulKaraA(a, na, b, nb, r, sc.data());
 }
 
-// ƽ���� Karatsuba �� (arena, �ݴ���ͬ��)
+// 平方的 Karatsuba 版 (arena, 递归缓冲复用)
 inline void sqrKara(const u64 *a, size_t n, u64 *r) {
     if (n <= GJBIN_SQR_KARA_THRESH) { sqrRaw(a, n, r); return; }
     size_t need = sqrKaraNeed(n);
@@ -17705,7 +18348,7 @@ inline u32 modPow32(u64 a, u64 e, u32 p) {
     return (u32)r;
 }
 
-// Montgomery 32-bit ���� (R = 2^32), ���� NTT ����ר�ó���
+// Montgomery 32-bit 常量 (R = 2^32)，与 NTT 内核专用常量对应
 template<u32 P, u32 NP, u32 R2>
 struct Mont32 {
     static inline u32 mul(u32 a, u32 b) {
@@ -17835,7 +18478,7 @@ static size_t gj_ntt_avx2_pointwise_block(u32 *fa, const u32 *fb, size_t n, u32 
 }
 #endif
 
-// �ֲ߳̾���ת���ӱ�����: fwd/inv ���� Montgomery ��ʽ (w^j * R mod P)
+// 线程局部旋转因子表缓存键: fwd/inv 两种 Montgomery 形式 (w^j * R mod P)
 template<u32 P, u32 NP, u32 R2>
 struct NttTwMont {
     std::vector<u32> fwd, inv;
@@ -17847,7 +18490,8 @@ struct NttTwMont {
 template<u32 P, u32 NP, u32 R2>
 inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0) {
     size_t n = a.size();
-    static thread_local std::vector<NttTwMont<P, NP, R2> > twCache;
+    static GjTlsSlot<std::vector<NttTwMont<P, NP, R2> > > twCacheSlot;
+    std::vector<NttTwMont<P, NP, R2> > &twCache = twCacheSlot.get();
     NttTwMont<P, NP, R2> *twp = nullptr;
     for (size_t ci = 0; ci < twCache.size(); ci++) {
         if (twCache[ci].n == n && twCache[ci].root == root) { twp = &twCache[ci]; break; }
@@ -17879,7 +18523,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
     NttTwMont<P, NP, R2> &tw = *twp;
 
     if (!inv) {
-        // DIF ������Ȼ������ -> λ�������
+        // DIF 正向自然序输入 -> 位逆序输出
         for (size_t len = n; len >= 2; len >>= 1) {
             size_t half = len >> 1;
             const u32 *w = tw.fwd.data() + half;
@@ -17899,7 +18543,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
             }
         }
     } else {
-        // DIT ����λ�������� -> ��Ȼ�����
+        // DIT 逆向位逆序输入 -> 自然序输出
         for (size_t len = 2; len <= n; len <<= 1) {
             size_t half = len >> 1;
             const u32 *w = tw.inv.data() + half;
@@ -17918,7 +18562,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
                 }
             }
         }
-        u32 ninv = invLenOverride ? invLenOverride : modPow32((u64)n, P - 2, P);   // ��ͨ��ʽ n^-1, ���� Montgomery ���ת��
+        u32 ninv = invLenOverride ? invLenOverride : modPow32((u64)n, P - 2, P);   // 普通域 n^-1，不是 Montgomery 域逆元
         size_t i = 0;
 #if GJ_WIN64_GNU_ASM
         if (gjcpu::hasAvx2()) i = gj_ntt_avx2_scale_block(a.data(), n, ninv, P, NP);
@@ -17930,7 +18574,9 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
 template<u32 P, u32 G, u32 NP, u32 R2>
 inline void conv(const std::vector<u32> &A, const std::vector<u32> &B, bool square,
                  size_t n, std::vector<u32> &out) {
-    static thread_local std::vector<u32> fa, fb;
+    static GjTlsSlot<std::vector<u32> > faSlot, fbSlot;
+    std::vector<u32> &fa = faSlot.get();
+    std::vector<u32> &fb = fbSlot.get();
     fa.assign(n, 0);
     for (size_t i = 0; i < A.size(); i++) fa[i] = Mont32<P, NP, R2>::toMont(A[i]);
     ntt<P, NP, R2>(fa, false, G);
@@ -17970,7 +18616,8 @@ struct NttMixTw {
 
 template<u32 P, u32 NP, u32 R2, u32 G>
 inline NttMixTw<P, NP, R2, G> &getNttMixTw(size_t m) {
-    static thread_local std::vector<NttMixTw<P, NP, R2, G> > cache;
+    static GjTlsSlot<std::vector<NttMixTw<P, NP, R2, G> > > cacheSlot;
+    std::vector<NttMixTw<P, NP, R2, G> > &cache = cacheSlot.get();
     for (size_t i = 0; i < cache.size(); i++)
         if (cache[i].m == m) return cache[i];
     if (cache.size() >= 8) cache.erase(cache.begin());
@@ -18139,7 +18786,9 @@ inline void nttMixInv(std::vector<u32> &y0v, std::vector<u32> &y1v, std::vector<
 template<u32 P, u32 G, u32 NP, u32 R2>
 inline void convMixed3(const std::vector<u32> &A, const std::vector<u32> &B, bool square,
                        size_t m, std::vector<u32> &out) {
-    static thread_local std::vector<u32> a0, a1, a2, b0, b1, b2;
+    static GjTlsSlot<std::vector<u32> > a0Slot, a1Slot, a2Slot, b0Slot, b1Slot, b2Slot;
+    std::vector<u32> &a0 = a0Slot.get(), &a1 = a1Slot.get(), &a2 = a2Slot.get();
+    std::vector<u32> &b0 = b0Slot.get(), &b1 = b1Slot.get(), &b2 = b2Slot.get();
     a0.assign(m, 0); a1.assign(m, 0); a2.assign(m, 0);
     size_t n = 3 * m;
     size_t lima = A.size() < n ? A.size() : n;
@@ -18242,9 +18891,13 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     size_t m = 1;
     size_t mneed = (need + 2) / 3;
     while (m < mneed) m <<= 1;
-    bool mixed = (3 * m < n);   // avoid >25% padding waste with a 3*2^k transform
-    static thread_local std::vector<u32> A, B, C1, C2, C3;
-    static thread_local std::vector<u128> X;
+    // 模数只支持 2^21 及 3*2^21 长度：当 n 超过 2^21 时必须走混合基 3*m，
+    // 即使 3*m 不小于 n（零填充到 3*m，仍 >= need，不会回卷）。
+    bool mixed = (n > ((size_t)1 << 21)) || (3 * m < n);   // avoid >25% padding waste with a 3*2^k transform
+    static GjTlsSlot<std::vector<u32> > ASlot, BSlot, C1Slot, C2Slot, C3Slot;
+    static GjTlsSlot<std::vector<u128> > XSlot;
+    std::vector<u32> &A = ASlot.get(), &B = BSlot.get(), &C1 = C1Slot.get(), &C2 = C2Slot.get(), &C3 = C3Slot.get();
+    std::vector<u128> &X = XSlot.get();
     A.resize(wa);
     for (size_t i = 0; i < na; i++) { A[2 * i] = (u32)(a[i] & 0xffffffffULL); A[2 * i + 1] = (u32)(a[i] >> 32); }
     if (!square) {
@@ -18266,7 +18919,9 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     c1 = c0; c1.lo = b1; c1.hi = b2;
     c2 = c0; c2.lo = b2; c2.hi = need;
     if (usePar) {
-        static thread_local NttCrtCtx segs[3];
+        struct Segs { NttCrtCtx v[3]; };
+        static GjTlsSlot<Segs> segsSlot;
+        NttCrtCtx *segs = segsSlot.get().v;
         segs[0] = c0; segs[1] = c1; segs[2] = c2;
         gjmul::spinPool().run(3, nttCrt3Task, segs);
     } else {
@@ -18294,44 +18949,595 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     if ((widx & 1) && ((widx - 1) >> 1) < outn) r[(widx - 1) >> 1] = lo;
 }
 
-// �������ģ��(�궨�ڱ��� i5-12600KF, AVX2 Montgomery + ���������� NTT):
-//   ���α任 T(n) ~ 7.4e-4 * n * log2(n) us
-//   �����������˷� NTT ~ 3.9*T + 0.004*need��ƽ�� ~ 2.2*T + 0.004*need
-//   Toom/Karatsuba     ~ 1.05e-3 * hi * lo^0.585 us (ƽ���ٳ� 0.9)
+// 实测代价模型(标定于本机 i5-12600KF, AVX2 Montgomery + 三级融合 NTT):
+//   变换阶段：混合基长度 L（非混合 L=n，混合 L=m），每模数方向 1 次或 3 次
+//   L 点 NTT，共 (square?6:9) 次（混合基再 ×3）。单次 L 点变换实测
+//   ~7.3e-4 * L * log2(L) us（含 AVX2 Montgomery 迭代）。
+//   还原阶段：实测 3^100000000 规模 need=3.32M/4.95M 时
+//   CRT 3^21 还原 14.8/29.5 ms（单线程 19.6/28.4 ms），进位打包
+//   5.2/8.6 ms（单线程 5.4/6.9 ms），合计约 0.0075 us/need 项；
+//   旧模型只计 0.004*need，低估了约 1.9 倍。
+//   Toom/Karatsuba 对比项 ~ 1.05e-3 * hi * lo^0.585 us（平方 ×0.9）。
+inline double nttCostUs(size_t na, size_t nb, bool square) {
+    size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
+    if (hi > 8 * lo) return 1e300;
+    size_t need = 2 * (na + nb) - 1;
+    if (need > ((size_t)3 << 21)) return 1e300;
+    size_t n = 1; while (n < need) n <<= 1;
+    size_t m = 1, mneed = (need + 2) / 3;
+    while (m < mneed) m <<= 1;
+    // 与 nttMulRaw 相同的混合基选择：n>2^21 时模数不支持纯 2 的幂长度。
+    bool mixed = (n > ((size_t)1 << 21)) || (3 * m < n);
+    size_t L = mixed ? m : n;
+    unsigned lg = 0; for (size_t t = L; t > 1; t >>= 1) lg++;
+    int cnt = (square ? 6 : 9) * (mixed ? 3 : 1);
+    double trans = 7.3e-4 * (double)L * (double)lg * (double)cnt;
+    double recon = 0.0075 * (double)need;
+#if GJBIN_DISABLE_PAR
+    const double parScale = 1.0;
+#else
+    // 默认 MT：3 个模数并行 + CRT/进位 3 段并行，实测相对单线程约 0.58..0.71；
+    // 取 0.62 作为路由比较用的中位并行因子（i5-12600KF）。
+    const double parScale = 0.62;
+#endif
+    return (trans + recon) * parScale;
+}
 inline bool nttWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
-    if (hi > 2 * lo) return false;
-    size_t need = 2 * (na + nb) - 1;
-    if (need > ((size_t)1 << 21)) return false;
-    size_t n = 1; unsigned lg = 0;
-    while (n < need) { n <<= 1; lg++; }
-    // 2026-12-21 threshold calibration on i5-12600KF (MinGW GCC 16.2.0, default MT):
-    // measured NTT at n=2048/4096/6144/8192 limbs was ~2.6x the old estimate and
-    // slower than Karatsuba until the crossover near 8192 limbs. Scale T(n) so the
-    // NTT path is only chosen where it beats the production Karatsuba path.
-    double tt = 7.4e-4 * (double)n * (double)lg;
-    double nc = (square ? 2.2 : 3.9) * tt + 0.004 * (double)need;
+    double nc = nttCostUs(na, nb, square);
+    if (nc > 1e290) return false;
     double kc = 1.05e-3 * (double)hi * std::pow((double)lo, 0.585) * (square ? 0.9 : 1.0);
     return nc < kc;
 }
 
 } // namespace gjntt
 
+#if GJ_WIN64_GNU_ASM
+__asm__(
+"# Hand-written Win64 unbalanced schoolbook wrapper:\n"
+"#   void gjasm_mul_unbal(u64 *r, const u64 *a, size_t na,\n"
+"#                        const u64 *b, size_t nb)\n"
+"# rcx=r, rdx=a, r8=na, r9=b, [rsp+40]=nb.  requires 1 <= na <= 48, nb >= 128.\n"
+"# Splits the large operand into 32-limb blocks, computes each block product\n"
+"# with the existing tuned mulx/adcx/adox leaf gjasm_mul_basecase, and adds it\n"
+"# into r with a hand-written adc carry chain.  Output r[0..na+nb) is fully\n"
+"# written (zeroed first), matching mulRaw's contract.\n"
+".text\n"
+".intel_syntax noprefix\n"
+".weak gjasm_mul_unbal\n"
+"gjasm_mul_unbal:\n"
+"    push rbx\n"
+"    push rbp\n"
+"    push rdi\n"
+"    push rsi\n"
+"    push r12\n"
+"    push r13\n"
+"    push r14\n"
+"    push r15\n"
+"    sub rsp, 1064\n"
+"    mov r12, rcx                    # r\n"
+"    mov r13, rdx                    # a\n"
+"    mov r14, r8                     # na\n"
+"    mov r15, r9                     # b\n"
+"    mov rbx, qword ptr [rsp+1168]   # nb (5th arg above ret+8regs+frame)\n"
+"    test r14, r14\n"
+"    jz .Lmu_done\n"
+"    test rbx, rbx\n"
+"    jz .Lmu_done\n"
+"    # zero r[0..na+nb)\n"
+"    mov rdi, r12\n"
+"    mov rcx, r14\n"
+"    add rcx, rbx\n"
+"    xor eax, eax\n"
+"    rep stosq\n"
+"    xor ebp, ebp                    # off = 0\n"
+".Lmu_loop:\n"
+"    cmp rbp, rbx\n"
+"    jae .Lmu_done\n"
+"    mov rsi, rbx\n"
+"    sub rsi, rbp\n"
+"    cmp rsi, 32\n"
+"    jbe .Lmu_havec\n"
+"    mov rsi, 32\n"
+".Lmu_havec:\n"
+"    mov qword ptr [rsp+40], rsi     # save c\n"
+"    # tmp = a[0..na) * b[off..off+c); leaf overwrites tmp[0..na+c) fully\n"
+"    lea rcx, [rsp+64]\n"
+"    mov rdx, r13\n"
+"    mov r8, r14\n"
+"    mov r9, r15\n"
+"    mov rax, rbp\n"
+"    shl rax, 3\n"
+"    add r9, rax\n"
+"    mov rax, qword ptr [rsp+40]\n"
+"    mov qword ptr [rsp+32], rax\n"
+"    call gjasm_mul_basecase\n"
+"    # r[off..off+na+c) += tmp[0..na+c) with carry chain\n"
+"    mov rsi, qword ptr [rsp+40]     # c\n"
+"    mov rcx, r14\n"
+"    add rcx, rsi                    # count = na + c\n"
+"    lea rsi, [rsp+64]\n"
+"    mov rdi, r12\n"
+"    mov rax, rbp\n"
+"    shl rax, 3\n"
+"    add rdi, rax\n"
+"    xor eax, eax                    # r10d currently 0? set carry chain\n"
+"    lea rsi, [rsp+64]\n"
+"    mov rdi, r12\n"
+"    mov rax, rbp\n"
+"    shl rax, 3\n"
+"    add rdi, rax\n"
+"    clc\n"
+".Lmu_acc:\n"
+"    mov rax, qword ptr [rsi]\n"
+"    adc rax, qword ptr [rdi]\n"
+"    mov qword ptr [rdi], rax\n"
+"    lea rsi, [rsi+8]\n"
+"    lea rdi, [rdi+8]\n"
+"    dec rcx                         # dec preserves CF\n"
+"    jnz .Lmu_acc\n"
+"    jnc .Lmu_next\n"
+".Lmu_prop:\n"
+"    adc qword ptr [rdi], 0\n"
+"    lea rdi, [rdi+8]\n"
+"    jc .Lmu_prop\n"
+".Lmu_next:\n"
+"    mov rax, qword ptr [rsp+40]\n"
+"    add rbp, rax\n"
+"    jmp .Lmu_loop\n"
+".Lmu_done:\n"
+"    add rsp, 1064\n"
+"    pop r15\n"
+"    pop r14\n"
+"    pop r13\n"
+"    pop r12\n"
+"    pop rsi\n"
+"    pop rdi\n"
+"    pop rbp\n"
+"    pop rbx\n"
+"    ret\n"
+);
+#endif
+
+#if GJBIN_HAVE_FFT_AVX2 && GJ_WIN64_GNU_ASM
+__asm__(
+"# Hand-written Win64 AVX2 kernels for the FFT packing / pointwise / unpacking\n"
+"# loops in fftMulRaw / fftSqrRaw.\n"
+"#\n"
+"# Baseline point/invpack loops traverse frequency index k in natural order and\n"
+"# touch re/im/zr/zi at plan.order[k] / plan.order[N-k] / plan.order[k+M], a\n"
+"# digit-reversal permutation (rev4), so every access is a random cache miss.\n"
+"# The kernels below iterate in DIF storage order instead: partner addresses\n"
+"# are block-local (one cache line per 8 consecutive elements), and writes go\n"
+"# directly into the next stage's storage layout.\n"
+"#\n"
+"# No FMA is used.  Every arithmetic step mirrors the scalar C++ evaluation\n"
+"# order (vmulpd / vaddpd / vsubpd, no reassociation), so results are bitwise\n"
+"# identical to the baseline C++ loops.\n"
+"\n"
+".text\n"
+".intel_syntax noprefix\n"
+"\n"
+"# ---------------------------------------------------------------------------\n"
+"# void gjfft_point_mul_asm(const GjFftMulPointArgs *a)\n"
+"#   args offsets: re 0, im 8, cr 16, ci 24, partner 32, pos 40, n 48\n"
+"#   for each storage index j: k=invOrder[j], partner q[j] = storage(N-k)\n"
+"#   computes C[k] = A[k]*B[k] from Z[k], conj(Z[N-k]) and stores it at\n"
+"#   cr[pos[j]], ci[pos[j]] (pos maps to the invpack half layouts).\n"
+"#   n must be a multiple of 4.\n"
+"# ---------------------------------------------------------------------------\n"
+".weak gjfft_point_mul_asm\n"
+"gjfft_point_mul_asm:\n"
+"    push rbx\n"
+"    push rdi\n"
+"    push rsi\n"
+"    push r12\n"
+"    push r13\n"
+"    push r14\n"
+"    push r15\n"
+"    mov rdi, qword ptr [rcx]        # re base\n"
+"    mov rsi, qword ptr [rcx+8]      # im base\n"
+"    mov r8,  qword ptr [rcx+16]     # cr\n"
+"    mov r9,  qword ptr [rcx+24]     # ci\n"
+"    mov r14, qword ptr [rcx+32]     # partner q\n"
+"    mov r15, qword ptr [rcx+40]     # pos\n"
+"    mov rbx, qword ptr [rcx+48]     # n\n"
+"    mov r12, rdi                    # re cursor\n"
+"    mov r13, rsi                    # im cursor\n"
+"    shr rbx, 2\n"
+"    jz .Lpm_done\n"
+".Lpm_loop:\n"
+"    vmovupd ymm0, ymmword ptr [r12]         # z1r\n"
+"    vmovupd ymm1, ymmword ptr [r13]         # z1i\n"
+"\n"
+"    movsxd rax, dword ptr [r14]\n"
+"    vmovsd xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+4]\n"
+"    vmovhpd xmm2, xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+8]\n"
+"    vmovsd xmm4, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+12]\n"
+"    vmovhpd xmm4, xmm4, qword ptr [rdi+rax*8]\n"
+"    vinsertf128 ymm2, ymm2, xmm4, 1          # z2r\n"
+"\n"
+"    movsxd rax, dword ptr [r14]\n"
+"    vmovsd xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+4]\n"
+"    vmovhpd xmm3, xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+8]\n"
+"    vmovsd xmm5, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r14+12]\n"
+"    vmovhpd xmm5, xmm5, qword ptr [rsi+rax*8]\n"
+"    vinsertf128 ymm3, ymm3, xmm5, 1          # im2\n"
+"\n"
+"    vaddpd ymm4, ymm0, ymm2\n"
+"    vmulpd ymm4, ymm4, ymmword ptr [rip+.Lfft_half]   # ar\n"
+"    vsubpd ymm5, ymm1, ymm3\n"
+"    vmulpd ymm5, ymm5, ymmword ptr [rip+.Lfft_half]   # ai\n"
+"    vsubpd ymm0, ymm0, ymm2\n"
+"    vaddpd ymm1, ymm1, ymm3\n"
+"    vmulpd ymm1, ymm1, ymmword ptr [rip+.Lfft_half]   # br = di*0.5\n"
+"    vmulpd ymm0, ymm0, ymmword ptr [rip+.Lfft_half]   # dr*0.5\n"
+"    vmulpd ymm2, ymm4, ymm1\n"
+"    vmulpd ymm3, ymm5, ymm0\n"
+"    vaddpd ymm2, ymm2, ymm3                            # cr = ar*br + ai*(dr/2)\n"
+"    vmulpd ymm1, ymm5, ymm1\n"
+"    vmulpd ymm0, ymm4, ymm0\n"
+"    vsubpd ymm3, ymm1, ymm0                            # ci = ai*br - ar*(dr/2)\n"
+"\n"
+"    movsxd rax, dword ptr [r15]\n"
+"    vmovsd qword ptr [r8+rax*8], xmm2\n"
+"    vpermilpd xmm0, xmm2, 1\n"
+"    movsxd rax, dword ptr [r15+4]\n"
+"    vmovsd qword ptr [r8+rax*8], xmm0\n"
+"    vextractf128 xmm1, ymm2, 1\n"
+"    movsxd rax, dword ptr [r15+8]\n"
+"    vmovsd qword ptr [r8+rax*8], xmm1\n"
+"    vpermilpd xmm0, xmm1, 1\n"
+"    movsxd rax, dword ptr [r15+12]\n"
+"    vmovsd qword ptr [r8+rax*8], xmm0\n"
+"\n"
+"    movsxd rax, dword ptr [r15]\n"
+"    vmovsd qword ptr [r9+rax*8], xmm3\n"
+"    vpermilpd xmm0, xmm3, 1\n"
+"    movsxd rax, dword ptr [r15+4]\n"
+"    vmovsd qword ptr [r9+rax*8], xmm0\n"
+"    vextractf128 xmm1, ymm3, 1\n"
+"    movsxd rax, dword ptr [r15+8]\n"
+"    vmovsd qword ptr [r9+rax*8], xmm1\n"
+"    vpermilpd xmm0, xmm1, 1\n"
+"    movsxd rax, dword ptr [r15+12]\n"
+"    vmovsd qword ptr [r9+rax*8], xmm0\n"
+"\n"
+"    add r12, 32\n"
+"    add r13, 32\n"
+"    add r14, 16\n"
+"    add r15, 16\n"
+"    dec rbx\n"
+"    jnz .Lpm_loop\n"
+".Lpm_done:\n"
+"    vzeroupper\n"
+"    pop r15\n"
+"    pop r14\n"
+"    pop r13\n"
+"    pop r12\n"
+"    pop rsi\n"
+"    pop rdi\n"
+"    pop rbx\n"
+"    ret\n"
+"\n"
+"# ---------------------------------------------------------------------------\n"
+"# void gjfft_invmul_seq_asm(const GjFftInvSeqArgs *a)\n"
+"#   args offsets: cr 0, ci 8, twr 16, twi 24, zr 32, zi 40, m 48\n"
+"#   cr/ci hold 2*m doubles: [0,m) is C[k], [m,2m) is C[k+m].\n"
+"#   twr/twi are the (already inverse-order-permuted) twiddles exp(-2pi i k/n),\n"
+"#   twi = rni so baseline wi=-rni[k].  Both reads and writes are sequential.\n"
+"#   m must be a multiple of 4.\n"
+"# ---------------------------------------------------------------------------\n"
+".weak gjfft_invmul_seq_asm\n"
+"gjfft_invmul_seq_asm:\n"
+"    push rbx\n"
+"    push rdi\n"
+"    push rsi\n"
+"    push r12\n"
+"    push r13\n"
+"    push r14\n"
+"    push r15\n"
+"    sub rsp, 64\n"
+"    vmovdqu ymmword ptr [rsp], ymm6\n"
+"    vmovdqu ymmword ptr [rsp+32], ymm7\n"
+"    mov rdi, qword ptr [rcx]        # cr1\n"
+"    mov rsi, qword ptr [rcx+8]      # ci1\n"
+"    mov r14, qword ptr [rcx+16]     # twr\n"
+"    mov r15, qword ptr [rcx+24]     # twi\n"
+"    mov r8,  qword ptr [rcx+32]     # zr\n"
+"    mov r9,  qword ptr [rcx+40]     # zi\n"
+"    mov rbx, qword ptr [rcx+48]     # m\n"
+"    mov r10, rbx\n"
+"    shl r10, 3\n"
+"    lea r10, [rdi+r10]              # cr2 = cr1 + m\n"
+"    mov r11, rbx\n"
+"    shl r11, 3\n"
+"    lea r11, [rsi+r11]              # ci2 = ci1 + m\n"
+"    shr rbx, 2\n"
+"    jz .Lim_done\n"
+".Lim_loop:\n"
+"    vmovupd ymm0, ymmword ptr [rdi]         # x1r\n"
+"    vmovupd ymm1, ymmword ptr [rsi]         # x1i\n"
+"    vmovupd ymm2, ymmword ptr [r10]         # x2r\n"
+"    vmovupd ymm3, ymmword ptr [r11]         # x2i\n"
+"    vaddpd ymm4, ymm0, ymm2\n"
+"    vmulpd ymm4, ymm4, ymmword ptr [rip+.Lfft_half]   # er\n"
+"    vaddpd ymm5, ymm1, ymm3\n"
+"    vmulpd ymm5, ymm5, ymmword ptr [rip+.Lfft_half]   # ei\n"
+"    vsubpd ymm0, ymm0, ymm2\n"
+"    vmulpd ymm0, ymm0, ymmword ptr [rip+.Lfft_half]   # dr\n"
+"    vsubpd ymm1, ymm1, ymm3\n"
+"    vmulpd ymm1, ymm1, ymmword ptr [rip+.Lfft_half]   # di\n"
+"    vmovupd ymm2, ymmword ptr [r14]         # wr\n"
+"    vmovupd ymm3, ymmword ptr [r15]         # twi = rni, baseline wi=-rni\n"
+"    vmulpd ymm6, ymm0, ymm2                 # dr*wr\n"
+"    vmulpd ymm7, ymm1, ymm3                 # di*twi\n"
+"    vaddpd ymm6, ymm6, ymm7                 # orr = dr*wr + di*twi\n"
+"    vmulpd ymm1, ymm1, ymm2                 # di*wr\n"
+"    vmulpd ymm0, ymm0, ymm3                 # dr*twi\n"
+"    vsubpd ymm7, ymm1, ymm0                 # oi = di*wr - dr*twi\n"
+"    vsubpd ymm4, ymm4, ymm7                 # zr = er - oi\n"
+"    vaddpd ymm5, ymm5, ymm6                 # zi = ei + orr\n"
+"    vmovupd ymmword ptr [r8], ymm4\n"
+"    vmovupd ymmword ptr [r9], ymm5\n"
+"    add rdi, 32\n"
+"    add rsi, 32\n"
+"    add r10, 32\n"
+"    add r11, 32\n"
+"    add r14, 32\n"
+"    add r15, 32\n"
+"    add r8, 32\n"
+"    add r9, 32\n"
+"    dec rbx\n"
+"    jnz .Lim_loop\n"
+".Lim_done:\n"
+"    vmovdqu ymm6, ymmword ptr [rsp]\n"
+"    vmovdqu ymm7, ymmword ptr [rsp+32]\n"
+"    add rsp, 64\n"
+"    vzeroupper\n"
+"    pop r15\n"
+"    pop r14\n"
+"    pop r13\n"
+"    pop r12\n"
+"    pop rsi\n"
+"    pop rdi\n"
+"    pop rbx\n"
+"    ret\n"
+"\n"
+"# ---------------------------------------------------------------------------\n"
+"# void gjfft_point_sqr_asm(const GjFftSqrPointArgs *a)\n"
+"#   args offsets: re 0, im 8, crp 16, cip 24, partner 32, twr 40, twi 48, m 56\n"
+"#   for storage index j (k=invOrder[j]) reads Z[k] at j and partner at p[j],\n"
+"#   computes S[k]=A[k]^2 and stores it in storage order at crp[j], cip[j].\n"
+"#   twr/twi are exp(-2pi i k/N) permuted to storage order (positive rni).\n"
+"#   Index 0 (k=0) is overwritten by the caller's scalar special case.\n"
+"#   m must be a multiple of 4.\n"
+"# ---------------------------------------------------------------------------\n"
+".weak gjfft_point_sqr_asm\n"
+"gjfft_point_sqr_asm:\n"
+"    push rbx\n"
+"    push rdi\n"
+"    push rsi\n"
+"    push r12\n"
+"    push r13\n"
+"    push r14\n"
+"    push r15\n"
+"    sub rsp, 64\n"
+"    vmovdqu ymmword ptr [rsp], ymm6\n"
+"    vmovdqu ymmword ptr [rsp+32], ymm7\n"
+"    mov rdi, qword ptr [rcx]        # re base\n"
+"    mov rsi, qword ptr [rcx+8]      # im base\n"
+"    mov r14, qword ptr [rcx+16]     # crp cursor\n"
+"    mov r15, qword ptr [rcx+24]     # cip cursor\n"
+"    mov r8,  qword ptr [rcx+32]     # partner cursor\n"
+"    mov r9,  qword ptr [rcx+40]     # twr cursor\n"
+"    mov r10, qword ptr [rcx+48]     # twi cursor\n"
+"    mov rbx, qword ptr [rcx+56]     # m\n"
+"    mov r12, rdi                    # re cursor\n"
+"    mov r13, rsi                    # im cursor\n"
+"    shr rbx, 2\n"
+"    jz .Lps_done\n"
+".Lps_loop:\n"
+"    vmovupd ymm0, ymmword ptr [r12]         # z1r\n"
+"    vmovupd ymm1, ymmword ptr [r13]         # z1i\n"
+"\n"
+"    movsxd rax, dword ptr [r8]\n"
+"    vmovsd xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+4]\n"
+"    vmovhpd xmm2, xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+8]\n"
+"    vmovsd xmm4, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+12]\n"
+"    vmovhpd xmm4, xmm4, qword ptr [rdi+rax*8]\n"
+"    vinsertf128 ymm2, ymm2, xmm4, 1          # z2r\n"
+"\n"
+"    movsxd rax, dword ptr [r8]\n"
+"    vmovsd xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+4]\n"
+"    vmovhpd xmm3, xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+8]\n"
+"    vmovsd xmm5, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+12]\n"
+"    vmovhpd xmm5, xmm5, qword ptr [rsi+rax*8]\n"
+"    vinsertf128 ymm3, ymm3, xmm5, 1          # im2\n"
+"\n"
+"    vaddpd ymm4, ymm0, ymm2\n"
+"    vmulpd ymm4, ymm4, ymmword ptr [rip+.Lfft_half]   # er\n"
+"    vsubpd ymm5, ymm1, ymm3\n"
+"    vmulpd ymm5, ymm5, ymmword ptr [rip+.Lfft_half]   # ei\n"
+"    vsubpd ymm0, ymm0, ymm2\n"
+"    vmulpd ymm0, ymm0, ymmword ptr [rip+.Lfft_half]   # dr\n"
+"    vaddpd ymm1, ymm1, ymm3\n"
+"    vmulpd ymm1, ymm1, ymmword ptr [rip+.Lfft_half]   # di\n"
+"    vmovupd ymm2, ymmword ptr [r9]                    # wr\n"
+"    vmovupd ymm3, ymmword ptr [r10]                   # wi = rni\n"
+"    vmulpd ymm6, ymm1, ymm2                 # di*wr\n"
+"    vmulpd ymm7, ymm0, ymm3                 # dr*wi\n"
+"    vmulpd ymm0, ymm0, ymm2                 # dr*wr\n"
+"    vmulpd ymm1, ymm1, ymm3                 # di*wi\n"
+"    vaddpd ymm2, ymm6, ymm7                 # tr = di*wr + dr*wi\n"
+"    vsubpd ymm3, ymm1, ymm0                 # ti = di*wi - dr*wr\n"
+"    vaddpd ymm4, ymm4, ymm2                 # ar\n"
+"    vaddpd ymm5, ymm5, ymm3                 # ai\n"
+"    vmulpd ymm6, ymm4, ymm4\n"
+"    vmulpd ymm7, ymm5, ymm5\n"
+"    vsubpd ymm6, ymm6, ymm7                 # sr = ar*ar - ai*ai\n"
+"    vaddpd ymm4, ymm4, ymm4                 # 2*ar (exact)\n"
+"    vmulpd ymm4, ymm4, ymm5                 # si = (2*ar)*ai\n"
+"    vmovupd ymmword ptr [r14], ymm6\n"
+"    vmovupd ymmword ptr [r15], ymm4\n"
+"    add r12, 32\n"
+"    add r13, 32\n"
+"    add r14, 32\n"
+"    add r15, 32\n"
+"    add r8, 16\n"
+"    add r9, 32\n"
+"    add r10, 32\n"
+"    dec rbx\n"
+"    jnz .Lps_loop\n"
+".Lps_done:\n"
+"    vmovdqu ymm6, ymmword ptr [rsp]\n"
+"    vmovdqu ymm7, ymmword ptr [rsp+32]\n"
+"    add rsp, 64\n"
+"    vzeroupper\n"
+"    pop r15\n"
+"    pop r14\n"
+"    pop r13\n"
+"    pop r12\n"
+"    pop rsi\n"
+"    pop rdi\n"
+"    pop rbx\n"
+"    ret\n"
+"\n"
+"# ---------------------------------------------------------------------------\n"
+"# void gjfft_invsqr_asm(const GjFftInvSqrArgs *a)\n"
+"#   args offsets: crp 0, cip 8, partner 16, twr 24, twi 32, zr 40, zi 48, m 56\n"
+"#   sequential output s; k=invOrder[s]; x1=S[k] at crp[s]; x2=S[M-k] at\n"
+"#   crp[partner[s]] (ci sign flipped); twr/twi are exp(-2pi i k/N) in storage\n"
+"#   order with twi=rni (baseline wi=-rni).  s=0 needs S[M] and is overwritten\n"
+"#   by the caller's scalar special case.\n"
+"# ---------------------------------------------------------------------------\n"
+".weak gjfft_invsqr_asm\n"
+"gjfft_invsqr_asm:\n"
+"    push rbx\n"
+"    push rdi\n"
+"    push rsi\n"
+"    push r12\n"
+"    push r13\n"
+"    push r14\n"
+"    push r15\n"
+"    sub rsp, 64\n"
+"    vmovdqu ymmword ptr [rsp], ymm6\n"
+"    vmovdqu ymmword ptr [rsp+32], ymm7\n"
+"    mov rdi, qword ptr [rcx]        # crp base\n"
+"    mov rsi, qword ptr [rcx+8]      # cip base\n"
+"    mov r8,  qword ptr [rcx+16]     # partner cursor\n"
+"    mov r9,  qword ptr [rcx+24]     # twr cursor\n"
+"    mov r10, qword ptr [rcx+32]     # twi cursor\n"
+"    mov r14, qword ptr [rcx+40]     # zr cursor\n"
+"    mov r15, qword ptr [rcx+48]     # zi cursor\n"
+"    mov rbx, qword ptr [rcx+56]     # m\n"
+"    mov r12, rdi                    # crp cursor\n"
+"    mov r13, rsi                    # cip cursor\n"
+"    shr rbx, 2\n"
+"    jz .Lis_done\n"
+".Lis_loop:\n"
+"    vmovupd ymm0, ymmword ptr [r12]         # x1r\n"
+"    vmovupd ymm1, ymmword ptr [r13]         # x1i\n"
+"\n"
+"    movsxd rax, dword ptr [r8]\n"
+"    vmovsd xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+4]\n"
+"    vmovhpd xmm2, xmm2, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+8]\n"
+"    vmovsd xmm4, qword ptr [rdi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+12]\n"
+"    vmovhpd xmm4, xmm4, qword ptr [rdi+rax*8]\n"
+"    vinsertf128 ymm2, ymm2, xmm4, 1          # x2r\n"
+"\n"
+"    movsxd rax, dword ptr [r8]\n"
+"    vmovsd xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+4]\n"
+"    vmovhpd xmm3, xmm3, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+8]\n"
+"    vmovsd xmm5, qword ptr [rsi+rax*8]\n"
+"    movsxd rax, dword ptr [r8+12]\n"
+"    vmovhpd xmm5, xmm5, qword ptr [rsi+rax*8]\n"
+"    vinsertf128 ymm3, ymm3, xmm5, 1          # cip[p]\n"
+"\n"
+"    vaddpd ymm4, ymm0, ymm2\n"
+"    vmulpd ymm4, ymm4, ymmword ptr [rip+.Lfft_half]   # er\n"
+"    vsubpd ymm5, ymm1, ymm3\n"
+"    vmulpd ymm5, ymm5, ymmword ptr [rip+.Lfft_half]   # ei\n"
+"    vsubpd ymm0, ymm0, ymm2\n"
+"    vmulpd ymm0, ymm0, ymmword ptr [rip+.Lfft_half]   # dr\n"
+"    vaddpd ymm1, ymm1, ymm3\n"
+"    vmulpd ymm1, ymm1, ymmword ptr [rip+.Lfft_half]   # di\n"
+"    vmovupd ymm2, ymmword ptr [r9]                    # wr\n"
+"    vmovupd ymm3, ymmword ptr [r10]                   # twi = rni\n"
+"    vmulpd ymm6, ymm1, ymm2                 # di*wr\n"
+"    vmulpd ymm7, ymm0, ymm3                 # dr*twi\n"
+"    vmulpd ymm0, ymm0, ymm2                 # dr*wr\n"
+"    vmulpd ymm1, ymm1, ymm3                 # di*twi\n"
+"    vaddpd ymm2, ymm0, ymm1                 # orr = dr*wr + di*twi\n"
+"    vsubpd ymm3, ymm6, ymm7                 # oi = di*wr - dr*twi\n"
+"    vsubpd ymm4, ymm4, ymm3                 # zr = er - oi\n"
+"    vaddpd ymm5, ymm5, ymm2                 # zi = ei + orr\n"
+"    vmovupd ymmword ptr [r14], ymm4\n"
+"    vmovupd ymmword ptr [r15], ymm5\n"
+"    add r12, 32\n"
+"    add r13, 32\n"
+"    add r8, 16\n"
+"    add r9, 32\n"
+"    add r10, 32\n"
+"    add r14, 32\n"
+"    add r15, 32\n"
+"    dec rbx\n"
+"    jnz .Lis_loop\n"
+".Lis_done:\n"
+"    vmovdqu ymm6, ymmword ptr [rsp]\n"
+"    vmovdqu ymm7, ymmword ptr [rsp+32]\n"
+"    add rsp, 64\n"
+"    vzeroupper\n"
+"    pop r15\n"
+"    pop r14\n"
+"    pop r13\n"
+"    pop r12\n"
+"    pop rsi\n"
+"    pop rdi\n"
+"    pop rbx\n"
+"    ret\n"
+"\n"
+".balign 32\n"
+".Lfft_half:\n"
+"    .quad 0x3FE0000000000000\n"
+"    .quad 0x3FE0000000000000\n"
+"    .quad 0x3FE0000000000000\n"
+"    .quad 0x3FE0000000000000\n"
+);
+#endif
+
 #if GJBIN_HAVE_FFT_AVX2
 namespace gjfft {
 
 // Split 64-bit limbs into b-bit digits. The largest convolution coefficient is
-// roughly (2^b-1)^2 * min(digits_a, digits_b); keep it <= 2^49, which was
-// verified exact against GMP on all-ones limbs (17-bit at N=65536 and 18-bit
-// at N=16384). Pick the smallest N that satisfies that bound, preferring more
-// bits on ties (so 2500/3000/8000 use 17-bit, 2200 uses 18-bit at N=16384, and
-// larger sizes step down to 16-bit so N can double while staying exact).
+// roughly (2^b-1)^2 * min(digits_a, digits_b).  At N<=131072 keep <=2^49
+// (verified exact on all-ones limbs, including 18-bit N=16384 and 17-bit
+// N=65536); at N=262144 lower the bound to 2^48 because 25966 all-ones limbs
+// with 16-bit chunks (max coeff 4.46e14) rounded wrongly against GMP in both
+// fftMulRaw and fftSqrRaw.  2^48 forces 15-bit there and was verified exact.
+// Pick the smallest N that satisfies that bound, preferring more bits on ties.
 static const int kFftBits = 17;
 
 static inline int fftChooseBits(size_t na, size_t nb) {
     int bestBits = kFftBits;
     size_t bestN = (size_t)-1;
-    const u64 kMaxCoeff = (u64)1 << 49;
     for (int b = 18; b >= 15; b--) {
         size_t da = (na * 64 + (size_t)b - 1) / (size_t)b;
         size_t db = (nb * 64 + (size_t)b - 1) / (size_t)b;
@@ -18339,8 +19545,8 @@ static inline int fftChooseBits(size_t na, size_t nb) {
         size_t n = 1;
         while (n < need) n <<= 1;
         if (n > (size_t)GJBIN_FFT_MAX_N) continue;
-        u64 mx = ((u64)1 << b) - 1;
-        u64 maxCoeff = mx * mx * (u64)(da < db ? da : db);
+        u64 maxCoeff = (((u64)1 << b) - 1) * (((u64)1 << b) - 1) * (u64)(da < db ? da : db);
+        u64 kMaxCoeff = (n >= (size_t)262144) ? ((u64)1 << 48) : ((u64)1 << 49);
         if (maxCoeff > kMaxCoeff) continue;
         if (n < bestN) { bestN = n; bestBits = b; }
     }
@@ -18433,11 +19639,154 @@ static inline const FftPlan &getPlan(int n) {
     return *cache.plans.back();
 }
 
+// Complex multiply is inlined at each call site. A standalone helper taking
+// __m256d by value spills its ymm parameters/out-result to stack slots under
+// -O0; MinGW GCC 16.2.0 lowers those spills via vmovapd (32-aligned) onto
+// 16-aligned slots, intermittently faulting with #GP (0xC0000005).
+
+template<class F>
+struct FftParCtx { const F *f; int total; int nTasks; };
+
+template<class F>
+static void fftParTaskFn(int idx, void *vp) {
+    FftParCtx<F> *c = static_cast<FftParCtx<F> *>(vp);
+    int lo = (int)((long long)c->total * idx / c->nTasks);
+    int hi = (int)((long long)c->total * (idx + 1) / c->nTasks);
+    if (lo < hi) (*c->f)(lo, hi);
+}
+
+// Run f(lo,hi) over disjoint subranges of [0,total). Routed through
+// gjmul::spinPool(), whose busy flag guarantees a serial fallback when FFT is
+// entered from inside an already-parallel CPU task (no nested-pool deadlock).
+template<class F>
+static inline void fftParForIf(bool enable, int total, const F &f) {
+    if (total <= 0) return;
+#if GJBIN_DISABLE_PAR
+    (void)enable;
+    f(0, total);
+#else
+    if (!enable || total <= 1) { f(0, total); return; }
+    int nTasks = total < 64 ? total : 64;
+    if (nTasks <= 1) { f(0, total); return; }
+    FftParCtx<F> ctx; ctx.f = &f; ctx.total = total; ctx.nTasks = nTasks;
+    gjmul::spinPool().run(nTasks, &fftParTaskFn<F>, &ctx);
+#endif
+}
+
+// AVX2 stage spans live in named target("avx2") functions: GCC 11 does not
+// propagate a function's target attribute to a lambda's operator(), and the
+// cloud soak build compiles without -mavx2 on the command line.
 __attribute__((target("avx2")))
-static inline void cmulv(__m256d ar, __m256d ai, __m256d br, __m256d bi,
-                         __m256d &orr, __m256d &oi) {
-    orr = _mm256_sub_pd(_mm256_mul_pd(ar, br), _mm256_mul_pd(ai, bi));
-    oi  = _mm256_add_pd(_mm256_mul_pd(ar, bi), _mm256_mul_pd(ai, br));
+static void fft_dif_r2_span(std::vector<double> &re, std::vector<double> &im,
+                            int half, int g0, int g1, const double *w, const double *wi) {
+    for (int g = g0; g < g1; g++) {
+        int j = g << 2;
+        size_t b0 = (size_t)j;
+        __m256d ur = _mm256_loadu_pd(&re[b0]), ui = _mm256_loadu_pd(&im[b0]);
+        __m256d vr = _mm256_loadu_pd(&re[b0 + (size_t)half]), vi = _mm256_loadu_pd(&im[b0 + (size_t)half]);
+        __m256d sr = _mm256_add_pd(ur, vr), si_ = _mm256_add_pd(ui, vi);
+        __m256d dr = _mm256_sub_pd(ur, vr), di = _mm256_sub_pd(ui, vi);
+        _mm256_storeu_pd(&re[b0], sr);
+        _mm256_storeu_pd(&im[b0], si_);
+        __m256d wr = _mm256_loadu_pd(w + j), wim = _mm256_loadu_pd(wi + j);
+        __m256d orr = _mm256_sub_pd(_mm256_mul_pd(dr, wr), _mm256_mul_pd(di, wim));
+        __m256d oi  = _mm256_add_pd(_mm256_mul_pd(dr, wim), _mm256_mul_pd(di, wr));
+        _mm256_storeu_pd(&re[b0 + (size_t)half], orr);
+        _mm256_storeu_pd(&im[b0 + (size_t)half], oi);
+    }
+}
+
+__attribute__((target("avx2")))
+static void fft_dif_r4_span(std::vector<double> &re, std::vector<double> &im,
+                            int len, int q, int gpb, int g0, int g1,
+                            const double *w1, const double *wi1, const double *w2, const double *wi2,
+                            const double *w3, const double *wi3) {
+    int blk = g0 / gpb;
+    int jg = g0 - blk * gpb;
+    int i = blk * len, j = jg << 2;
+    for (long long g = g0; g < g1; g++) {
+        size_t b0 = (size_t)i + (size_t)j;
+        __m256d x0r = _mm256_loadu_pd(&re[b0]), x0i = _mm256_loadu_pd(&im[b0]);
+        __m256d x1r = _mm256_loadu_pd(&re[b0 + (size_t)q]), x1i = _mm256_loadu_pd(&im[b0 + (size_t)q]);
+        __m256d x2r = _mm256_loadu_pd(&re[b0 + (size_t)2 * (size_t)q]), x2i = _mm256_loadu_pd(&im[b0 + (size_t)2 * (size_t)q]);
+        __m256d x3r = _mm256_loadu_pd(&re[b0 + (size_t)3 * (size_t)q]), x3i = _mm256_loadu_pd(&im[b0 + (size_t)3 * (size_t)q]);
+        __m256d t0r = _mm256_add_pd(x0r, x2r), t0i = _mm256_add_pd(x0i, x2i);
+        __m256d t1r = _mm256_sub_pd(x0r, x2r), t1i = _mm256_sub_pd(x0i, x2i);
+        __m256d t2r = _mm256_add_pd(x1r, x3r), t2i = _mm256_add_pd(x1i, x3i);
+        __m256d t3r = _mm256_sub_pd(x1r, x3r), t3i = _mm256_sub_pd(x1i, x3i);
+        __m256d o0r = _mm256_add_pd(t0r, t2r), o0i = _mm256_add_pd(t0i, t2i);
+        __m256d o2r = _mm256_sub_pd(t0r, t2r), o2i = _mm256_sub_pd(t0i, t2i);
+        __m256d o1r = _mm256_add_pd(t1r, t3i), o1i = _mm256_sub_pd(t1i, t3r);
+        __m256d o3r = _mm256_sub_pd(t1r, t3i), o3i = _mm256_add_pd(t1i, t3r);
+        _mm256_storeu_pd(&re[b0], o0r); _mm256_storeu_pd(&im[b0], o0i);
+        __m256d wr, wim, zr, zi;
+        wr = _mm256_loadu_pd(w1 + j); wim = _mm256_loadu_pd(wi1 + j);
+        zr = _mm256_sub_pd(_mm256_mul_pd(o1r, wr), _mm256_mul_pd(o1i, wim));
+        zi = _mm256_add_pd(_mm256_mul_pd(o1r, wim), _mm256_mul_pd(o1i, wr));
+        _mm256_storeu_pd(&re[b0 + (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)q], zi);
+        wr = _mm256_loadu_pd(w2 + j); wim = _mm256_loadu_pd(wi2 + j);
+        zr = _mm256_sub_pd(_mm256_mul_pd(o2r, wr), _mm256_mul_pd(o2i, wim));
+        zi = _mm256_add_pd(_mm256_mul_pd(o2r, wim), _mm256_mul_pd(o2i, wr));
+        _mm256_storeu_pd(&re[b0 + (size_t)2 * (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)2 * (size_t)q], zi);
+        wr = _mm256_loadu_pd(w3 + j); wim = _mm256_loadu_pd(wi3 + j);
+        zr = _mm256_sub_pd(_mm256_mul_pd(o3r, wr), _mm256_mul_pd(o3i, wim));
+        zi = _mm256_add_pd(_mm256_mul_pd(o3r, wim), _mm256_mul_pd(o3i, wr));
+        _mm256_storeu_pd(&re[b0 + (size_t)3 * (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)3 * (size_t)q], zi);
+        j += 4;
+        if (j == q) { j = 0; i += len; }
+    }
+}
+
+__attribute__((target("avx2")))
+static void fft_dit_r2_span(std::vector<double> &re, std::vector<double> &im,
+                            int half, int g0, int g1, const double *w, const double *wi) {
+    for (int g = g0; g < g1; g++) {
+        int j = g << 2;
+        size_t b0 = (size_t)j;
+        __m256d ur = _mm256_loadu_pd(&re[b0]), ui = _mm256_loadu_pd(&im[b0]);
+        __m256d vr = _mm256_loadu_pd(&re[b0 + (size_t)half]), vi = _mm256_loadu_pd(&im[b0 + (size_t)half]);
+        __m256d wr = _mm256_loadu_pd(w + j), wim = _mm256_loadu_pd(wi + j);
+        __m256d tr = _mm256_add_pd(_mm256_mul_pd(vr, wr), _mm256_mul_pd(vi, wim));
+        __m256d ti = _mm256_sub_pd(_mm256_mul_pd(vi, wr), _mm256_mul_pd(vr, wim));
+        _mm256_storeu_pd(&re[b0], _mm256_add_pd(ur, tr)); _mm256_storeu_pd(&im[b0], _mm256_add_pd(ui, ti));
+        _mm256_storeu_pd(&re[b0 + (size_t)half], _mm256_sub_pd(ur, tr)); _mm256_storeu_pd(&im[b0 + (size_t)half], _mm256_sub_pd(ui, ti));
+    }
+}
+
+__attribute__((target("avx2")))
+static void fft_dit_r4_span(std::vector<double> &re, std::vector<double> &im,
+                            int len, int q, int gpb, int g0, int g1,
+                            const double *w1, const double *wi1, const double *w2, const double *wi2,
+                            const double *w3, const double *wi3) {
+    int blk = g0 / gpb;
+    int jg = g0 - blk * gpb;
+    int i = blk * len, j = jg << 2;
+    for (long long g = g0; g < g1; g++) {
+        size_t b0 = (size_t)i + (size_t)j;
+        __m256d y0r = _mm256_loadu_pd(&re[b0]), y0i = _mm256_loadu_pd(&im[b0]);
+        __m256d y1r = _mm256_loadu_pd(&re[b0 + (size_t)q]), y1i = _mm256_loadu_pd(&im[b0 + (size_t)q]);
+        __m256d y2r = _mm256_loadu_pd(&re[b0 + (size_t)2 * (size_t)q]), y2i = _mm256_loadu_pd(&im[b0 + (size_t)2 * (size_t)q]);
+        __m256d y3r = _mm256_loadu_pd(&re[b0 + (size_t)3 * (size_t)q]), y3i = _mm256_loadu_pd(&im[b0 + (size_t)3 * (size_t)q]);
+        __m256d wr = _mm256_loadu_pd(w1 + j), wim = _mm256_loadu_pd(wi1 + j);
+        __m256d z1r = _mm256_add_pd(_mm256_mul_pd(y1r, wr), _mm256_mul_pd(y1i, wim));
+        __m256d z1i = _mm256_sub_pd(_mm256_mul_pd(y1i, wr), _mm256_mul_pd(y1r, wim));
+        wr = _mm256_loadu_pd(w2 + j); wim = _mm256_loadu_pd(wi2 + j);
+        __m256d z2r = _mm256_add_pd(_mm256_mul_pd(y2r, wr), _mm256_mul_pd(y2i, wim));
+        __m256d z2i = _mm256_sub_pd(_mm256_mul_pd(y2i, wr), _mm256_mul_pd(y2r, wim));
+        wr = _mm256_loadu_pd(w3 + j); wim = _mm256_loadu_pd(wi3 + j);
+        __m256d z3r = _mm256_add_pd(_mm256_mul_pd(y3r, wr), _mm256_mul_pd(y3i, wim));
+        __m256d z3i = _mm256_sub_pd(_mm256_mul_pd(y3i, wr), _mm256_mul_pd(y3r, wim));
+        __m256d ar = _mm256_add_pd(y0r, z2r), ai = _mm256_add_pd(y0i, z2i);
+        __m256d br = _mm256_sub_pd(y0r, z2r), bi = _mm256_sub_pd(y0i, z2i);
+        __m256d cr = _mm256_add_pd(z1r, z3r), ci = _mm256_add_pd(z1i, z3i);
+        __m256d dr = _mm256_sub_pd(z1r, z3r), di = _mm256_sub_pd(z1i, z3i);
+        _mm256_storeu_pd(&re[b0], _mm256_add_pd(ar, cr)); _mm256_storeu_pd(&im[b0], _mm256_add_pd(ai, ci));
+        _mm256_storeu_pd(&re[b0 + (size_t)q], _mm256_sub_pd(br, di)); _mm256_storeu_pd(&im[b0 + (size_t)q], _mm256_add_pd(bi, dr));
+        _mm256_storeu_pd(&re[b0 + (size_t)2 * (size_t)q], _mm256_sub_pd(ar, cr)); _mm256_storeu_pd(&im[b0 + (size_t)2 * (size_t)q], _mm256_sub_pd(ai, ci));
+        _mm256_storeu_pd(&re[b0 + (size_t)3 * (size_t)q], _mm256_add_pd(br, di)); _mm256_storeu_pd(&im[b0 + (size_t)3 * (size_t)q], _mm256_sub_pd(bi, dr));
+        j += 4;
+        if (j == q) { j = 0; i += len; }
+    }
 }
 
 __attribute__((target("avx2")))
@@ -18447,6 +19796,13 @@ static void fft_dif_r4(std::vector<double> &re, std::vector<double> &im, int n, 
         if (len == n && (p.lg & 1)) {
             int half = len >> 1;
             const double *w = p.wr.data() + off, *wi = p.wi.data() + off;
+            if (n >= 131072 && half >= 4 && (half & 3) == 0) {
+                int gpb = half >> 2;
+                fftParForIf(true, gpb, [&](int g0, int g1) {
+                    fft_dif_r2_span(re, im, half, g0, g1, w, wi);
+                });
+                continue;
+            }
             for (int i = 0; i < n; i += len) {
                 int j = 0;
                 for (; j + 4 <= half; j += 4) {
@@ -18458,8 +19814,9 @@ static void fft_dif_r4(std::vector<double> &re, std::vector<double> &im, int n, 
                     __m256d dr = _mm256_sub_pd(ur, vr), di = _mm256_sub_pd(ui, vi);
                     _mm256_storeu_pd(&re[(size_t)i + (size_t)j], sr);
                     _mm256_storeu_pd(&im[(size_t)i + (size_t)j], si_);
-                    __m256d orr, oi;
-                    cmulv(dr, di, _mm256_loadu_pd(w + j), _mm256_loadu_pd(wi + j), orr, oi);
+                    __m256d wr = _mm256_loadu_pd(w + j), wim = _mm256_loadu_pd(wi + j);
+                    __m256d orr = _mm256_sub_pd(_mm256_mul_pd(dr, wr), _mm256_mul_pd(di, wim));
+                    __m256d oi  = _mm256_add_pd(_mm256_mul_pd(dr, wim), _mm256_mul_pd(di, wr));
                     _mm256_storeu_pd(&re[(size_t)i + (size_t)j + (size_t)half], orr);
                     _mm256_storeu_pd(&im[(size_t)i + (size_t)j + (size_t)half], oi);
                 }
@@ -18478,6 +19835,14 @@ static void fft_dif_r4(std::vector<double> &re, std::vector<double> &im, int n, 
         int q = len >> 2;
         const double *w1 = p.wr.data() + off, *wi1 = p.wi.data() + off;
         const double *w2 = w1 + q, *wi2 = wi1 + q, *w3 = w2 + q, *wi3 = wi2 + q;
+        if (n >= 131072 && len >= 1024 && q >= 4 && (q & 3) == 0) {
+            int gpb = q >> 2, nb = n / len, total = nb * gpb;
+            fftParForIf(true, total, [&](int g0, int g1) {
+                if (g0 >= g1) return;
+                fft_dif_r4_span(re, im, len, q, gpb, g0, g1, w1, wi1, w2, wi2, w3, wi3);
+            });
+            continue;
+        }
         for (int i = 0; i < n; i += len) {
             int j = 0;
             for (; j + 4 <= q; j += 4) {
@@ -18495,13 +19860,19 @@ static void fft_dif_r4(std::vector<double> &re, std::vector<double> &im, int n, 
                 __m256d o1r = _mm256_add_pd(t1r, t3i), o1i = _mm256_sub_pd(t1i, t3r);
                 __m256d o3r = _mm256_sub_pd(t1r, t3i), o3i = _mm256_add_pd(t1i, t3r);
                 _mm256_storeu_pd(&re[b0], o0r); _mm256_storeu_pd(&im[b0], o0i);
-                __m256d a, b, c, d;
-                cmulv(o1r, o1i, _mm256_loadu_pd(w1 + j), _mm256_loadu_pd(wi1 + j), a, b);
-                _mm256_storeu_pd(&re[b0 + (size_t)q], a); _mm256_storeu_pd(&im[b0 + (size_t)q], b);
-                cmulv(o2r, o2i, _mm256_loadu_pd(w2 + j), _mm256_loadu_pd(wi2 + j), c, d);
-                _mm256_storeu_pd(&re[b0 + (size_t)2 * (size_t)q], c); _mm256_storeu_pd(&im[b0 + (size_t)2 * (size_t)q], d);
-                cmulv(o3r, o3i, _mm256_loadu_pd(w3 + j), _mm256_loadu_pd(wi3 + j), a, b);
-                _mm256_storeu_pd(&re[b0 + (size_t)3 * (size_t)q], a); _mm256_storeu_pd(&im[b0 + (size_t)3 * (size_t)q], b);
+                __m256d wr, wim, zr, zi;
+                wr = _mm256_loadu_pd(w1 + j); wim = _mm256_loadu_pd(wi1 + j);
+                zr = _mm256_sub_pd(_mm256_mul_pd(o1r, wr), _mm256_mul_pd(o1i, wim));
+                zi = _mm256_add_pd(_mm256_mul_pd(o1r, wim), _mm256_mul_pd(o1i, wr));
+                _mm256_storeu_pd(&re[b0 + (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)q], zi);
+                wr = _mm256_loadu_pd(w2 + j); wim = _mm256_loadu_pd(wi2 + j);
+                zr = _mm256_sub_pd(_mm256_mul_pd(o2r, wr), _mm256_mul_pd(o2i, wim));
+                zi = _mm256_add_pd(_mm256_mul_pd(o2r, wim), _mm256_mul_pd(o2i, wr));
+                _mm256_storeu_pd(&re[b0 + (size_t)2 * (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)2 * (size_t)q], zi);
+                wr = _mm256_loadu_pd(w3 + j); wim = _mm256_loadu_pd(wi3 + j);
+                zr = _mm256_sub_pd(_mm256_mul_pd(o3r, wr), _mm256_mul_pd(o3i, wim));
+                zi = _mm256_add_pd(_mm256_mul_pd(o3r, wim), _mm256_mul_pd(o3i, wr));
+                _mm256_storeu_pd(&re[b0 + (size_t)3 * (size_t)q], zr); _mm256_storeu_pd(&im[b0 + (size_t)3 * (size_t)q], zi);
             }
             for (; j < q; j++) {
                 size_t b0 = (size_t)i + (size_t)j;
@@ -18532,6 +19903,13 @@ static void fft_dit_r4_inv(std::vector<double> &re, std::vector<double> &im, int
         if (len == n && (p.lg & 1)) {
             int half = len >> 1;
             const double *w = p.wr.data() + off, *wi = p.wi.data() + off;
+            if (n >= 131072 && half >= 4 && (half & 3) == 0) {
+                int gpb = half >> 2;
+                fftParForIf(true, gpb, [&](int g0, int g1) {
+                    fft_dit_r2_span(re, im, half, g0, g1, w, wi);
+                });
+                continue;
+            }
             for (int i = 0; i < n; i += len) {
                 int j = 0;
                 for (; j + 4 <= half; j += 4) {
@@ -18557,6 +19935,14 @@ static void fft_dit_r4_inv(std::vector<double> &re, std::vector<double> &im, int
         int q = len >> 2;
         const double *w1 = p.wr.data() + off, *wi1 = p.wi.data() + off;
         const double *w2 = w1 + q, *wi2 = wi1 + q, *w3 = w2 + q, *wi3 = wi2 + q;
+        if (n >= 131072 && len >= 1024 && q >= 4 && (q & 3) == 0) {
+            int gpb = q >> 2, nb = n / len, total = nb * gpb;
+            fftParForIf(true, total, [&](int g0, int g1) {
+                if (g0 >= g1) return;
+                fft_dit_r4_span(re, im, len, q, gpb, g0, g1, w1, wi1, w2, wi2, w3, wi3);
+            });
+            continue;
+        }
         for (int i = 0; i < n; i += len) {
             int j = 0;
             for (; j + 4 <= q; j += 4) {
@@ -18611,6 +19997,18 @@ struct FftWork {
     std::vector<long long> coeff;
     std::vector<u64> limbs;
 };
+#if GJ_WIN64_GNU_ASM
+struct GjFftMulPointArgs { const double *re; const double *im; double *cr; double *ci; const int *partner; const int *pos; long long n; };
+struct GjFftInvSeqArgs  { const double *cr; const double *ci; const double *twr; const double *twi; double *zr; double *zi; long long m; };
+struct GjFftSqrPointArgs{ const double *re; const double *im; double *crp; double *cip; const int *partner; const double *twr; const double *twi; long long m; };
+struct GjFftInvSqrArgs  { const double *crp; const double *cip; const int *partner; const double *twr; const double *twi; double *zr; double *zi; long long m; };
+extern "C" {
+void gjfft_point_mul_asm(const GjFftMulPointArgs *a);
+void gjfft_invmul_seq_asm(const GjFftInvSeqArgs *a);
+void gjfft_point_sqr_asm(const GjFftSqrPointArgs *a);
+void gjfft_invsqr_asm(const GjFftInvSqrArgs *a);
+}
+#endif
 
 // Workspace pool: at most a bounded number of idle workspaces are kept for
 // reuse, shared across threads. Previously every thread that ever called FFT
@@ -18658,38 +20056,287 @@ struct FftWorkHold {
     FftWorkHold() : w(fftWorkAcquire()) {}
     ~FftWorkHold() { fftWorkRelease(w); }
 };
+#if GJ_WIN64_GNU_ASM
+static inline bool fftAsmUse(int n) {
+    int M = n / 2;
+    return gjcpu::hasAvx2() && n >= 8192 && n < 262144 && M >= 4 && (M & 3) == 0;
+}
+// Plan-size keyed persistent tables for the hand-written AVX2 kernels: storage
+// order partner maps, destination map, and storage-ordered twiddles.  Kept
+// outside FftWork so alternating FFT sizes do not rebuild them on every call.
+struct FftPrep {
+    int n = 0;
+    std::vector<int> invM, partnerM, partnerN, pos;
+    std::vector<double> twrP, twiP;
+};
+struct FftPrepCache {
+    std::mutex mu;
+    std::vector<FftPrep *> items;
+    ~FftPrepCache() { for (size_t i = 0; i < items.size(); i++) delete items[i]; }
+};
+static inline const FftPrep &fftGetPrep(int n) {
+    static FftPrepCache cache;
+    std::lock_guard<std::mutex> lk(cache.mu);
+    for (size_t i = 0; i < cache.items.size(); i++)
+        if (cache.items[i]->n == n) return *cache.items[i];
+    FftPrep *q = new FftPrep();
+    q->n = n;
+    int M = n / 2;
+    const FftPlan &p = getPlan(n);
+    const FftPlan &pm = getPlan(M);
+    q->invM.assign((size_t)M, 0);
+    for (int k = 0; k < M; k++) q->invM[(size_t)pm.order[(size_t)k]] = k;
+    q->partnerM.resize((size_t)M);
+    for (int s = 0; s < M; s++)
+        q->partnerM[(size_t)s] = pm.order[(size_t)((M - q->invM[(size_t)s]) % M)];
+    std::vector<int> invN((size_t)n, 0);
+    for (int k = 0; k < n; k++) invN[(size_t)p.order[(size_t)k]] = k;
+    q->partnerN.resize((size_t)n);
+    q->pos.resize((size_t)n);
+    for (int j = 0; j < n; j++) {
+        int k = invN[(size_t)j];
+        q->partnerN[(size_t)j] = p.order[(size_t)((n - k) % n)];
+        if (k < M) q->pos[(size_t)j] = pm.order[(size_t)k];
+        else q->pos[(size_t)j] = M + pm.order[(size_t)(k - M)];
+    }
+    q->twrP.resize((size_t)M);
+    q->twiP.resize((size_t)M);
+    for (int s = 0; s < M; s++) {
+        int k = q->invM[(size_t)s];
+        q->twrP[(size_t)s] = p.rnr[(size_t)k];
+        q->twiP[(size_t)s] = p.rni[(size_t)k];
+    }
+    cache.items.push_back(q);
+    return *q;
+}
+#endif
 
 static void limbsToChunks(const u64 *d, size_t n, std::vector<double> &out, int bits) {
-    out.clear();
+    if (n == 0) { out.clear(); return; }
+    size_t cnt = (n * 64 + (size_t)bits - 1) / (size_t)bits;
+    out.resize(cnt);
+#if !GJBIN_DISABLE_PAR
+    // At N=262144 (15-bit digits, ~72k..111k chunks) convert independent
+    // lcm(64,bits)-aligned limb blocks in parallel.  Every full block emits an
+    // exact whole number of chunks, so the packed bit stream never crosses a
+    // block boundary and the indexed writes stay disjoint.
+    if (cnt >= 48000) {
+        const int blockLimbs = (bits == 15) ? 15 : (bits == 16) ? 1 : (bits == 17) ? 17 : (bits == 18) ? 9 : 0;
+        if (blockLimbs > 0) {
+            const size_t chunksPerBlock = (size_t)blockLimbs * 64u / (size_t)bits;
+            const size_t nblocks = (n + (size_t)blockLimbs - 1) / (size_t)blockLimbs;
+            const u64 mask = ((u64)1 << bits) - 1;
+            fftParForIf(true, (int)nblocks, [&](int b0, int b1) {
+                for (int bi = b0; bi < b1; bi++) {
+                    size_t b = (size_t)bi;
+                    size_t limb0 = b * (size_t)blockLimbs;
+                    size_t limbs = n - limb0;
+                    if (limbs > (size_t)blockLimbs) limbs = (size_t)blockLimbs;
+                    const u64 *p = d + limb0;
+                    size_t oi = b * chunksPerBlock;
+                    __uint128_t buf = 0;
+                    int nb = 0;
+                    for (size_t i = 0; i < limbs; i++) {
+                        buf |= (__uint128_t)p[i] << nb;
+                        nb += 64;
+                        while (nb >= bits) {
+                            out[oi++] = (double)(u64)(buf & mask);
+                            buf >>= bits;
+                            nb -= bits;
+                        }
+                    }
+                    if (nb > 0) out[oi++] = (double)(u64)(buf & mask);
+                }
+            });
+            return;
+        }
+    }
+#endif
     const u64 mask = ((u64)1 << bits) - 1;
     __uint128_t buf = 0;
     int nb = 0;
+    size_t oi = 0;
     for (size_t i = 0; i < n; i++) {
         buf |= (__uint128_t)d[i] << nb;
         nb += 64;
         while (nb >= bits) {
-            out.push_back((double)(u64)(buf & mask));
+            out[oi++] = (double)(u64)(buf & mask);
             buf >>= bits;
             nb -= bits;
         }
     }
-    if (nb > 0) out.push_back((double)(u64)(buf & mask));
+    if (nb > 0) out[oi++] = (double)(u64)(buf & mask);
+}
+
+// Pack a limb stream straight into one FFT plane (real or imag).  Same digit
+// bitstream as limbsToChunks, but writes the plane directly and zero-fills the
+// tail up to N, removing the intermediate chunk vector's write+read pass.
+static void limbsToPlane(const u64 *d, size_t n, std::vector<double> &out, int bits, size_t N) {
+    if (n == 0) { out.assign(N, 0.0); return; }
+    size_t cnt = (n * 64 + (size_t)bits - 1) / (size_t)bits;
+    out.resize(N);
+    (void)cnt;
+#if !GJBIN_DISABLE_PAR
+    if (cnt >= 48000) {
+        const int blockLimbs = (bits == 15) ? 15 : (bits == 16) ? 1 : (bits == 17) ? 17 : (bits == 18) ? 9 : 0;
+        if (blockLimbs > 0) {
+            const size_t chunksPerBlock = (size_t)blockLimbs * 64u / (size_t)bits;
+            const size_t nblocks = (n + (size_t)blockLimbs - 1) / (size_t)blockLimbs;
+            const u64 mask = ((u64)1 << bits) - 1;
+            fftParForIf(true, (int)nblocks, [&](int b0, int b1) {
+                for (int bi = b0; bi < b1; bi++) {
+                    size_t b = (size_t)bi;
+                    size_t limb0 = b * (size_t)blockLimbs;
+                    size_t limbs = n - limb0;
+                    if (limbs > (size_t)blockLimbs) limbs = (size_t)blockLimbs;
+                    const u64 *p = d + limb0;
+                    size_t oi = b * chunksPerBlock;
+                    __uint128_t buf = 0;
+                    int nb = 0;
+                    for (size_t i = 0; i < limbs; i++) {
+                        buf |= (__uint128_t)p[i] << nb;
+                        nb += 64;
+                        while (nb >= bits) {
+                            out[oi++] = (double)(u64)(buf & mask);
+                            buf >>= bits;
+                            nb -= bits;
+                        }
+                    }
+                    if (nb > 0) out[oi++] = (double)(u64)(buf & mask);
+                }
+            });
+            for (size_t i = cnt; i < N; i++) out[i] = 0.0;
+            return;
+        }
+    }
+#endif
+    const u64 mask = ((u64)1 << bits) - 1;
+    __uint128_t buf = 0;
+    int nb = 0;
+    size_t oi = 0;
+    for (size_t i = 0; i < n; i++) {
+        buf |= (__uint128_t)d[i] << nb;
+        nb += 64;
+        while (nb >= bits) {
+            out[oi++] = (double)(u64)(buf & mask);
+            buf >>= bits;
+            nb -= bits;
+        }
+    }
+    if (nb > 0) out[oi++] = (double)(u64)(buf & mask);
+    for (size_t i = oi; i < N; i++) out[i] = 0.0;
+}
+
+// Square-only packer: emit digits interleaved into z[k]=a[2k]+i*a[2k+1],
+// writing the real and imag planes directly (tail zero-filled to M).
+static void limbsToPlanesPair(const u64 *d, size_t n, std::vector<double> &re,
+                              std::vector<double> &im, int bits, size_t M) {
+    if (n == 0) { re.assign(M, 0.0); im.assign(M, 0.0); return; }
+    re.resize(M); im.resize(M);
+    const u64 mask = ((u64)1 << bits) - 1;
+    __uint128_t buf = 0;
+    int nb = 0;
+    size_t k = 0;
+    bool odd = false;
+    auto emit = [&](double v) {
+        if (!odd) { re[k] = v; odd = true; }
+        else { im[k] = v; k++; odd = false; }
+    };
+    for (size_t i = 0; i < n; i++) {
+        buf |= (__uint128_t)d[i] << nb;
+        nb += 64;
+        while (nb >= bits) {
+            emit((double)(u64)(buf & mask));
+            buf >>= bits;
+            nb -= bits;
+        }
+    }
+    if (nb > 0) emit((double)(u64)(buf & mask));
+    if (odd) im[k] = 0.0; // odd digit count: trailing imag slot is zero
+    for (size_t i = k + (odd ? 1 : 0); i < M; i++) { re[i] = 0.0; im[i] = 0.0; }
 }
 
 static void chunksToLimbs(const long long *c, size_t cnt, std::vector<u64> &out, int bits) {
-    out.clear();
+    if (cnt == 0) { out.clear(); return; }
+    size_t maxL = (cnt * (size_t)bits + 63) / 64;
+    out.resize(maxL);
+#if !GJBIN_DISABLE_PAR
+    // Convolution coefficients c[i] are up to ~2^49, so adjacent chunks carry
+    // into each other; a per-limb decode is NOT valid.  Split into
+    // lcm(64,bits)-bit blocks instead: each block's low blockLimbs limbs are
+    // independent and computed in parallel, with only a small overflow
+    // (blockCarry, <2^34) propagated sequentially between blocks.
+    if (cnt >= 48000) {
+        const int blockLimbs = (bits == 15) ? 15 : (bits == 16) ? 1 : (bits == 17) ? 17 : (bits == 18) ? 9 : 0;
+        if (blockLimbs > 0) {
+            const size_t chunksPerBlock = (size_t)blockLimbs * 64u / (size_t)bits;
+            const size_t nblocks = (cnt + chunksPerBlock - 1) / chunksPerBlock;
+            const size_t totalL = nblocks * (size_t)blockLimbs;
+            out.resize(totalL);
+            std::vector<u64> blockCarry(nblocks);
+            fftParForIf(true, (int)nblocks, [&](int b0, int b1) {
+                for (int bi = b0; bi < b1; bi++) {
+                    size_t b = (size_t)bi;
+                    size_t i0 = b * chunksPerBlock;
+                    size_t len = cnt - i0;
+                    if (len > chunksPerBlock) len = chunksPerBlock;
+                    __uint128_t acc = 0;
+                    int nb = 0;
+                    size_t base = b * (size_t)blockLimbs;
+                    size_t end = base + (size_t)blockLimbs;
+                    size_t oi = base;
+                    for (size_t j = 0; j < len; j++) {
+                        long long cv = c[i0 + j];
+                        // True convolution coefficients are non-negative;
+                        // FFT rounding can leave a tiny negative (typically -1
+                        // at a zero top coefficient), which must clamp to 0
+                        // instead of wrapping to ~2^64.
+                        acc += (__uint128_t)(cv > 0 ? (u64)cv : 0) << nb;
+                        nb += bits;
+                        while (nb >= 64) {
+                            out[oi++] = (u64)acc;
+                            acc >>= 64;
+                            nb -= 64;
+                        }
+                    }
+                    while (oi < end) { out[oi++] = (u64)acc; acc >>= 64; }
+                    blockCarry[b] = (u64)acc;
+                }
+            });
+            u64 cin = 0;
+            for (size_t b = 0; b < nblocks; b++) {
+                size_t base = b * (size_t)blockLimbs;
+                u64 add = cin;
+                for (int l = 0; l < blockLimbs && add; l++) {
+                    __uint128_t s = (__uint128_t)out[base + (size_t)l] + add;
+                    out[base + (size_t)l] = (u64)s;
+                    add = (u64)(s >> 64);
+                }
+                cin = blockCarry[b] + add;
+            }
+            if (cin) out.push_back(cin);
+            size_t L = out.size();
+            while (L > 1 && out[L - 1] == 0) L--;
+            out.resize(L);
+            return;
+        }
+    }
+#endif
     __uint128_t acc = 0;
     int nb = 0;
+    size_t oi = 0;
     for (size_t i = 0; i < cnt; i++) {
-        acc += (__uint128_t)(u64)c[i] << nb;
+        long long cv = c[i];
+        acc += (__uint128_t)(cv > 0 ? (u64)cv : 0) << nb;
         nb += bits;
         while (nb >= 64) {
-            out.push_back((u64)acc);
+            out[oi++] = (u64)acc;
             acc >>= 64;
             nb -= 64;
         }
     }
-    while (acc) { out.push_back((u64)acc); acc >>= 64; }
+    while (acc) { out[oi++] = (u64)acc; acc >>= 64; }
+    out.resize(oi);
     while (out.size() > 1 && out.back() == 0) out.pop_back();
 }
 
@@ -18716,15 +20363,15 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
 }
 
 // Single-thread calibrated cost model (i5-12600KF, pinned CPU, GJBIN_DISABLE_PAR=1):
-// FFT ~160us at N=16384, ~320us at N=32768, ~760us at N=65536,
-// ~2300us at N=131072, ~5600us at N=262144.
+// General FFT ~160us at N=16384, ~320us at N=32768, ~760us at N=65536,
+// ~2300us at N=131072, ~5600us at N=262144; square FFT has its own table
+// below (it uses an M-point forward instead of an N-point forward).
 // Toom fallback model fitted to measured single-thread timings (1.35x for
 // unequal operands).  At 2200x2200 the 18-bit plan uses N=16384 instead of
 // 32768, making FFT faster than Toom there.
 static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
     if (lo < GJBIN_FFT_THRESH) return false;
-    if (hi > 2 * lo) return false;
     int bits = fftChooseBits(na, nb);
     size_t da = (na * 64 + (size_t)bits - 1) / (size_t)bits;
     size_t db = (nb * 64 + (size_t)bits - 1) / (size_t)bits;
@@ -18732,15 +20379,31 @@ static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t n = 1;
     while (n < need) n <<= 1;
     if (n < 8192 || n > (size_t)GJBIN_FFT_MAX_N) return false;
+    // Square FFT is not a fixed fraction of the general FFT cost: fftSqrRaw does
+    // one M-point forward + one M-point inverse (no N-point forward), so its
+    // fixed packing/unpacking share changes with N.  This table is measured
+    // directly for fftSqrRaw (i5-12600KF, pinned CPU, GJBIN_DISABLE_PAR=1,
+    // medians, N=8192/16384 -> 40/80us; larger-N bands kept conservative)
+    // instead of scaling the general-FFT table by an arbitrary constant.
     double fftUs;
-    if (n <= 8192) fftUs = 100.0;
-    else if (n <= 16384) fftUs = 160.0;
+    if (square) {
+        // Measured on i5-12600KF (pinned CPU11, GJBIN_DISABLE_PAR=1), cycles/3.7GHz:
+        // M-point forward + M-point inverse. N=8192 ~38-42us, N=16384 ~79-80us.
+        if (n <= 8192) fftUs = 40.0;
+        else if (n <= 16384) fftUs = 80.0;
+        else if (n <= 32768) fftUs = 290.0;
+        else if (n <= 65536) fftUs = 620.0;
+        else if (n <= 131072) fftUs = 1600.0;
+        else fftUs = 5700.0;
+    } else if (n <= 8192) fftUs = 100.0;
+    else if (n <= 16384) fftUs = 180.0;
     else if (n <= 32768) fftUs = 320.0;
     else if (n <= 65536) fftUs = 760.0;
     else if (n <= 131072) fftUs = 2300.0;
     else fftUs = 5600.0;
+    double fftCost = fftUs;
     double kcUs = 1.35e-3 * (double)hi * std::pow((double)lo, 0.585) * (square ? 1.0 : 1.35);
-    return kcUs > fftUs;
+    return kcUs > fftCost;
 }
 
 // Raw FFT multiplication: out[0..outCap) receives na+nb limbs (zero padded).
@@ -18766,44 +20429,165 @@ static bool fftMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb,
         w.zr.resize((size_t)M); w.zi.resize((size_t)M);
     }
     if (w.coeff.size() < N) w.coeff.resize(N);
-    if (w.ca.capacity() < da + 4) w.ca.reserve(da + 4);
-    if (w.cb.capacity() < db + 4) w.cb.reserve(db + 4);
-    limbsToChunks(a, na, w.ca, bits);
-    limbsToChunks(b, nb, w.cb, bits);
+    limbsToPlane(a, na, w.re, bits, N);
+    limbsToPlane(b, nb, w.im, bits, N);
     const FftPlan &p = getPlan(n);
-    std::fill(w.re.begin(), w.re.end(), 0.0);
-    std::fill(w.im.begin(), w.im.end(), 0.0);
-    for (size_t i = 0; i < w.ca.size(); i++) w.re[i] = w.ca[i];
-    for (size_t i = 0; i < w.cb.size(); i++) w.im[i] = w.cb[i];
+    const bool fftPar = (n >= 262144);
     fft_dif_r4(w.re, w.im, n, p);
+    const FftPlan &pm = getPlan(M);
+#if GJ_WIN64_GNU_ASM
+    if (fftAsmUse(n)) {
+        const FftPrep &fp = fftGetPrep(n);
+        GjFftMulPointArgs pa;
+        pa.re = w.re.data(); pa.im = w.im.data(); pa.cr = w.cr.data(); pa.ci = w.ci.data();
+        pa.partner = fp.partnerN.data(); pa.pos = fp.pos.data(); pa.n = (long long)n;
+        gjfft_point_mul_asm(&pa);
+        int j0 = p.order[0], jM = p.order[(size_t)M];
+        w.cr[0] = w.re[(size_t)j0] * w.im[(size_t)j0]; w.ci[0] = 0.0;
+        w.cr[(size_t)M] = w.re[(size_t)jM] * w.im[(size_t)jM]; w.ci[(size_t)M] = 0.0;
+        GjFftInvSeqArgs ia;
+        ia.cr = w.cr.data(); ia.ci = w.ci.data(); ia.twr = fp.twrP.data(); ia.twi = fp.twiP.data();
+        ia.zr = w.zr.data(); ia.zi = w.zi.data(); ia.m = (long long)M;
+        gjfft_invmul_seq_asm(&ia);
+    } else
+#endif
     {
         int j = p.order[0];
         w.cr[0] = w.re[(size_t)j] * w.im[(size_t)j]; w.ci[0] = 0.0;
         j = p.order[(size_t)M];
         w.cr[(size_t)M] = w.re[(size_t)j] * w.im[(size_t)j]; w.ci[(size_t)M] = 0.0;
+        fftParForIf(fftPar, M - 1, [&](int k0, int k1) {
+            for (int k = k0 + 1; k < k1 + 1; k++) {
+                int jj = p.order[k], jp = p.order[N - k];
+                double z1r = w.re[(size_t)jj], z1i = w.im[(size_t)jj];
+                double z2r = w.re[(size_t)jp], z2i = -w.im[(size_t)jp];
+                double ar = (z1r + z2r) * 0.5, ai = (z1i + z2i) * 0.5;
+                double dr = z1r - z2r, di = z1i - z2i;
+                double br = di * 0.5, bi = -dr * 0.5;
+                double cr = ar * br - ai * bi, ci = ar * bi + ai * br;
+                w.cr[k] = cr; w.ci[k] = ci;
+                w.cr[N - k] = cr; w.ci[N - k] = -ci;
+            }
+        });
+        fftParForIf(fftPar, M, [&](int k0, int k1) {
+            for (int k = k0; k < k1; k++) {
+                double x1r = w.cr[(size_t)k], x1i = w.ci[(size_t)k];
+                double x2r = w.cr[(size_t)k + (size_t)M], x2i = w.ci[(size_t)k + (size_t)M];
+                double er = (x1r + x2r) * 0.5, ei = (x1i + x2i) * 0.5;
+                double dr = (x1r - x2r) * 0.5, di = (x1i - x2i) * 0.5;
+                double wr = p.rnr[(size_t)k], wi = -p.rni[(size_t)k];
+                double orr = dr * wr - di * wi, oi = dr * wi + di * wr;
+                int dst = pm.order[(size_t)k];
+                w.zr[(size_t)dst] = er - oi;
+                w.zi[(size_t)dst] = ei + orr;
+            }
+        });
     }
-    for (size_t k = 1; k < (size_t)M; k++) {
-        int j = p.order[k], jp = p.order[N - k];
-        double z1r = w.re[(size_t)j], z1i = w.im[(size_t)j];
-        double z2r = w.re[(size_t)jp], z2i = -w.im[(size_t)jp];
-        double ar = (z1r + z2r) * 0.5, ai = (z1i + z2i) * 0.5;
-        double dr = z1r - z2r, di = z1i - z2i;
-        double br = di * 0.5, bi = -dr * 0.5;
-        double cr = ar * br - ai * bi, ci = ar * bi + ai * br;
-        w.cr[k] = cr; w.ci[k] = ci;
-        w.cr[N - k] = cr; w.ci[N - k] = -ci;
+    fft_dit_r4_inv(w.zr, w.zi, M, pm);
+    double invM = 1.0 / (double)M;
+    roundInterleaved(w.zr.data(), w.zi.data(), invM, w.coeff.data(), (size_t)M);
+    chunksToLimbs(w.coeff.data(), need, w.limbs, bits);
+    size_t got = w.limbs.size();
+    if (got > outCap) return false;
+    std::memcpy(out, w.limbs.data(), got * sizeof(u64));
+    if (got < outCap) std::memset(out + got, 0, (outCap - got) * sizeof(u64));
+    return true;
+}
+
+// Square FFT: a real input of length N is packed as M=N/2 complex values
+// z[k]=a[2k]+i*a[2k+1].  Only one M-point forward FFT is needed (instead of
+// the N-point forward used by a general product), then A[k] is recovered,
+// squared, and transformed back through the same M-point inverse path as
+// fftMulRaw.  This halves the forward transform work for squaring.
+static bool fftSqrRaw(const u64 *a, size_t na, u64 *out, size_t outCap) {
+    if (!a || !out || na == 0) return false;
+    int bits = fftChooseBits(na, na);
+    size_t da = (na * 64 + (size_t)bits - 1) / (size_t)bits;
+    size_t need = 2 * da - 1;
+    size_t N = 1;
+    while (N < need) N <<= 1;
+    if (N < 4 || N > (size_t)GJBIN_FFT_MAX_N) return false;
+    if (outCap < na + na) return false;
+    int n = (int)N, M = (int)(N / 2);
+    FftWorkHold hold;
+    FftWork &w = *hold.w;
+    if (w.N != n) {
+        w.N = n; w.M = M;
+        w.re.resize(N); w.im.resize(N);
+        w.cr.resize(N); w.ci.resize(N);
+        w.zr.resize((size_t)M); w.zi.resize((size_t)M);
     }
+    if (w.coeff.size() < N) w.coeff.resize(N);
+    limbsToPlanesPair(a, na, w.re, w.im, bits, (size_t)M);
     const FftPlan &pm = getPlan(M);
-    for (int k = 0; k < M; k++) {
-        double x1r = w.cr[(size_t)k], x1i = w.ci[(size_t)k];
-        double x2r = w.cr[(size_t)k + (size_t)M], x2i = w.ci[(size_t)k + (size_t)M];
+    const bool fftPar = (n >= 262144);
+    fft_dif_r4(w.re, w.im, M, pm);
+    const FftPlan &p = getPlan(n);
+#if GJ_WIN64_GNU_ASM
+    if (fftAsmUse(n)) {
+        const FftPrep &fp = fftGetPrep(n);
+        int j0 = pm.order[0];
+        double zr0 = w.re[(size_t)j0], zi0 = w.im[(size_t)j0];
+        double a0 = zr0 + zi0;      // A[0]
+        double am = zr0 - zi0;      // A[M], since W_N^M = -1
+        GjFftSqrPointArgs pa;
+        pa.re = w.re.data(); pa.im = w.im.data(); pa.crp = w.cr.data(); pa.cip = w.ci.data();
+        pa.partner = fp.partnerM.data(); pa.twr = fp.twrP.data(); pa.twi = fp.twiP.data(); pa.m = (long long)M;
+        gjfft_point_sqr_asm(&pa);
+        w.cr[0] = a0 * a0; w.ci[0] = 0.0;
+        GjFftInvSqrArgs ia;
+        ia.crp = w.cr.data(); ia.cip = w.ci.data(); ia.partner = fp.partnerM.data();
+        ia.twr = fp.twrP.data(); ia.twi = fp.twiP.data();
+        ia.zr = w.zr.data(); ia.zi = w.zi.data(); ia.m = (long long)M;
+        gjfft_invsqr_asm(&ia);
+        // Storage index 0 (k=0) needs S[M] and is recomputed scalar-exact.
+        double x1r = w.cr[0], x1i = w.ci[0], x2r = am * am, x2i = 0.0;
         double er = (x1r + x2r) * 0.5, ei = (x1i + x2i) * 0.5;
         double dr = (x1r - x2r) * 0.5, di = (x1i - x2i) * 0.5;
-        double wr = p.rnr[(size_t)k], wi = -p.rni[(size_t)k];
+        double wr = p.rnr[0], wi = -p.rni[0];
         double orr = dr * wr - di * wi, oi = dr * wi + di * wr;
-        int dst = pm.order[(size_t)k];
-        w.zr[(size_t)dst] = er - oi;
-        w.zi[(size_t)dst] = ei + orr;
+        w.zr[0] = er - oi; w.zi[0] = ei + orr;
+    } else
+#endif
+    {
+        int j0 = pm.order[0];
+        double zr = w.re[(size_t)j0], zi = w.im[(size_t)j0];
+        double a0 = zr + zi;      // A[0]
+        double am = zr - zi;      // A[M], since W_N^M = -1
+        w.cr[0] = a0 * a0; w.ci[0] = 0.0;
+        w.cr[(size_t)M] = am * am; w.ci[(size_t)M] = 0.0;
+        fftParForIf(fftPar, M - 1, [&](int k0, int k1) {
+            for (int k = k0 + 1; k < k1 + 1; k++) {
+                int j1 = pm.order[k], j2 = pm.order[(size_t)M - (size_t)k];
+                double z1r = w.re[(size_t)j1], z1i = w.im[(size_t)j1];
+                double z2r = w.re[(size_t)j2], z2i = -w.im[(size_t)j2];
+                double er = (z1r + z2r) * 0.5, ei = (z1i + z2i) * 0.5;
+                double dr = (z1r - z2r) * 0.5, di = (z1i - z2i) * 0.5;
+                double orr = di, oi = -dr; // O = (Z[k] - conj(Z[M-k])) / (2i)
+                double wr = p.rnr[(size_t)k], wi = p.rni[(size_t)k]; // W_N^k
+                double tr = orr * wr - oi * wi, ti = orr * wi + oi * wr;
+                double ar = er + tr, ai = ei + ti;
+                double sr = ar * ar - ai * ai, si = 2.0 * ar * ai;
+                w.cr[(size_t)k] = sr; w.ci[(size_t)k] = si;
+                // Only S[0..M] is stored.  S[N-k] = conj(S[k]) is recovered on the fly
+                // during the inverse real-FFT packing below, halving the cr/ci traffic.
+            }
+        });
+        fftParForIf(fftPar, M, [&](int k0, int k1) {
+            for (int k = k0; k < k1; k++) {
+                double x1r = w.cr[(size_t)k], x1i = w.ci[(size_t)k];
+                double x2r, x2i;
+                if (k == 0) { x2r = w.cr[(size_t)M]; x2i = w.ci[(size_t)M]; }
+                else { x2r = w.cr[(size_t)M - (size_t)k]; x2i = -w.ci[(size_t)M - (size_t)k]; }
+                double er = (x1r + x2r) * 0.5, ei = (x1i + x2i) * 0.5;
+                double dr = (x1r - x2r) * 0.5, di = (x1i - x2i) * 0.5;
+                double wr = p.rnr[(size_t)k], wi = -p.rni[(size_t)k];
+                double orr = dr * wr - di * wi, oi = dr * wi + di * wr;
+                int dst = pm.order[(size_t)k];
+                w.zr[(size_t)dst] = er - oi;
+                w.zi[(size_t)dst] = ei + orr;
+            }
+        });
     }
     fft_dit_r4_inv(w.zr, w.zi, M, pm);
     double invM = 1.0 / (double)M;
@@ -18823,7 +20607,7 @@ static bool fftMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb,
 namespace gpu_detail {
 
 struct CudaState { int probed, usable, fails, seenOn; CudaState() : probed(0), usable(0), fails(0), seenOn(0) {} };
-inline CudaState &state() { static thread_local CudaState s; return s; }
+inline CudaState &state() { static GjTlsSlot<CudaState> slot; return slot.get(); }
 inline void resetState() {
     CudaState &s = state();
     s.probed = 0; s.usable = 0; s.fails = 0; s.seenOn = 0;
@@ -18838,7 +20622,7 @@ inline bool deviceOk() {
     return s.usable != 0;
 }
 
-// �Զ��������أ�����"����ʱ�� Enable"���豸����
+// 自动探测开关，类似"运行时 Enable"，与设备无关
 inline bool usable() {
     CudaState &s = state();
     if (!gjbin_cuda_enabled()) {
@@ -18865,7 +20649,7 @@ inline bool autoWants(size_t na, size_t nb) {
     return n >= (int)GJBIN_CUDA_MIN_LIMBS && n <= (1 << 21);
 }
 
-// �� GPU ��һ�γ˷���direct=true ʱ�����ܿ��أ�Gpu::Mul ��ʽ�����ã���
+// 若 GPU 第一次乘法就 direct=true 时，可能快速关闭；Gpu::Mul 显式调用时覆盖
 inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, BigInt &out) {
     int la = (int)a.d.size(), lb = (int)b.d.size();
     if (la <= 0 || lb <= 0) return false;
@@ -18879,7 +20663,7 @@ inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, 
         : gjbin_cuda_mul(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0);
     CudaState &st = state();
     if (rc != 0 || outLen < 0 || outLen > need) {
-        if (++st.fails >= 3) st.usable = 0;      // ����ʧ�� 3 �ξ�Ϩ��ȫ������ CPU
+        if (++st.fails >= 3) st.usable = 0;      // 连续失败 3 次就熄灭，全部回退 CPU
         return false;
     }
     st.fails = 0;
@@ -18897,6 +20681,8 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
     size_t na = a.d.size(), nb = b.d.size();
     size_t lo = na < nb ? na : nb;
     bool same = (&a == &b);
+    // 不同对象但数值相等时同样走平方专用路径；mulAbs 只算绝对值，符号无关。
+    if (!same && na == nb && std::memcmp(a.d.data(), b.d.data(), na * sizeof(u64)) == 0) same = true;
 #if GJBIN_ENABLE_CUDA
     if (gpu_detail::autoWants(na, nb)) {
         BigInt gr;
@@ -18907,7 +20693,8 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
 #if GJBIN_HAVE_FFT_AVX2
     if (gjcpu::hasAvx2() && gjfft::fftWins(na, nb, same)) {
         r.d.resize(na + nb);
-        if (gjfft::fftMulRaw(a.d.data(), na, b.d.data(), nb, r.d.data(), na + nb)) {
+        if (same ? gjfft::fftSqrRaw(a.d.data(), na, r.d.data(), na + nb)
+                 : gjfft::fftMulRaw(a.d.data(), na, b.d.data(), nb, r.d.data(), na + nb)) {
             r.norm();
             return r;
         }
@@ -19114,7 +20901,8 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
 #if GJBIN_HAVE_FFT_AVX2
     if (gjcpu::hasAvx2() && gjfft::fftWins(na, nb, same)) {
         out.d.resize(na + nb);
-        if (gjfft::fftMulRaw(a.d.data(), na, b.d.data(), nb, out.d.data(), na + nb)) {
+        if (same ? gjfft::fftSqrRaw(a.d.data(), na, out.d.data(), na + nb)
+                 : gjfft::fftMulRaw(a.d.data(), na, b.d.data(), nb, out.d.data(), na + nb)) {
             out.norm();
             out.neg = (a.neg != b.neg) && !out.isZero();
             return;
@@ -19141,8 +20929,8 @@ inline void mulTo(BigInt &out, const BigInt &a, const BigInt &b) {
 }
 
 // ------------------------------------------------------------
-//  �޷��ų���: Knuth Algorithm D (base 2^64)
-//  ���ṩ�����Ƴ������ڶ���/�ǳ�С��ģ
+//  无符号除法: Knuth Algorithm D (base 2^64)
+//  仅提供 Knuth 除法内核用于对齐/非常小规模
 // ------------------------------------------------------------
 // 4-limb block reduction by a single-limb divisor (precomputed reciprocal blocks).
 // Struct layout is part of the assembly ABI: D, s, inv, C1..C5.
@@ -19461,13 +21249,14 @@ inline GjMod4Cps gjbin_mod4_makeCps(u64 d) {
 }
 
 inline const GjMod4Cps &gjbin_mod_cps_cached(u64 m) {
-    static thread_local u64 cachedM = 0;
-    static thread_local GjMod4Cps cachedCps;
-    if (cachedM != m) {
-        cachedCps = gjbin_mod4_makeCps(m);
-        cachedM = m;
+    struct ModCpsTls { u64 m = 0; GjMod4Cps cps; };
+    static GjTlsSlot<ModCpsTls> slot;
+    ModCpsTls &c = slot.get();
+    if (c.m != m) {
+        c.cps = gjbin_mod4_makeCps(m);
+        c.m = m;
     }
-    return cachedCps;
+    return c.cps;
 }
 
 inline u64 gjbin_mod_vec_small(const u64 *a, size_t n, u64 m) {
@@ -19734,8 +21523,8 @@ inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &
 #define GJBIN_DIV_DC_MIN 48
 #endif
 // ------------------------------------------------------------
-//  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb ����
-//    ǰ��: ������� limb �� bit63 ����Ϊ 1 (���); ������ڻ����������ƹ��
+//  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb 实现
+//    前提: 除数的最高 limb 的 bit63 必须为 1 (规格化); 否则在调用者处先做移位规格化
 // ------------------------------------------------------------
 namespace gjdiv {
 
@@ -19769,7 +21558,7 @@ inline GjVec vAddG(const GjVec &a, const GjVec &b) {
     return r;
 }
 
-// a - b (Ҫ�� a >= b)
+// a - b (要求 a >= b)
 inline GjVec vSubG(const GjVec &a, const GjVec &b) {
     size_t n = a.size(), m = b.size();
     GjVec r(n, 0);
@@ -19867,7 +21656,7 @@ inline GjVec shrVG(const GjVec &v, unsigned s) {
     return r;
 }
 
-// ���ð� Knuth D (raw), Ҫ�� b �ѹ�� (b.back() bit63=1)
+// 调用版 Knuth D (raw), 要求 b 已规格化 (b.back() bit63=1)
 inline void knuthRawG(const GjVec &a, const GjVec &b,
                       GjVec &q, GjVec &r) {
     if (vCmpG(a, b) < 0) { q.clear(); r = a; trimG(r); return; }
@@ -19946,7 +21735,7 @@ static const size_t BZ_BASE = GJBIN_BZ_BASE;
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R);
 
-// X: <= 3m limb (trimmed), B: 2m limb trimmed �ҹ��, ǰ�� X < B*beta^m
+// X: <= 3m limb (trimmed), B: 2m limb trimmed 且规格化, 前提 X < B*beta^m
 inline void div3n2nG(const GjVec &X, const GjVec &B, size_t m,
                      GjVec &Q, GjVec &R) {
     GjVec b0 = vBlkG(B, 0, m), b1 = vBlkG(B, m, m);
@@ -19973,12 +21762,12 @@ inline void div3n2nG(const GjVec &X, const GjVec &B, size_t m,
     }
 }
 
-// A: trimmed, A < B*beta^n; B: ǡ n limb, trimmed, ���
+// A: trimmed, A < B*beta^n; B 恰 n limb, trimmed, 规格化
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R) {
     if (vCmpG(A, B) < 0) { Q.clear(); R = A; trimG(R); return; }
     if (n & 1) {
-        // �Ͷ˲�һ�� 0 digit (�� beta), n+1 ��ż��
+        // 低端补一个 0 digit (即 beta), n+1 保证对齐
         GjVec A2(A.size() + 1, 0), B2(B.size() + 1, 0);
         for (size_t i = 0; i < A.size(); i++) A2[i + 1] = A[i];
         for (size_t i = 0; i < B.size(); i++) B2[i + 1] = B[i];
@@ -20003,7 +21792,7 @@ inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
 }
 
 
-// ---- BZ ������: �����м��������̸߳��� arena, �ݹ��в� new ----
+// ---- BZ 递归: 所有中间结果由线程复用 arena, 递归不再 new ----
 struct BzV { u64 *p; size_t n; };
 struct BzA {
     u64 *base; size_t used, cap;
@@ -20065,7 +21854,7 @@ inline BzV bzAdd(BzV a, BzV b, BzA &ar) {
     p[n] = c;
     return bzTrim(p, n + 1);
 }
-inline BzV bzSub(BzV a, BzV b, BzA &ar) { // Ҫ�� a >= b
+inline BzV bzSub(BzV a, BzV b, BzA &ar) { // 要求 a >= b
     size_t n = a.n, m = b.n;
     u64 *p = ar.alloc(n);
     u64 br = 0;
@@ -20090,8 +21879,17 @@ inline BzV bzMul(BzV a, BzV b, BzA &ar) {
     size_t na = a.n, nb = b.n;
     u64 *p = ar.alloc(na + nb);
     size_t lo = na < nb ? na : nb;
-    if (lo < GJBIN_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
-    else gjmul::mulKara(a.p, na, b.p, nb, p);
+    bool done = false;
+#if GJBIN_HAVE_FFT_AVX2
+    if (lo >= GJBIN_KARA_THRESH && gjcpu::hasAvx2() && gjfft::fftWins(na, nb, false))
+        done = gjfft::fftMulRaw(a.p, na, b.p, nb, p, na + nb);
+#endif
+    if (!done) {
+        if (lo < GJBIN_KARA_THRESH) mulRaw(a.p, na, b.p, nb, p);
+        else if (lo >= GJBIN_NTT_THRESH && gjntt::nttWins(na, nb, false))
+            gjntt::nttMulRaw(a.p, na, b.p, nb, p, false);
+        else gjmul::mulKara(a.p, na, b.p, nb, p);
+    }
     return bzTrim(p, na + nb);
 }
 inline void bzDec(BzV &v, BzA &ar) {
@@ -20108,7 +21906,7 @@ inline BzV bzInc(BzV v, BzA &ar) {
     if (i == v.n) p[v.n] = 1;
     return bzTrim(p, v.n + 1);
 }
-// ---- Ԥ��Ԫ 3/2 ����Ҷ�� (Moller-Granlund / GMP sbpi1 ˼·) ----
+// ---- 预归一 3/2 周期递归 (Moller-Granlund / GMP sbpi1 思路) ----
 inline void gjdiv_umul(u64 &hi, u64 &lo, u64 a, u64 b) {
     u128 p = (u128)a * b; hi = (u64)(p >> 64); lo = (u64)p;
 }
@@ -20321,7 +22119,7 @@ inline void bzDiv2n1n(BzV A, BzV B, size_t n, BzV &Q, BzV &R, BzA &ar) {
     Q = bzCat(Q1, Q2, m, ar);
     R = R2;
 }
-// ---- ��ר�ý��Ƴ��� (GMP dcpi1_divappr_q ˼·): �ݹ�ֻ���ϰ�����ȷ�� ----
+// ---- 专用近似商除法 (GMP dcpi1_divappr_q 思路): 递归只算上半个精确商 ----
 inline u64 bzSubPad(u64 *dst, const u64 *src, size_t n, size_t sn) {
     u64 br = 0;
     if (sn) { if (sn > n) sn = n; br = gjbin_sub_n(dst, dst, src, sn); }
@@ -20337,7 +22135,7 @@ inline u64 bzDecLimbs(u64 *p, size_t n) {
     return 1;
 }
 inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, BzA &ar) {
-    // np[0..2n) �ɱ�ԭ���޸�; dp[0..n) ��� limb �ѹ�һ��; qp �õ� n limbs, qhOut Ϊ�����λ
+    // np[0..2n) 可被原地修改; dp[0..n) 的 limb 已归一化; qp 得到 n limbs, qhOut 为商高位
     if (n <= BZ_BASE) {
         (void)ar;
         size_t nn = 2 * n;
@@ -20450,8 +22248,8 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
     qhOut = qh;
 }
 inline GjVec &bzArenaVec();
-// ����: ���� trimmed a,b; ���� q; ����һλ������ limb�����ս��� +1 ���
-inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, GjVec &q) {
+// 调用: 输入 trimmed a,b; 输出 q; 返回一位已调整的 limb，最终结果 +1 调整
+inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, GjVec &q, u64 *guardOut = nullptr) {
 
     if (na < nb || nb < 3 || na > 2 * nb) return false;
     unsigned s = (unsigned)clz64(bp[nb - 1]);
@@ -20470,7 +22268,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
         for (size_t i = 0; i < n; i++) { u64 v = bpn[i]; bn[i] = (v << s) | carry; carry = v >> (64 - s); }
         bpn = bn;
     }
-    // ��һ�� A �ĵ� i �� limb������ƴ�ӣ������忽����
+    // 取一个 A 的第 i 个 limb，与低位拼接，忽略最高位
     auto getA = [&](size_t i) -> u64 {
         if (i >= naN || i >= na + 1) return 0;
         if (i > na) return 0;
@@ -20479,7 +22277,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
         u64 hi = (i && i - 1 < na) ? (ap[i - 1] >> (64 - s)) : 0;
         return lo | hi;
     };
-    // A_shift = A * B0 (����һ�� limb); �߶� Ah = limbs [n..2n] (n+1 limbs) ���� B �� qtop(1 limb)+Rh
+    // A_shift = A * B0 (左移一个 limb); 高位 Ah = limbs [n..2n] (n+1 limbs) 与 B 做 qtop(1 limb)+Rh
     u64 *Ah = ar.alloc(n + 1);
     for (size_t i = 0; i <= n; i++) Ah[i] = getA(n - 1 + i);
     BzV Qtop, Rh;
@@ -20488,7 +22286,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
     bzSbpi1Leaf({Ah, ahN}, {(u64*)bpn, n}, Qtop, Rh, ar);
     if (Qtop.n > 1) return false;
     u64 qtop = Qtop.n ? Qtop.p[0] : 0;
-    // R = Rh * B^n + (A<<limb �ĵ� n limbs)
+    // R = Rh * B^n + (A<<limb 低 n limbs)
     u64 *R = ar.alloc(2 * n);
     R[0] = 0;
     for (size_t i = 1; i < n; i++) R[i] = getA(i - 1);
@@ -20499,6 +22297,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
     if (qh != 0) return false;
     u64 guard = Qlow[0];
     if (guard == 0) return false;
+    if (guardOut) *guardOut = guard;
     q.resize(n);
     for (size_t i = 0; i + 1 < n; i++) q[i] = Qlow[i + 1];
     q[n - 1] = qtop;
@@ -20510,8 +22309,8 @@ inline bool divVecApprox(const GjVec &a, const GjVec &b, GjVec &q) {
     return divVecApproxRaw(a.data(), a.size(), b.data(), b.size(), q);
 }
 inline GjVec &bzArenaVec() {
-    static thread_local GjVec v;
-    return v;
+    static GjTlsSlot<GjVec> slot;
+    return slot.get();
 }
 inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
                            GjVec *qpOut, GjVec &rOut, bool wantQ) {
@@ -20527,7 +22326,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
     size_t rem = na - full * n;
     size_t ci = full;
     if (rem) {
-        // ���λ����һ�� B ���ȣ�ֱ����Ϊ��ʼ����
+        // 最高位比 B 短，直接作为起始调整
         Rhold.assign(aN.begin() + full * n, aN.end());
         while (!Rhold.empty() && Rhold.back() == 0) Rhold.pop_back();
     } else if (full) {
@@ -20574,7 +22373,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
         while (!rOut.empty() && rOut.back() == 0) rOut.pop_back();
     }
 }
-// ����: a, b ���� trimmed ����; ���� q��r (trimmed)
+// 调用: a, b 均为 trimmed 正数; 输出 q、r (trimmed)
 inline void divmodVecG(const GjVec &a, const GjVec &b,
                        GjVec &q, GjVec &r) {
     if (b.empty()) throw std::runtime_error("GJBIN: division by zero");
@@ -20632,8 +22431,8 @@ inline void modVecExactG(const GjVec &a, const GjVec &b, GjVec &r) {
     GjVec dummy;
     bzDivmodStream(aN, bN, s, nullptr, r, false);
 }
-// С������nb <= BZ_BASE����ָ�뾫ȷ��������һ�������඼�����߳� arena��
-// ���� GjVec �� Av/Bv �������η��䣻���ص� Q/R ָ�� arena����Ч���´� arena ���ã���
+// 小规模(nb <= BZ_BASE)走指针精确除法，否则大者都分配线程 arena。
+// 使用 GjVec 的 Av/Bv 避免逐次分配；返回的 Q/R 指向 arena，有效到下次 arena 复用！
 inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &Q, BzV &R) {
     while (na && A[na - 1] == 0) na--;
     while (nb && B[nb - 1] == 0) nb--;
@@ -20732,23 +22531,23 @@ inline BigInt mod(const BigInt &a, const BigInt &b) {
     BigInt q, r; divmod(a, b, q, r); return r;
 }
 inline BigInt modPos(const BigInt &a, const BigInt &m) {
-    if (!a.neg && cmpAbs(a, m) < 0) return a;   // ���� [0, m) ��, ��һ�γ���
+    if (!a.neg && cmpAbs(a, m) < 0) return a;   // 落在 [0, m) 内，不必再取模
     BigInt r = mod(a, m);
     if (r.isNeg()) r = add(r, m);
     return r;
 }
 
 // ------------------------------------------------------------
-//  toDec: ���ν���ת�� (base 10^18 ��, �ݹ������)
-//    P[k] = (10^18)^(2^k), ��̬����; x = q*P[k-1] + r �ݹ�չ����
-//    С��ģֱ�ӷ��� divmodSmall��
+//  toDec: 分治十进制转换 (base 10^18 块, 递归分治展开)
+//    P[k] = (10^18)^(2^k), 静态缓存; x = q*P[k-1] + r 递归展开
+//    小规模直接调用 divmodSmall。
 // ------------------------------------------------------------
 namespace gjdec {
 const u64 DECCH = 10000000000000000000ULL;
 
 struct PowCache {
     std::mutex mu;
-    std::deque<BigInt> v;                 // deque: push_back ��ʹ����Ԫ������ʧЧ
+    std::deque<BigInt> v;                 // deque: push_back 不会使已存元素引用失效
     PowCache() { v.push_back(BigInt(DECCH)); }
 };
 inline const BigInt &pow18(int k) {
@@ -20760,7 +22559,7 @@ inline const BigInt &pow18(int k) {
     }
     return c.v[k];
 }
-// ��������� 10^19 ���ݻ��� (���ڰ���������)
+// 预计算 10^19 幂次基表 (用于按块构造)
 struct PowChunkCache {
     std::mutex mu;
     std::deque<std::pair<size_t, BigInt> > v;
@@ -20782,7 +22581,8 @@ inline const BigInt &powChunks(size_t n) {
         c.v.back().second = r;
         return c.v.back().second;
     }
-    static thread_local BigInt tmp;
+    static GjTlsSlot<BigInt> tmpSlot;
+    BigInt &tmp = tmpSlot.get();
     tmp = r;
     return tmp;
 }
@@ -20790,7 +22590,7 @@ inline void decRunPair(const std::function<void(int)> &f);
 #ifndef GJBIN_PARSE_PAR_MIN_K
 #define GJBIN_PARSE_PAR_MIN_K 10
 #endif
-// ���ν���: ch Ϊ 2^k �� 19 λ�� (��λ��ǰ, �����λ�� 0)
+// 递归缓存: ch 为 2^k 个 19 位块 (块高位在前, 最低块索引 0)
 inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
 #ifndef GJBIN_PARSE_LEAF
 #define GJBIN_PARSE_LEAF 6
@@ -20828,7 +22628,7 @@ inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     hi.addAbsInPlace(lo);
     return hi;
 }
-// ����һ��һ�־ù����̣߳�������һ���̣߳������϶�����������ͻ����ӳ�
+// 最多只有一个常驻工作线程，另有一个线程，避免频繁创建销毁带来冲突和开销
 inline uint64_t decPickWorkerMask() {
 #ifdef _WIN32
     DWORD cur = GetCurrentProcessorNumber();
@@ -20940,6 +22740,12 @@ public:
 #endif
             sp->loop();
         });
+        // Detach immediately, while the helper is guaranteed alive waiting for
+        // its first job.  Detaching from ~DecPairWorker races with the helper's
+        // own exit (winpthreads can return ESRCH once it has terminated), and
+        // joining there deadlocks because thread_local teardown runs under the
+        // Windows loader lock while the helper's exit also needs that lock.
+        th.detach();
     }
     ~DecPairWorker() {
         impl->stop.store(true, std::memory_order_release);
@@ -20948,13 +22754,12 @@ public:
             impl->gen.fetch_add(1, std::memory_order_release);
         }
         impl->cvStart.notify_all();
-        if (th.joinable()) th.detach();
     }
     void run(const std::function<void(int)> &f) { impl->run(f); }
 };
 inline void decRunPair(const std::function<void(int)> &f) {
-    static thread_local DecPairWorker w;
-    w.run(f);
+    static GjTlsSlot<DecPairWorker> slot;
+    slot.get().run(f);
 }
 inline void rec(const BigInt &x, size_t chunks, GjVec &out, bool allowPar = false) {
 #ifndef GJBIN_DEC_LEAF
@@ -21012,7 +22817,8 @@ inline std::string BigInt::toDec() const {
     if (d.empty()) return "0";
     GjVec parts;
     size_t bits = bitLength();
-    if (bits <= 4096) {
+    if (bits <= 512) {
+        parts.reserve((bits * 30103ULL) / 100000ULL / 19 + 1);
         GjVec cur(d.begin(), d.end());
         while (!cur.empty()) {
             u64 rem = 0;
@@ -21023,8 +22829,9 @@ inline std::string BigInt::toDec() const {
         }
         if (parts.empty()) parts.push_back(0);
     } else {
-        size_t digits = (bits * 30103ULL) / 100000ULL + 1;   // ʮ����λ���Ͻ�
+        size_t digits = (bits * 30103ULL) / 100000ULL + 1;   // 十进制位数的上界
         size_t chunks = (digits + 18) / 19;
+        parts.reserve(chunks);
         BigInt mag; mag.d = d; mag.neg = false;
         gjdec::rec(mag, chunks, parts, true);
         while (parts.size() > 1 && parts.back() == 0) parts.pop_back();
@@ -21063,7 +22870,7 @@ inline std::string BigInt::toDec() const {
 }
 
 // ------------------------------------------------------------
-//  ������ GCD / ��չ GCD / ģ��
+//  无符号 GCD / 扩展 GCD / 模逆
 // ------------------------------------------------------------
 inline BigInt gcdBinary(const BigInt &a, const BigInt &b) {
     BigInt u = absVal(a), v = absVal(b);
@@ -21083,7 +22890,7 @@ inline BigInt gcdBinary(const BigInt &a, const BigInt &b) {
     if (shift) u.shlBitsInPlace((size_t)shift);
     return u;
 }
-inline BigInt gcdLehmer(const BigInt &a, const BigInt &b);   // ����� egcdLehmer ֮��
+inline BigInt gcdLehmer(const BigInt &a, const BigInt &b);   // 声明在 egcdLehmer 之前
 inline BigInt gcd(const BigInt &a, const BigInt &b) {
     if (a.isZero()) return absVal(b);
     if (b.isZero()) return absVal(a);
@@ -21097,7 +22904,7 @@ inline BigInt gcd(const BigInt &a, const BigInt &b) {
         while (v) { u64 t = u % v; u = v; v = t; }
         return BigInt(u);
     }
-    if (a.d.size() >= 3 && b.d.size() >= 2) {       // ������ Lehmer ����(ֻ�� X/Y ����)
+    if (a.d.size() >= 2 && b.d.size() >= 2) {       // 走快速 Lehmer 归约(只做 X/Y 归约)
         if (a.neg || b.neg) {
             BigInt A = absVal(a), B = absVal(b);
             if (A.isZero()) return B;
@@ -21110,9 +22917,9 @@ inline BigInt gcd(const BigInt &a, const BigInt &b) {
 }
 
 // ---------------------------------------------------------------------------
-// Lehmer ����ŷ�����
-//   ����� 128 λ������һ��ŷ����ò��������ۻ��� 2x2 С����i64 �ڣ���
-//   ��һ���԰Ѿ������õ������ϡ�1024 λ�����£��ɰٴδ���������ѹ�ɶ�ʮ���ξ���˷���
+// Lehmer 加速欧几里得
+//   用最多 128 位近似商做一轮欧几里得，把系数累积到 2x2 小矩阵 (i64 内)，
+//   再一次把矩阵乘回大数。对 1024 位以下，可用百次大数除压成二十来次矩阵乘法。
 // ---------------------------------------------------------------------------
 #if GJ_WIN64_GNU_ASM
 __asm__(
@@ -21272,7 +23079,7 @@ inline BigInt toBig(const SNum &s) {
     return r;
 }
 
-// out = in * c��c �޷��ţ�
+// out = in * c，c 无符号
 inline void magMul(GjVec &out, const GjVec &in, u64 c) {
     if (c == 0 || in.empty()) { out.clear(); return; }
     out.resize(in.size() + 1);
@@ -21311,7 +23118,7 @@ inline void magAdd(GjVec &out, const GjVec &in) {
     if (carry) out.push_back(carry);
 }
 
-// out -= in�������Ƿ��λ��out < in��
+// out -= in（返回是否借位，out < in）
 inline bool magSub(GjVec &out, const GjVec &in) {
     size_t n = in.size();
     if (n > out.size()) { trimV(out); return true; }
@@ -21342,7 +23149,7 @@ inline int magCmp(const GjVec &x, const GjVec &y) {
     return 0;
 }
 
-// x �� c1*x + c2*y�������ţ�t1/t2/t3 Ϊ�ݴ棬����ÿ�η��䣩
+// x 与 c1*x + c2*y（无符号），t1/t2/t3 为缓冲，避免每次分配
 inline void combine(SNum &x, i64 c1, const SNum &y, i64 c2,
                     GjVec &t1, GjVec &t2, GjVec &t3) {
     bool s1 = (c1 < 0) ^ x.neg;
@@ -21395,8 +23202,8 @@ inline void combineTo(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2,
     if (out.a.empty()) out.neg = false;
 }
 
-// ���ٴ������������: out = c1*x + c2*y��out ������ x/y ���岻ͬ��
-// ֱ�� mul_1 / addmul_1 / submul_1 �͵�д out����ͨ�� magMul ����+�Ƚ�+������һ���ڴ档
+// 加速大数线性组合: out = c1*x + c2*y，out 允许与 x/y 内存不同
+// 直接用 mul_1 / addmul_1 / submul_1 写 out，避免通用 magMul 分配+比较+拷贝再进一层内存
 inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2) {
     u64 a1 = (u64)(c1 < 0 ? -c1 : c1);
     u64 a2 = (u64)(c2 < 0 ? -c2 : c2);
@@ -21427,7 +23234,7 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
         out.neg = out.a.empty() ? false : s1;
         return;
     }
-    // ��ţ�����Ч����Ϊ�������������������Ϊ��ʱ�������β���
+    // 符号问题：有效结果均为正；若系数符号相反则为负时，取反并调整尾部
     const GjVec *pv, *nv; u64 pm, nm;
     if (!s1) { pv = &x.a; pm = a1; nv = &y.a; nm = a2; }
     else     { pv = &y.a; pm = a2; nv = &x.a; nm = a1; }
@@ -21472,15 +23279,15 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
 #endif
 }
 
-// 64 λС�̳�����GMP div1 method3����q ͨ����С����֧less 3 λ����
+// 64 位小商除法（GMP div1 method3）：q 通过小商估算，3 位分支处理
 static inline u64 div1Fast64(u64 n, u64 d, u64 &rem) {
     if ((d >> 61) != 0 || n >= (d << 3)) {
         u64 q = n / d; rem = n - q * d; return q;
     }
     return div1Small(n, d, rem);
 }
-// GMP mpn_hgcd2 ��ֲ������ 128 λ���� (ah:al, bh:bl)���������
-// newX = m00*X + m01*Y, newY = m10*X + m11*Y���ɹ����� true��
+// GMP mpn_hgcd2 移植：对 128 位整数 (ah:al, bh:bl) 做归约，
+// newX = m00*X + m01*Y, newY = m10*X + m11*Y，成功返回 true。
 inline u64 div2_gmp(u64 &rh, u64 &rl, u64 n1, u64 n0, u64 d1, u64 d0) {
     u64 q = 0;
     int ncnt = clz64(n1);
@@ -21608,7 +23415,7 @@ inline BigInt signedMulRow(const SNum &row, i128 c) {
     if (c < 0) p.neg = !p.neg;
     return p;
 }
-// ȡ floor(v / 2^s) �ĵ� 128 λ
+// 取 floor(v / 2^s) 的低 128 位
 inline u128 extract128(const GjVec &v, size_t s) {
     size_t wi = s >> 6, sh = s & 63;
     u64 lo = (wi < v.size()) ? v[wi] : 0;
@@ -22216,7 +24023,187 @@ inline BigInt egcdLehmerFixed(const BigInt &a, const BigInt &b, BigInt &xOut, Bi
     } else { yOut.d.clear(); yOut.neg = false; }
     return fToBig(*pX);
 }
+// ---------------------------------------------------------------------------
+// Fixed-capacity positive-operand Lehmer core (fast path for a,b >= 0).
+// Rows are unsigned magnitudes with separate sign flags and logical lengths;
+// buffers are allocated once with zero headroom so the paired lehmer2 asm
+// kernels can update (value rows) and (coefficient rows) in one pass each.
+// ---------------------------------------------------------------------------
+struct FRow {
+    u64 *p; size_t n; bool neg;
+};
+inline size_t frBits(const FRow &r) {
+    return r.n ? (r.n - 1) * 64 + (size_t)(64 - clz64(r.p[r.n - 1])) : 0;
+}
+inline void frTrim(FRow &r) { while (r.n && r.p[r.n - 1] == 0) r.n--; if (!r.n) r.neg = false; }
+inline BigInt frToBig(const FRow &r) {
+    BigInt z; z.d.assign(r.p, r.p + r.n); z.neg = (r.n != 0) && r.neg; return z;
+}
+inline void frCopyBig(FRow &dst, const BigInt &v, size_t cap) {
+    size_t n = v.d.size(); if (n > cap) n = cap;
+    if (n) std::memcpy(dst.p, v.d.data(), n * sizeof(u64));
+    dst.n = n; dst.neg = (n != 0) && v.neg; frTrim(dst);
+}
+inline void frCopyRow(FRow &dst, const FRow &src) {
+    if (dst.p == src.p) { dst.n = src.n; dst.neg = src.neg; return; }
+    if (src.n) std::memcpy(dst.p, src.p, src.n * sizeof(u64));
+    dst.n = src.n; dst.neg = src.neg && dst.n; frTrim(dst);
+}
+template<bool WANTY>
+inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
+    size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+    size_t cap = mx * 2 + 64;
+    if (cap < 128) cap = 128;
+    std::vector<u64> store(cap * 8, 0);
+    FRow X{store.data() + 0 * cap, 0, false}, Y{store.data() + 1 * cap, 0, false};
+    FRow nX{store.data() + 2 * cap, 0, false}, nY{store.data() + 3 * cap, 0, false};
+    FRow R0{store.data() + 4 * cap, 0, false}, R1{store.data() + 5 * cap, 0, false};
+    FRow oR0{store.data() + 6 * cap, 0, false}, oR1{store.data() + 7 * cap, 0, false};
+    frCopyBig(X, a, cap);
+    frCopyBig(Y, b, cap);
+    R0.p[0] = 1; R0.n = 1; R0.neg = false;
+    R1.n = 0; R1.neg = false;
+
+    auto plainStep = [&]() {
+        BigInt BX = frToBig(X), BY = frToBig(Y), Q, R;
+        divmod(BX, BY, Q, R);
+        SNum s0, s1;
+        s0.a.assign(R0.p, R0.p + R0.n); s0.neg = R0.neg && R0.n;
+        s1.a.assign(R1.p, R1.p + R1.n); s1.neg = R1.neg && R1.n;
+        BigInt n1 = sub(toBig(s0), mul(Q, toBig(s1)));
+        SNum ns1; setFromBig(ns1, n1);
+        frCopyRow(nX, Y);
+        frCopyBig(nY, R, cap);
+        frCopyRow(oR0, R1);
+        oR1.n = ns1.a.size(); if (oR1.n > cap) oR1.n = cap;
+        if (oR1.n) std::memcpy(oR1.p, ns1.a.data(), oR1.n * sizeof(u64));
+        oR1.neg = ns1.neg && oR1.n; frTrim(oR1);
+        std::swap(X, nX); std::swap(Y, nY);
+        std::swap(R0, oR0); std::swap(R1, oR1);
+    };
+
+    size_t guard = 0;
+    for (;;) {
+        if (Y.n == 0) break;
+        if (++guard > 200000) break;
+        size_t bx = frBits(X), by = frBits(Y);
+        if (bx < by) { std::swap(X, Y); std::swap(R0, R1); continue; }
+        if (bx <= 62) {
+            u64 orr = X.n ? X.p[0] : 0, rr = Y.n ? Y.p[0] : 0;
+            i128 os = 1, ss = 0, ot = 0, tt = 1;
+            while (rr) {
+                u64 q = orr / rr; u64 rem = orr - q * rr;
+                orr = rr; rr = rem;
+                i128 ns = os - (i128)q * ss; os = ss; ss = ns;
+                i128 nt = ot - (i128)q * tt; ot = tt; tt = nt;
+            }
+            SNum s0, s1;
+            s0.a.assign(R0.p, R0.p + R0.n); s0.neg = R0.neg && R0.n;
+            s1.a.assign(R1.p, R1.p + R1.n); s1.neg = R1.neg && R1.n;
+            GjVec t1, t2;
+            linearCombine128(xOut, s0, os, s1, ot, t1, t2);
+            if (WANTY) {
+                BigInt g = BigInt(orr);
+                BigInt prod = mul(xOut, a);
+                BigInt num = sub(g, prod);
+                BigInt remTmp;
+                if (num.isNeg()) {
+                    BigInt q, r;
+                    divmodAbs(absVal(num), b, q, r);
+                    q.neg = !q.isZero();
+                    yOut = q;
+                } else {
+                    divmodAbs(num, b, yOut, remTmp);
+                }
+            } else yOut = BigInt();
+            return BigInt(orr);
+        }
+        size_t sh = (bx > 128) ? (bx - 128) : 0;
+        if (by <= sh) { plainStep(); continue; }
+        u128 Xh, Yh;
+        auto top128 = [&](const FRow &r, size_t bits) -> u128 {
+            if (bits >= 128) {
+                size_t wi = sh >> 6, so = sh & 63;
+                u64 a0 = wi < r.n ? r.p[wi] : 0;
+                u64 a1 = wi + 1 < r.n ? r.p[wi + 1] : 0;
+                u64 a2 = wi + 2 < r.n ? r.p[wi + 2] : 0;
+                if (so == 0) return ((u128)a1 << 64) | a0;
+                u64 lo = (a0 >> so) | (a1 << (64 - so));
+                u64 hi = (a1 >> so) | (a2 << (64 - so));
+                return ((u128)hi << 64) | lo;
+            }
+            unsigned lsh = (unsigned)(128 - bits);
+            u64 lo = r.n > 0 ? r.p[0] : 0;
+            u64 hi = r.n > 1 ? r.p[1] : 0;
+            return (((u128)hi << 64) | lo) << lsh;
+        };
+        if (bx >= 128) { Xh = top128(X, bx); Yh = top128(Y, by); }
+        else { Xh = top128(X, bx); Yh = top128(Y, by); }
+        HMat hm{1, 0, 0, 1};
+        if (!hgcd2_leh((u64)(Xh >> 64), (u64)Xh, (u64)(Yh >> 64), (u64)Yh, hm)) {
+            plainStep(); continue;
+        }
+        i64 m00 = hm.m00, m01 = hm.m01, m10 = hm.m10, m11 = hm.m11;
+        if (m00 < 0 || m11 < 0 || m01 > 0 || m10 > 0 || m00 == 0 || m11 == 0) {
+            plainStep(); continue;
+        }
+        u64 p00 = (u64)m00, q01 = (u64)(-m01), q10 = (u64)(-m10), p11 = (u64)m11;
+        size_t nv = X.n;
+        if (nv < Y.n || nv - Y.n > 3 || nv + 2 > cap) { plainStep(); continue; }
+        for (size_t i = Y.n; i < nv; i++) Y.p[i] = 0;
+        int ok = gjbin_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
+        if (!ok) { plainStep(); continue; }
+        size_t lx = nv + 1; while (lx && nX.p[lx - 1] == 0) lx--;
+        size_t ly = nv + 1; while (ly && nY.p[ly - 1] == 0) ly--;
+        if (lx == 0) { plainStep(); continue; }
+        size_t nc = R0.n > R1.n ? R0.n : R1.n;
+        if (nc + 2 > cap) { plainStep(); continue; }
+        for (size_t i = R0.n; i < nc; i++) R0.p[i] = 0;
+        for (size_t i = R1.n; i < nc; i++) R1.p[i] = 0;
+        if (nc) gjbin_lehmer2_add_eq(oR0.p, oR1.p, R0.p, R1.p, nc, p00, q01, q10, p11);
+        size_t l0 = nc ? nc + 1 : 0, l1 = nc ? nc + 1 : 0;
+        while (l0 && oR0.p[l0 - 1] == 0) l0--;
+        while (l1 && oR1.p[l1 - 1] == 0) l1--;
+        bool s0 = (R0.n != 0) ? R0.neg : !(R1.n != 0 && R1.neg);
+        bool s1 = (R1.n != 0) ? R1.neg : !(R0.n != 0 && R0.neg);
+        if (!R0.n && !R1.n) { s0 = s1 = false; }
+        nX.n = lx; nX.neg = false;
+        nY.n = ly; nY.neg = false;
+        oR0.n = l0; oR0.neg = (l0 != 0) && s0;
+        oR1.n = l1; oR1.neg = (l1 != 0) && s1;
+        std::swap(X, nX); std::swap(Y, nY);
+        std::swap(R0, oR0); std::swap(R1, oR1);
+    }
+    BigInt gEnd = frToBig(X);
+    xOut = frToBig(R0);
+    xOut.norm();
+    if (WANTY) {
+        if (b.isZero()) yOut = BigInt();
+        else {
+            BigInt prod = mul(xOut, a);
+            BigInt num = sub(gEnd, prod);
+            BigInt remTmp;
+            if (num.isNeg()) {
+                BigInt q;
+                divmodAbs(absVal(num), b, q, remTmp);
+                q.neg = !q.isZero();
+                yOut = q;
+            } else {
+                divmodAbs(num, b, yOut, remTmp);
+            }
+        }
+    } else yOut = BigInt();
+    return gEnd;
+}
 } // namespace leh
+#ifndef GJBIN_EGCD_HALF_STOP
+#define GJBIN_EGCD_HALF_STOP 192
+#endif
+#ifndef GJBIN_EGCD_HALF_MIN
+#define GJBIN_EGCD_HALF_MIN 2300
+#endif
+template<bool WANTY>
+inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut);
 template<bool WANTY>
 inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
     using namespace leh;
@@ -22227,6 +24214,12 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
         if (mx <= 54) return egcdLehmerFixed<WANTY, 60>(a, b, xOut, yOut);
         if (mx <= 58) return egcdLehmerFixed<WANTY, 72>(a, b, xOut, yOut);
     }
+    {
+        size_t mxh = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+        if (!a.neg && !b.neg && mxh >= GJBIN_EGCD_HALF_MIN && mxh > (size_t)GJBIN_EGCD_HALF_STOP)
+            return egcdHalf<WANTY>(a, b, xOut, yOut);
+    }
+    if (!a.neg && !b.neg) return egcdLehmerPos<WANTY>(a, b, xOut, yOut);
     SNum X, Y, r0a, r1a;
     setFromBig(X, a);
     setFromBig(Y, b);
@@ -22366,18 +24359,36 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
         Y.a.swap(nY.a); Y.neg = nY.neg;
     }
     xOut = toBig(r0a);
-    if (WANTY) yOut = BigInt(); else yOut = BigInt();
-    return toBig(X);
+    xOut.norm();
+    BigInt gEnd = toBig(X);
+    gEnd.norm();
+    if (WANTY) {
+        if (b.isZero()) yOut = BigInt();
+        else {
+            BigInt prod = mul(xOut, a);
+            BigInt num = sub(gEnd, prod);
+            BigInt remTmp;
+            if (num.isNeg()) {
+                BigInt q;
+                divmodAbs(absVal(num), b, q, remTmp);
+                q.neg = !q.isZero();
+                yOut = q;
+            } else {
+                divmodAbs(num, b, yOut, remTmp);
+            }
+        }
+    } else yOut = BigInt();
+    return gEnd;
 }
 inline BigInt egcdLehmer(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
     return egcdLehmerT<true>(a, b, xOut, yOut);
 }
-// ���� x ϵ�� (ģ����), ���� b ������ϵ��, ϵ��������Լ����
+// 计算 x 系数 (模逆用途)，若 b 有公因子，系数可能无意义
 inline BigInt egcdLehmerX(const BigInt &a, const BigInt &b, BigInt &xOut) {
     BigInt dummy;
     return egcdLehmerT<false>(a, b, xOut, dummy);
 }
-// ֻ�� gcd �� Lehmer ������: ��ά��ϵ����, ÿ��ֻ�Դ����� 2 �� combine
+// 只做 gcd 的 Lehmer 加速: 不维护系数，每轮只做大数乘 2 次 combine
 template<size_t CAP>
 inline BigInt gcdLehmerFixed(const BigInt &a, const BigInt &b) {
     using namespace leh;
@@ -22601,12 +24612,110 @@ inline BinHMat binHStep(const BinHMat &M, const BigInt &q) {
 inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     if (binHIsId(X)) return Y;
     if (binHIsId(Y)) return X;
+    // Strassen (7 products instead of 8) for dense, sufficiently large matrices.
+    // Small or sparse matrices keep the direct 8-product path (zero entries are free).
+    size_t mn = (size_t)-1;
+    const BigInt *xe[4] = {&X.a, &X.b, &X.c, &X.d};
+    const BigInt *ye[4] = {&Y.a, &Y.b, &Y.c, &Y.d};
+    bool dense = true;
+    for (int i = 0; i < 4; i++) {
+        size_t sx = xe[i]->d.size(), sy = ye[i]->d.size();
+        if (!sx || !sy) { dense = false; break; }
+        if (sx < mn) mn = sx;
+        if (sy < mn) mn = sy;
+    }
     BinHMat Z;
+    if (dense && mn >= 48) {
+        BigInt M1 = binMulOpt(add(X.a, X.d), add(Y.a, Y.d));
+        BigInt M2 = binMulOpt(add(X.c, X.d), Y.a);
+        BigInt M3 = binMulOpt(X.a, sub(Y.b, Y.d));
+        BigInt M4 = binMulOpt(X.d, sub(Y.c, Y.a));
+        BigInt M5 = binMulOpt(add(X.a, X.b), Y.d);
+        BigInt M6 = binMulOpt(sub(X.c, X.a), add(Y.a, Y.b));
+        BigInt M7 = binMulOpt(sub(X.b, X.d), add(Y.c, Y.d));
+        Z.a = add(sub(add(M1, M4), M5), M7);
+        Z.b = add(M3, M5);
+        Z.c = add(M2, M4);
+        Z.d = add(add(sub(M1, M2), M3), M6);
+        return Z;
+    }
     Z.a = add(binMulOpt(X.a, Y.a), binMulOpt(X.b, Y.c));
     Z.b = add(binMulOpt(X.a, Y.b), binMulOpt(X.b, Y.d));
     Z.c = add(binMulOpt(X.c, Y.a), binMulOpt(X.d, Y.c));
     Z.d = add(binMulOpt(X.c, Y.b), binMulOpt(X.d, Y.d));
     return Z;
+}
+inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
+#ifndef GJBIN_EGCD_HALF_NUM
+#define GJBIN_EGCD_HALF_NUM 52
+#endif
+#ifndef GJBIN_EGCD_HALF_DEN
+#define GJBIN_EGCD_HALF_DEN 100
+#endif
+// Extended GCD accelerated by recursive half-GCD matrices (large inputs).
+template<bool WANTY>
+inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
+    BigInt X = a, Y = b;
+    std::vector<BinHMat> ms;
+    if (cmpAbs(X, Y) < 0) {
+        std::swap(X, Y);
+        BinHMat S = binHId();
+        S.a = BigInt(); S.b = BigInt(1ULL); S.c = BigInt(1ULL); S.d = BigInt();
+        ms.push_back(std::move(S));
+    }
+    auto plainStep = [&]() {
+        BigInt Q, R;
+        divmod(X, Y, Q, R);
+        ms.push_back(binHStep(binHId(), Q));
+        X = std::move(Y);
+        Y = std::move(R);
+    };
+    size_t guard = 0;
+    while (!Y.isZero() && ++guard < 20000) {
+        size_t n = X.d.size();
+        if (n <= (size_t)GJBIN_EGCD_HALF_STOP) break;
+        int target = (int)((n * GJBIN_EGCD_HALF_NUM) / GJBIN_EGCD_HALF_DEN);
+        if (target < (int)GJBIN_EGCD_HALF_STOP) target = (int)GJBIN_EGCD_HALF_STOP;
+        BigInt c, d;
+        BinHMat M = binHalfGcdT(X, Y, target, 0, nullptr, &c, &d);
+        bool ok = !c.neg && !d.neg;
+        if (ok && !d.isZero()) {
+            if (cmpAbs(c, d) < 0) {
+                std::swap(c, d);
+                std::swap(M.a, M.c);
+                std::swap(M.b, M.d);
+            }
+            size_t dn = d.d.size(), yn = Y.d.size();
+            bool smallerD = dn < yn || (dn == yn && cmpAbs(d, Y) < 0);
+            size_t cn = c.d.size(), xn = X.d.size();
+            bool smallerC = cn < xn || (cn == xn && cmpAbs(c, X) < 0);
+            if (!smallerD || !smallerC) ok = false;
+        }
+        if (!ok) { plainStep(); continue; }
+        ms.push_back(std::move(M));
+        X = std::move(c);
+        Y = std::move(d);
+    }
+    // Matrices are applied small->large; accumulate from the right so each
+    // multiplication combines comparable operand sizes.
+    BinHMat T;
+    if (ms.empty()) T = binHId();
+    else {
+        T = std::move(ms.back());
+        for (size_t i = ms.size() - 1; i-- > 0;)
+            T = binHMul(T, ms[i]);
+    }
+    BigInt ux, uy, g;
+    if (Y.isZero()) {
+        g = X; ux = BigInt(1ULL); uy = BigInt();
+    } else {
+        g = egcdLehmerT<true>(X, Y, ux, uy);
+    }
+    xOut = add(binMulOpt(ux, T.a), binMulOpt(uy, T.c));
+    xOut.norm();
+    if (WANTY) { yOut = add(binMulOpt(ux, T.b), binMulOpt(uy, T.d)); yOut.norm(); }
+    else yOut = BigInt();
+    return g;
 }
 inline u128 binTop128(const BigInt &v, size_t shBits) {
     size_t wi = shBits >> 6; unsigned so = (unsigned)(shBits & 63);
@@ -22798,20 +24907,84 @@ inline BinHMat binHalfGcdBase(const BigInt &a, const BigInt &b, int target) {
 #ifndef GJBIN_HGCD_ONE_STEP_MIN
 #define GJBIN_HGCD_ONE_STEP_MIN 1950
 #endif
-inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep = 0) {
-    if (b.isZero() || (int)b.d.size() <= target) return binHId();
-    if (dep > 200) return binHId();
+inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) {
+    // If both components of M*(x1,y1) fit in `highBound` limbs, where
+    // (x1,y1) = floor((x,y)/B^sh), then M*(x,y) = M*(x1,y1)*B^sh +
+    // M*(x0,y0) with 0 <= x0,y0 < B^sh. The first term is < B^(highBound+sh);
+    // for the second, if C is the largest coefficient limb count, it is
+    // < 2*B^C*B^sh < B^(C+1+sh). Hence the sum fits in at most
+    // max(highBound+sh, C+1+sh)+1 limbs.
+    size_t C = 0;
+    const BigInt *e[4] = {&M.a, &M.b, &M.c, &M.d};
+    for (int i = 0; i < 4; i++) if (e[i]->d.size() > C) C = e[i]->d.size();
+    size_t b1 = highBound ? highBound + sh : 0;
+    size_t b2 = C ? C + 1 + sh : 0;
+    size_t bound = b1 > b2 ? b1 : b2;
+    if (!bound) return 1;
+    return bound + 1;
+}
+inline size_t binHSafeKeepLen(const BinHMat &M, size_t highBound, size_t sh, size_t inputLimbs) {
+    size_t bound = binHSafeApplyBound(M, highBound, sh);
+    // Truncating products to `bound` limbs is exact; near input size the
+    // truncated path has no benefit, so use the full multiply (keep=0).
+    if (bound >= inputLimbs + 2) return 0;
+    return bound;
+}
+inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep = 0, size_t *outBound = nullptr,
+                           BigInt *outC, BigInt *outD) {
+    if (b.isZero() || (int)b.d.size() <= target) {
+        if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+        if (outC) *outC = a;
+        if (outD) *outD = b;
+        return binHId();
+    }
+    if (dep > 200) {
+        if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+        if (outC) *outC = a;
+        if (outD) *outD = b;
+        return binHId();
+    }
     int n = (int)a.d.size();
-    if (n <= GJBIN_HGCD_BASE) return binHalfGcdBase(a, b, target);
+    if (n <= GJBIN_HGCD_BASE) {
+        BinHMat M = binHalfGcdBase(a, b, target);
+        if (outBound || outC || outD) {
+            BigInt oc = binHApplyR0(M, a, b), od = binHApplyR1(M, a, b);
+            if (outBound) *outBound = oc.d.size() > od.d.size() ? oc.d.size() : od.d.size();
+            if (outC) *outC = std::move(oc);
+            if (outD) *outD = std::move(od);
+        }
+        return M;
+    }
     int sh = n / 2;
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
     int rt = (int)a1.d.size() / 2 + 4;
-    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1);
-    size_t keep = (size_t)n - a1.d.size() + (size_t)rt + 64;
+    size_t rBound = 0;
+    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1, &rBound);
+    size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+    size_t keep = (outC || outD) ? 0 : binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
-    if (c.neg) c.neg = false;
-    if (d.neg) d.neg = false;
-    if (d.isZero() || (int)d.d.size() <= target) return R;
+    bool signFixed = false;
+    if (c.neg) { c.neg = false; signFixed = true; }
+    if (d.neg) { d.neg = false; signFixed = true; }
+    auto emitApplied = [&](const BinHMat &M, BigInt &oc, BigInt &od) {
+        if (signFixed) {
+            oc = binHApplyR0(M, a, b);
+            od = binHApplyR1(M, a, b);
+        } else {
+            oc = c;
+            od = d;
+        }
+    };
+    if (d.isZero() || (int)d.d.size() <= target) {
+        if (outBound) *outBound = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
+        if (outC || outD) {
+            BigInt oc, od;
+            emitApplied(R, oc, od);
+            if (outC) *outC = std::move(oc);
+            if (outD) *outD = std::move(od);
+        }
+        return R;
+    }
     BigInt q, r;
     if (c.d.size() >= d.d.size() && c.d.size() <= d.d.size() + 2)
         divmodAbsKnuth(c, d, q, r);
@@ -22819,11 +24992,40 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
         divmod(c, d, q, r);
     R = binHStep(R, q);
     c = std::move(d); d = std::move(r);
-    if (d.isZero() || (int)d.d.size() <= target) return R;
+    if (d.isZero() || (int)d.d.size() <= target) {
+        if (outBound) *outBound = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
+        if (outC || outD) {
+            BigInt oc, od;
+            emitApplied(R, oc, od);
+            if (outC) *outC = std::move(oc);
+            if (outD) *outD = std::move(od);
+        }
+        return R;
+    }
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
-    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1);
-    return binHMul(S, R);
+    size_t sBound = 0;
+    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1, &sBound);
+    BinHMat M = binHMul(S, R);
+    if (outBound) {
+        if (!binHIsId(S)) *outBound = binHSafeApplyBound(S, sBound, (size_t)k);
+        else *outBound = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
+    }
+    if (outC || outD) {
+        if (signFixed) {
+            BigInt oc = binHApplyR0(M, a, b), od = binHApplyR1(M, a, b);
+            if (outC) *outC = std::move(oc);
+            if (outD) *outD = std::move(od);
+        } else if (!binHIsId(S)) {
+            BigInt oc = binHApplyR0(S, c, d), od = binHApplyR1(S, c, d);
+            if (outC) *outC = std::move(oc);
+            if (outD) *outD = std::move(od);
+        } else {
+            if (outC) *outC = std::move(c);
+            if (outD) *outD = std::move(d);
+        }
+    }
+    return M;
 }
 // Top-level half-GCD that directly reduces the full operands instead of building
 // and applying the final 2x2 matrix. Saves one full matrix multiply and one full apply.
@@ -22840,8 +25042,10 @@ inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &
     int sh = n / 2;
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
     int rt = rTarget > 0 ? rTarget : ((int)a1.d.size() / 2 + 4);
-    BinHMat R = binHalfGcdT(a1, b1, rt, 1);
-    size_t keep = (size_t)n - a1.d.size() + (size_t)rt + 64;
+    size_t rBound = 0;
+    BinHMat R = binHalfGcdT(a1, b1, rt, 1, &rBound);
+    size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
+    size_t keep = binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
     if (c.neg) c.neg = false;
     if (d.neg) d.neg = false;
@@ -22855,9 +25059,11 @@ inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &
     if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return; }
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
-    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, 1);
+    size_t sBound = 0;
+    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, 1, &sBound);
     if (binHIsId(S)) { outC = std::move(c); outD = std::move(d); return; }
-    size_t keepS = (size_t)k + (size_t)(target - k + 4) + 64;
+    size_t inCD = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
+    size_t keepS = binHSafeKeepLen(S, sBound, (size_t)k, inCD);
     BigInt na = binHApplyR0(S, c, d, keepS), nb = binHApplyR1(S, c, d, keepS);
     if (na.neg) na.neg = false;
     if (nb.neg) nb.neg = false;
@@ -22903,9 +25109,22 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             }
             return gcdLehmerFixed<2200>(a, b);
         }
-        if (halfDone && asize <= 4380 && bsize <= 4380) {
-            if (asize <= 2190 && bsize <= 2190) return gcdLehmerFixed<2200>(a, b);
-            return gcdLehmerFixed<4400>(a, b);
+        if (halfDone && asize <= 2190 && bsize <= 2190)
+            return gcdLehmerFixed<2200>(a, b);
+        if (!halfDone && asize <= 4380) {
+            // 40k-80k digit range: keep the proven 3/5 target and
+            // <=4380-limb Lehmer tail dispatch unchanged.
+            int lt = (asize * 3) / 5;
+            if (lt < 64) lt = 64;
+            BigInt na, nb;
+            binHalfGcdTop(a, b, lt, na, nb, 0);
+            halfDone = true;
+            if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
+            if (nb.isZero()) return absVal(na);
+            if (cmpAbs(na, nb) < 0) std::swap(na, nb);
+            if (nb.d.size() >= b.d.size()) { halfDone = false; plainDivStep(); continue; }
+            if (na.d.size() <= 2190 && nb.d.size() <= 2190) return gcdLehmerFixed<2200>(na, nb);
+            return gcdLehmerFixed<4400>(na, nb);
         }
         if (!halfDone && bsize <= GJBIN_HGCD_FIXED_SWITCH) {
             if (a.d.size() <= GJBIN_HGCD_FIXED_SWITCH) return gcdLehmerFixed<2200>(a, b);
@@ -22913,8 +25132,10 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             continue;
         }
         #ifndef GJBIN_HGCD_TARGET_NUM
-#define GJBIN_HGCD_TARGET_NUM 3
-#define GJBIN_HGCD_TARGET_DEN 5
+#define GJBIN_HGCD_TARGET_NUM 54
+#endif
+        #ifndef GJBIN_HGCD_TARGET_DEN
+#define GJBIN_HGCD_TARGET_DEN 100
 #endif
         int target = (asize * GJBIN_HGCD_TARGET_NUM) / GJBIN_HGCD_TARGET_DEN;
         if (target < 64) target = 64;
@@ -22938,7 +25159,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
 inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
 #ifndef GJBIN_GCD_FIXED_MAX
-#define GJBIN_GCD_FIXED_MAX 10000
+#define GJBIN_GCD_FIXED_MAX 4380
 #endif
     if (mx <= GJBIN_GCD_FIXED_MAX) {
         if (mx <= 1096) return gcdLehmerFixed<1100>(a, b);
@@ -22967,7 +25188,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
             return BigInt(xv);
         }
         size_t s = (bx > 128) ? (bx - 128) : 0;
-        if (by <= s || bx < by) {                        // �������
+        if (by <= s || bx < by) {                        // 终止条件
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -22985,7 +25206,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
         int steps = 0;
         { leh::HMat hm{m00, m01, m10, m11}; if (hgcd2_leh((u64)(Xh >> 64), (u64)Xh, (u64)(Yh >> 64), (u64)Yh, hm)) { m00=hm.m00; m01=hm.m01; m10=hm.m10; m11=hm.m11; steps = 1; } }
 
-        if (steps == 0) {                                // �˻�: �����һ��
+        if (steps == 0) {                                // 退化: 回退一步
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -22995,7 +25216,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
         nX.neg = false; nY.neg = false;
         combineFast(nX, X, m00, Y, m01);
         combineFast(nY, X, m10, Y, m11);
-        if (nX.neg || nY.neg) {                          // ����ʧЧ: �����һ��
+        if (nX.neg || nY.neg) {                          // 符号失效: 回退一步
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -23010,7 +25231,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     return r;
 }
 
-// ��Ԫ: ����ģ���߶������㷨; Ҫ�� gcd(a,m)=1
+// 模逆: 扩展欧几里得算法; 要求 gcd(a,m)=1
 inline bool invOdd(const BigInt &aIn, const BigInt &m, BigInt &inv) {
     BigInt u = modPos(aIn, m);
     BigInt v = m;
@@ -23115,13 +25336,13 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         x = na ? BigInt(-1LL) : BigInt(1LL); y = BigInt();
         return A;
     }
-    if (A.d.size() >= 3 && B.d.size() >= 2) {       // ������ Lehmer ����
+    if (A.d.size() >= 2 && B.d.size() >= 2) {       // 走快速 Lehmer 归约
         BigInt g = egcdLehmer(A, B, x, y);
         if (na) x = negate(x);
         if (nb) y = negate(y);
         return g;
     }
-    // �����һ���ʱֱ����һ����ģ�棬ʡ�� gcd ������Լ�ֳ���
+    // 若 gcd 很小直接做一次模逆，省去 gcd 与约分操作
     if (A.isOdd()) {
         BigInt inv;
         if (invOdd(B, A, inv)) {
@@ -23152,7 +25373,7 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         }
     }
     BigInt g = gcdBinary(A, B);
-    // Լȥ gcd ��ѡ��������һ����Ϊģ������
+    // 约去 gcd 后选择较小的一个作为模数
     BigInt Ag, Bg, remTmp;
     divmodAbs(A, g, Ag, remTmp);
     divmodAbs(B, g, Bg, remTmp);
@@ -23160,12 +25381,12 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
     if (Bg.isOne()) {
         if (Bg.isOne() && Ag.isOne()) { xp = BigInt(1ULL); yp = BigInt(); }
         else { xp = BigInt(); yp = BigInt(1ULL); }
-        // A*xp + B*yp = g  => �� Bg==1 �� B=g, yp=1
+        // A*xp + B*yp = g  => 若 Bg==1，则 B=g, yp=1
         xp = BigInt(); yp = BigInt(1ULL);
     } else if (Bg.isOdd()) {
         BigInt inv;
         if (!invOdd(Ag, Bg, inv)) {
-            // ������ gcd(Ag,Bg)=1; �����ö����Ƴ������ŷ�����
+            // 否则 gcd(Ag,Bg)=1; 调整得到互质的欧几里得
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
             while (!r1.isZero()) {
                 BigInt q, rr; divmodAbs(r0, r1, q, rr);
@@ -23178,11 +25399,11 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
             return r0;
         }
         xp = inv;
-        // A*xp - g = k*B  (k ����)
+        // A*xp - g = k*B  (k 为整数)
         BigInt num = subAbs(mul(A, xp), g);
         BigInt kq, kr;
         divmodAbs(num, B, kq, kr);
-        if (!kr.isZero()) { // ��Ӧ����
+        if (!kr.isZero()) { // 余数不为零
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
             while (!r1.isZero()) {
                 BigInt q, rr; divmodAbs(r0, r1, q, rr);
@@ -23197,7 +25418,7 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         yp = negate(kq);
     } else if (Ag.isOne()) {
         xp = BigInt(1ULL); yp = BigInt();
-    } else { // Ag odd, Bg even => �� Bg ���� Ag ����õ� y
+    } else { // Ag odd, Bg even => 从 Bg 减去 Ag 得到 y
         BigInt inv;
         if (!invOdd(Bg, Ag, inv)) {
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
@@ -23235,7 +25456,7 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
 }
 
 // ------------------------------------------------------------
-//  Montgomery ������ (����ģ��)
+//  Montgomery 常量 (适用于奇数模)
 // ------------------------------------------------------------
 struct MontCtx {
     int n;
@@ -29347,15 +31568,3399 @@ pop rdi
 pop rbp
 pop rbx
 ret
+.p2align 4
+.weak gjbin_montmul33u
+gjbin_montmul33u:
+push rbx
+push rbp
+push rdi
+push rsi
+push r12
+push r13
+push r14
+push r15
+sub rsp, 280
+mov rbp, qword ptr [rsp+384]
+mov r12, rcx
+mov r13, rdx
+mov r14, r8
+mov r15, r9
+xor eax, eax
+mov rdi, rsp
+mov ecx, 35
+rep stosq
+xor r8d, r8d
+.Lgjbin_m33_outer:
+mov rdx, qword ptr [r14+r8*8]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r15+0]
+adox rax, r9
+adcx rax, qword ptr [rsp+0]
+mov qword ptr [rsp+0], rax
+mulx r9, rax, qword ptr [r15+8]
+adox rax, r11
+adcx rax, qword ptr [rsp+8]
+mov qword ptr [rsp+8], rax
+mulx r11, rax, qword ptr [r15+16]
+adox rax, r9
+adcx rax, qword ptr [rsp+16]
+mov qword ptr [rsp+16], rax
+mulx r9, rax, qword ptr [r15+24]
+adox rax, r11
+adcx rax, qword ptr [rsp+24]
+mov qword ptr [rsp+24], rax
+mulx r11, rax, qword ptr [r15+32]
+adox rax, r9
+adcx rax, qword ptr [rsp+32]
+mov qword ptr [rsp+32], rax
+mulx r9, rax, qword ptr [r15+40]
+adox rax, r11
+adcx rax, qword ptr [rsp+40]
+mov qword ptr [rsp+40], rax
+mulx r11, rax, qword ptr [r15+48]
+adox rax, r9
+adcx rax, qword ptr [rsp+48]
+mov qword ptr [rsp+48], rax
+mulx r9, rax, qword ptr [r15+56]
+adox rax, r11
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+56], rax
+mulx r11, rax, qword ptr [r15+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+64], rax
+mulx r9, rax, qword ptr [r15+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r11, rax, qword ptr [r15+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r9, rax, qword ptr [r15+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r11, rax, qword ptr [r15+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r9, rax, qword ptr [r15+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r11, rax, qword ptr [r15+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r9, rax, qword ptr [r15+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r11, rax, qword ptr [r15+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r9, rax, qword ptr [r15+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r11, rax, qword ptr [r15+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r9, rax, qword ptr [r15+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r11, rax, qword ptr [r15+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r9, rax, qword ptr [r15+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r11, rax, qword ptr [r15+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r9, rax, qword ptr [r15+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r11, rax, qword ptr [r15+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r9, rax, qword ptr [r15+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r11, rax, qword ptr [r15+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r9, rax, qword ptr [r15+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r11, rax, qword ptr [r15+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r9, rax, qword ptr [r15+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r11, rax, qword ptr [r15+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r9, rax, qword ptr [r15+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r11, rax, qword ptr [r15+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mov rax, r11
+mov edx, 0
+adcx rax, rdx
+adox rax, rdx
+add qword ptr [rsp+264], rax
+adc qword ptr [rsp+272], 0
+mov rdx, qword ptr [rsp]
+imul rdx, r13
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r12+0]
+adox rax, r9
+adcx rax, qword ptr [rsp+0]
+mulx r9, rax, qword ptr [r12+8]
+adox rax, r11
+adcx rax, qword ptr [rsp+8]
+mov qword ptr [rsp+0], rax
+mulx r11, rax, qword ptr [r12+16]
+adox rax, r9
+adcx rax, qword ptr [rsp+16]
+mov qword ptr [rsp+8], rax
+mulx r9, rax, qword ptr [r12+24]
+adox rax, r11
+adcx rax, qword ptr [rsp+24]
+mov qword ptr [rsp+16], rax
+mulx r11, rax, qword ptr [r12+32]
+adox rax, r9
+adcx rax, qword ptr [rsp+32]
+mov qword ptr [rsp+24], rax
+mulx r9, rax, qword ptr [r12+40]
+adox rax, r11
+adcx rax, qword ptr [rsp+40]
+mov qword ptr [rsp+32], rax
+mulx r11, rax, qword ptr [r12+48]
+adox rax, r9
+adcx rax, qword ptr [rsp+48]
+mov qword ptr [rsp+40], rax
+mulx r9, rax, qword ptr [r12+56]
+adox rax, r11
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+48], rax
+mulx r11, rax, qword ptr [r12+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+56], rax
+mulx r9, rax, qword ptr [r12+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+64], rax
+mulx r11, rax, qword ptr [r12+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r12+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r12+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r12+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r12+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r12+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r12+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r12+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r12+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r12+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r12+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r12+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r12+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r12+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r12+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r12+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r12+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r12+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r12+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r12+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r12+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r12+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r12+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+248], rax
+mov rax, r11
+mov edx, 0
+adcx rax, rdx
+adox rax, rdx
+mov rdx, qword ptr [rsp+264]
+add rdx, rax
+mov qword ptr [rsp+256], rdx
+mov rdx, qword ptr [rsp+272]
+adc rdx, 0
+mov qword ptr [rsp+264], rdx
+mov qword ptr [rsp+272], 0
+inc r8
+cmp r8, 33
+jb .Lgjbin_m33_outer
+mov rax, qword ptr [rsp+264]
+test rax, rax
+jne .Lgjbin_m33_sub
+mov ecx, 32
+.Lgjbin_m33_cmp:
+mov rax, qword ptr [rsp+rcx*8]
+mov rdx, qword ptr [r12+rcx*8]
+cmp rax, rdx
+ja .Lgjbin_m33_sub
+jb .Lgjbin_m33_done
+dec ecx
+jns .Lgjbin_m33_cmp
+.Lgjbin_m33_sub:
+clc
+mov ecx, 33
+mov rdi, rsp
+mov rsi, r12
+.Lgjbin_m33_subloop:
+mov rax, qword ptr [rdi]
+sbb rax, qword ptr [rsi]
+mov qword ptr [rdi], rax
+lea rdi, [rdi+8]
+lea rsi, [rsi+8]
+dec ecx
+jnz .Lgjbin_m33_subloop
+.Lgjbin_m33_done:
+xor ecx, ecx
+.Lgjbin_m33_copy:
+mov rax, qword ptr [rsp+rcx*8]
+mov qword ptr [rbp+rcx*8], rax
+inc rcx
+cmp rcx, 33
+jb .Lgjbin_m33_copy
+add rsp, 280
+pop r15
+pop r14
+pop r13
+pop r12
+pop rsi
+pop rdi
+pop rbp
+pop rbx
+ret
+.p2align 4
+.weak gjbin_montsqr33u
+gjbin_montsqr33u:
+push rbx
+push rbp
+push rdi
+push rsi
+push r12
+push r13
+push r14
+push r15
+sub rsp, 544
+mov r12, rcx
+mov r13, rdx
+mov r14, r8
+mov r15, r9
+xor eax, eax
+mov rdi, rsp
+mov ecx, 68
+rep stosq
+xor edi, edi
+mov rdx, qword ptr [r14+0]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+8]
+adox rax, r9
+adcx rax, rdi
+mov qword ptr [rsp+8], rax
+mulx r9, rax, qword ptr [r14+16]
+adox rax, r11
+adcx rax, qword ptr [rsp+16]
+mov qword ptr [rsp+16], rax
+mulx r11, rax, qword ptr [r14+24]
+adox rax, r9
+adcx rax, qword ptr [rsp+24]
+mov qword ptr [rsp+24], rax
+mulx r9, rax, qword ptr [r14+32]
+adox rax, r11
+adcx rax, qword ptr [rsp+32]
+mov qword ptr [rsp+32], rax
+mulx r11, rax, qword ptr [r14+40]
+adox rax, r9
+adcx rax, qword ptr [rsp+40]
+mov qword ptr [rsp+40], rax
+mulx r9, rax, qword ptr [r14+48]
+adox rax, r11
+adcx rax, qword ptr [rsp+48]
+mov qword ptr [rsp+48], rax
+mulx r11, rax, qword ptr [r14+56]
+adox rax, r9
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+56], rax
+mulx r9, rax, qword ptr [r14+64]
+adox rax, r11
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+64], rax
+mulx r11, rax, qword ptr [r14+72]
+adox rax, r9
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r14+80]
+adox rax, r11
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+264], rax
+mov rdx, qword ptr [r14+8]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+16]
+adox rax, r9
+adcx rax, qword ptr [rsp+24]
+mov qword ptr [rsp+24], rax
+mulx r9, rax, qword ptr [r14+24]
+adox rax, r11
+adcx rax, qword ptr [rsp+32]
+mov qword ptr [rsp+32], rax
+mulx r11, rax, qword ptr [r14+32]
+adox rax, r9
+adcx rax, qword ptr [rsp+40]
+mov qword ptr [rsp+40], rax
+mulx r9, rax, qword ptr [r14+40]
+adox rax, r11
+adcx rax, qword ptr [rsp+48]
+mov qword ptr [rsp+48], rax
+mulx r11, rax, qword ptr [r14+48]
+adox rax, r9
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+56], rax
+mulx r9, rax, qword ptr [r14+56]
+adox rax, r11
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+64], rax
+mulx r11, rax, qword ptr [r14+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r14+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r14+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+272], rax
+mov rdx, qword ptr [r14+16]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+24]
+adox rax, r9
+adcx rax, qword ptr [rsp+40]
+mov qword ptr [rsp+40], rax
+mulx r9, rax, qword ptr [r14+32]
+adox rax, r11
+adcx rax, qword ptr [rsp+48]
+mov qword ptr [rsp+48], rax
+mulx r11, rax, qword ptr [r14+40]
+adox rax, r9
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+56], rax
+mulx r9, rax, qword ptr [r14+48]
+adox rax, r11
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+64], rax
+mulx r11, rax, qword ptr [r14+56]
+adox rax, r9
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r14+64]
+adox rax, r11
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r14+72]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+80]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+280], rax
+mov rdx, qword ptr [r14+24]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+32]
+adox rax, r9
+adcx rax, qword ptr [rsp+56]
+mov qword ptr [rsp+56], rax
+mulx r9, rax, qword ptr [r14+40]
+adox rax, r11
+adcx rax, qword ptr [rsp+64]
+mov qword ptr [rsp+64], rax
+mulx r11, rax, qword ptr [r14+48]
+adox rax, r9
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r14+56]
+adox rax, r11
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r14+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+288], rax
+mov rdx, qword ptr [r14+32]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+40]
+adox rax, r9
+adcx rax, qword ptr [rsp+72]
+mov qword ptr [rsp+72], rax
+mulx r9, rax, qword ptr [r14+48]
+adox rax, r11
+adcx rax, qword ptr [rsp+80]
+mov qword ptr [rsp+80], rax
+mulx r11, rax, qword ptr [r14+56]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+64]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+72]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+80]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+296], rax
+mov rdx, qword ptr [r14+40]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+48]
+adox rax, r9
+adcx rax, qword ptr [rsp+88]
+mov qword ptr [rsp+88], rax
+mulx r9, rax, qword ptr [r14+56]
+adox rax, r11
+adcx rax, qword ptr [rsp+96]
+mov qword ptr [rsp+96], rax
+mulx r11, rax, qword ptr [r14+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+304], rax
+mov rdx, qword ptr [r14+48]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+56]
+adox rax, r9
+adcx rax, qword ptr [rsp+104]
+mov qword ptr [rsp+104], rax
+mulx r9, rax, qword ptr [r14+64]
+adox rax, r11
+adcx rax, qword ptr [rsp+112]
+mov qword ptr [rsp+112], rax
+mulx r11, rax, qword ptr [r14+72]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+80]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+312], rax
+mov rdx, qword ptr [r14+56]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+64]
+adox rax, r9
+adcx rax, qword ptr [rsp+120]
+mov qword ptr [rsp+120], rax
+mulx r9, rax, qword ptr [r14+72]
+adox rax, r11
+adcx rax, qword ptr [rsp+128]
+mov qword ptr [rsp+128], rax
+mulx r11, rax, qword ptr [r14+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+320], rax
+mov rdx, qword ptr [r14+64]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+72]
+adox rax, r9
+adcx rax, qword ptr [rsp+136]
+mov qword ptr [rsp+136], rax
+mulx r9, rax, qword ptr [r14+80]
+adox rax, r11
+adcx rax, qword ptr [rsp+144]
+mov qword ptr [rsp+144], rax
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+328], rax
+mov rdx, qword ptr [r14+72]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+80]
+adox rax, r9
+adcx rax, qword ptr [rsp+152]
+mov qword ptr [rsp+152], rax
+mulx r9, rax, qword ptr [r14+88]
+adox rax, r11
+adcx rax, qword ptr [rsp+160]
+mov qword ptr [rsp+160], rax
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+336], rax
+mov rdx, qword ptr [r14+80]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+88]
+adox rax, r9
+adcx rax, qword ptr [rsp+168]
+mov qword ptr [rsp+168], rax
+mulx r9, rax, qword ptr [r14+96]
+adox rax, r11
+adcx rax, qword ptr [rsp+176]
+mov qword ptr [rsp+176], rax
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+344], rax
+mov rdx, qword ptr [r14+88]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+96]
+adox rax, r9
+adcx rax, qword ptr [rsp+184]
+mov qword ptr [rsp+184], rax
+mulx r9, rax, qword ptr [r14+104]
+adox rax, r11
+adcx rax, qword ptr [rsp+192]
+mov qword ptr [rsp+192], rax
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+352], rax
+mov rdx, qword ptr [r14+96]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+104]
+adox rax, r9
+adcx rax, qword ptr [rsp+200]
+mov qword ptr [rsp+200], rax
+mulx r9, rax, qword ptr [r14+112]
+adox rax, r11
+adcx rax, qword ptr [rsp+208]
+mov qword ptr [rsp+208], rax
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+360], rax
+mov rdx, qword ptr [r14+104]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+112]
+adox rax, r9
+adcx rax, qword ptr [rsp+216]
+mov qword ptr [rsp+216], rax
+mulx r9, rax, qword ptr [r14+120]
+adox rax, r11
+adcx rax, qword ptr [rsp+224]
+mov qword ptr [rsp+224], rax
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+368], rax
+mov rdx, qword ptr [r14+112]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+120]
+adox rax, r9
+adcx rax, qword ptr [rsp+232]
+mov qword ptr [rsp+232], rax
+mulx r9, rax, qword ptr [r14+128]
+adox rax, r11
+adcx rax, qword ptr [rsp+240]
+mov qword ptr [rsp+240], rax
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+376], rax
+mov rdx, qword ptr [r14+120]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+128]
+adox rax, r9
+adcx rax, qword ptr [rsp+248]
+mov qword ptr [rsp+248], rax
+mulx r9, rax, qword ptr [r14+136]
+adox rax, r11
+adcx rax, qword ptr [rsp+256]
+mov qword ptr [rsp+256], rax
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+384], rax
+mov rdx, qword ptr [r14+128]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+136]
+adox rax, r9
+adcx rax, qword ptr [rsp+264]
+mov qword ptr [rsp+264], rax
+mulx r9, rax, qword ptr [r14+144]
+adox rax, r11
+adcx rax, qword ptr [rsp+272]
+mov qword ptr [rsp+272], rax
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+392], rax
+mov rdx, qword ptr [r14+136]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+144]
+adox rax, r9
+adcx rax, qword ptr [rsp+280]
+mov qword ptr [rsp+280], rax
+mulx r9, rax, qword ptr [r14+152]
+adox rax, r11
+adcx rax, qword ptr [rsp+288]
+mov qword ptr [rsp+288], rax
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+400], rax
+mov rdx, qword ptr [r14+144]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+152]
+adox rax, r9
+adcx rax, qword ptr [rsp+296]
+mov qword ptr [rsp+296], rax
+mulx r9, rax, qword ptr [r14+160]
+adox rax, r11
+adcx rax, qword ptr [rsp+304]
+mov qword ptr [rsp+304], rax
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+408], rax
+mov rdx, qword ptr [r14+152]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+160]
+adox rax, r9
+adcx rax, qword ptr [rsp+312]
+mov qword ptr [rsp+312], rax
+mulx r9, rax, qword ptr [r14+168]
+adox rax, r11
+adcx rax, qword ptr [rsp+320]
+mov qword ptr [rsp+320], rax
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+416], rax
+mov rdx, qword ptr [r14+160]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+168]
+adox rax, r9
+adcx rax, qword ptr [rsp+328]
+mov qword ptr [rsp+328], rax
+mulx r9, rax, qword ptr [r14+176]
+adox rax, r11
+adcx rax, qword ptr [rsp+336]
+mov qword ptr [rsp+336], rax
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+424], rax
+mov rdx, qword ptr [r14+168]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+176]
+adox rax, r9
+adcx rax, qword ptr [rsp+344]
+mov qword ptr [rsp+344], rax
+mulx r9, rax, qword ptr [r14+184]
+adox rax, r11
+adcx rax, qword ptr [rsp+352]
+mov qword ptr [rsp+352], rax
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+432], rax
+mov rdx, qword ptr [r14+176]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+184]
+adox rax, r9
+adcx rax, qword ptr [rsp+360]
+mov qword ptr [rsp+360], rax
+mulx r9, rax, qword ptr [r14+192]
+adox rax, r11
+adcx rax, qword ptr [rsp+368]
+mov qword ptr [rsp+368], rax
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+432]
+mov qword ptr [rsp+432], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+440], rax
+mov rdx, qword ptr [r14+184]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+192]
+adox rax, r9
+adcx rax, qword ptr [rsp+376]
+mov qword ptr [rsp+376], rax
+mulx r9, rax, qword ptr [r14+200]
+adox rax, r11
+adcx rax, qword ptr [rsp+384]
+mov qword ptr [rsp+384], rax
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+432]
+mov qword ptr [rsp+432], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+440]
+mov qword ptr [rsp+440], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+448], rax
+mov rdx, qword ptr [r14+192]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+200]
+adox rax, r9
+adcx rax, qword ptr [rsp+392]
+mov qword ptr [rsp+392], rax
+mulx r9, rax, qword ptr [r14+208]
+adox rax, r11
+adcx rax, qword ptr [rsp+400]
+mov qword ptr [rsp+400], rax
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+432]
+mov qword ptr [rsp+432], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+440]
+mov qword ptr [rsp+440], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+448]
+mov qword ptr [rsp+448], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+456], rax
+mov rdx, qword ptr [r14+200]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+208]
+adox rax, r9
+adcx rax, qword ptr [rsp+408]
+mov qword ptr [rsp+408], rax
+mulx r9, rax, qword ptr [r14+216]
+adox rax, r11
+adcx rax, qword ptr [rsp+416]
+mov qword ptr [rsp+416], rax
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+432]
+mov qword ptr [rsp+432], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+440]
+mov qword ptr [rsp+440], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+448]
+mov qword ptr [rsp+448], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+456]
+mov qword ptr [rsp+456], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+464], rax
+mov rdx, qword ptr [r14+208]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+216]
+adox rax, r9
+adcx rax, qword ptr [rsp+424]
+mov qword ptr [rsp+424], rax
+mulx r9, rax, qword ptr [r14+224]
+adox rax, r11
+adcx rax, qword ptr [rsp+432]
+mov qword ptr [rsp+432], rax
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+440]
+mov qword ptr [rsp+440], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+448]
+mov qword ptr [rsp+448], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+456]
+mov qword ptr [rsp+456], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+464]
+mov qword ptr [rsp+464], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+472], rax
+mov rdx, qword ptr [r14+216]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+224]
+adox rax, r9
+adcx rax, qword ptr [rsp+440]
+mov qword ptr [rsp+440], rax
+mulx r9, rax, qword ptr [r14+232]
+adox rax, r11
+adcx rax, qword ptr [rsp+448]
+mov qword ptr [rsp+448], rax
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+456]
+mov qword ptr [rsp+456], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+464]
+mov qword ptr [rsp+464], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+472]
+mov qword ptr [rsp+472], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+480], rax
+mov rdx, qword ptr [r14+224]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+232]
+adox rax, r9
+adcx rax, qword ptr [rsp+456]
+mov qword ptr [rsp+456], rax
+mulx r9, rax, qword ptr [r14+240]
+adox rax, r11
+adcx rax, qword ptr [rsp+464]
+mov qword ptr [rsp+464], rax
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+472]
+mov qword ptr [rsp+472], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+480]
+mov qword ptr [rsp+480], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+488], rax
+mov rdx, qword ptr [r14+232]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+240]
+adox rax, r9
+adcx rax, qword ptr [rsp+472]
+mov qword ptr [rsp+472], rax
+mulx r9, rax, qword ptr [r14+248]
+adox rax, r11
+adcx rax, qword ptr [rsp+480]
+mov qword ptr [rsp+480], rax
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+488]
+mov qword ptr [rsp+488], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+496], rax
+mov rdx, qword ptr [r14+240]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+248]
+adox rax, r9
+adcx rax, qword ptr [rsp+488]
+mov qword ptr [rsp+488], rax
+mulx r9, rax, qword ptr [r14+256]
+adox rax, r11
+adcx rax, qword ptr [rsp+496]
+mov qword ptr [rsp+496], rax
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+504], rax
+mov rdx, qword ptr [r14+248]
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r14+256]
+adox rax, r9
+adcx rax, qword ptr [rsp+504]
+mov qword ptr [rsp+504], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+512], rax
+mov rdx, qword ptr [r14+256]
+xor eax, eax
+xor r9d, r9d
+mov rax, r9
+adcx rax, rdi
+adox rax, rdi
+mov qword ptr [rsp+520], rax
+clc
+mov rax, qword ptr [rsp+0]
+mov rbx, qword ptr [rsp+8]
+mov rcx, qword ptr [rsp+16]
+mov rdx, qword ptr [rsp+24]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+0], rax
+mov qword ptr [rsp+8], rbx
+mov qword ptr [rsp+16], rcx
+mov qword ptr [rsp+24], rdx
+mov rax, qword ptr [rsp+32]
+mov rbx, qword ptr [rsp+40]
+mov rcx, qword ptr [rsp+48]
+mov rdx, qword ptr [rsp+56]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+32], rax
+mov qword ptr [rsp+40], rbx
+mov qword ptr [rsp+48], rcx
+mov qword ptr [rsp+56], rdx
+mov rax, qword ptr [rsp+64]
+mov rbx, qword ptr [rsp+72]
+mov rcx, qword ptr [rsp+80]
+mov rdx, qword ptr [rsp+88]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+64], rax
+mov qword ptr [rsp+72], rbx
+mov qword ptr [rsp+80], rcx
+mov qword ptr [rsp+88], rdx
+mov rax, qword ptr [rsp+96]
+mov rbx, qword ptr [rsp+104]
+mov rcx, qword ptr [rsp+112]
+mov rdx, qword ptr [rsp+120]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+96], rax
+mov qword ptr [rsp+104], rbx
+mov qword ptr [rsp+112], rcx
+mov qword ptr [rsp+120], rdx
+mov rax, qword ptr [rsp+128]
+mov rbx, qword ptr [rsp+136]
+mov rcx, qword ptr [rsp+144]
+mov rdx, qword ptr [rsp+152]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+128], rax
+mov qword ptr [rsp+136], rbx
+mov qword ptr [rsp+144], rcx
+mov qword ptr [rsp+152], rdx
+mov rax, qword ptr [rsp+160]
+mov rbx, qword ptr [rsp+168]
+mov rcx, qword ptr [rsp+176]
+mov rdx, qword ptr [rsp+184]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+160], rax
+mov qword ptr [rsp+168], rbx
+mov qword ptr [rsp+176], rcx
+mov qword ptr [rsp+184], rdx
+mov rax, qword ptr [rsp+192]
+mov rbx, qword ptr [rsp+200]
+mov rcx, qword ptr [rsp+208]
+mov rdx, qword ptr [rsp+216]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+192], rax
+mov qword ptr [rsp+200], rbx
+mov qword ptr [rsp+208], rcx
+mov qword ptr [rsp+216], rdx
+mov rax, qword ptr [rsp+224]
+mov rbx, qword ptr [rsp+232]
+mov rcx, qword ptr [rsp+240]
+mov rdx, qword ptr [rsp+248]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+224], rax
+mov qword ptr [rsp+232], rbx
+mov qword ptr [rsp+240], rcx
+mov qword ptr [rsp+248], rdx
+mov rax, qword ptr [rsp+256]
+mov rbx, qword ptr [rsp+264]
+mov rcx, qword ptr [rsp+272]
+mov rdx, qword ptr [rsp+280]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+256], rax
+mov qword ptr [rsp+264], rbx
+mov qword ptr [rsp+272], rcx
+mov qword ptr [rsp+280], rdx
+mov rax, qword ptr [rsp+288]
+mov rbx, qword ptr [rsp+296]
+mov rcx, qword ptr [rsp+304]
+mov rdx, qword ptr [rsp+312]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+288], rax
+mov qword ptr [rsp+296], rbx
+mov qword ptr [rsp+304], rcx
+mov qword ptr [rsp+312], rdx
+mov rax, qword ptr [rsp+320]
+mov rbx, qword ptr [rsp+328]
+mov rcx, qword ptr [rsp+336]
+mov rdx, qword ptr [rsp+344]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+320], rax
+mov qword ptr [rsp+328], rbx
+mov qword ptr [rsp+336], rcx
+mov qword ptr [rsp+344], rdx
+mov rax, qword ptr [rsp+352]
+mov rbx, qword ptr [rsp+360]
+mov rcx, qword ptr [rsp+368]
+mov rdx, qword ptr [rsp+376]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+352], rax
+mov qword ptr [rsp+360], rbx
+mov qword ptr [rsp+368], rcx
+mov qword ptr [rsp+376], rdx
+mov rax, qword ptr [rsp+384]
+mov rbx, qword ptr [rsp+392]
+mov rcx, qword ptr [rsp+400]
+mov rdx, qword ptr [rsp+408]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+384], rax
+mov qword ptr [rsp+392], rbx
+mov qword ptr [rsp+400], rcx
+mov qword ptr [rsp+408], rdx
+mov rax, qword ptr [rsp+416]
+mov rbx, qword ptr [rsp+424]
+mov rcx, qword ptr [rsp+432]
+mov rdx, qword ptr [rsp+440]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+416], rax
+mov qword ptr [rsp+424], rbx
+mov qword ptr [rsp+432], rcx
+mov qword ptr [rsp+440], rdx
+mov rax, qword ptr [rsp+448]
+mov rbx, qword ptr [rsp+456]
+mov rcx, qword ptr [rsp+464]
+mov rdx, qword ptr [rsp+472]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+448], rax
+mov qword ptr [rsp+456], rbx
+mov qword ptr [rsp+464], rcx
+mov qword ptr [rsp+472], rdx
+mov rax, qword ptr [rsp+480]
+mov rbx, qword ptr [rsp+488]
+mov rcx, qword ptr [rsp+496]
+mov rdx, qword ptr [rsp+504]
+adc rax, rax
+adc rbx, rbx
+adc rcx, rcx
+adc rdx, rdx
+mov qword ptr [rsp+480], rax
+mov qword ptr [rsp+488], rbx
+mov qword ptr [rsp+496], rcx
+mov qword ptr [rsp+504], rdx
+mov rax, qword ptr [rsp+512]
+mov rbx, qword ptr [rsp+520]
+adc rax, rax
+adc rbx, rbx
+mov qword ptr [rsp+512], rax
+mov qword ptr [rsp+520], rbx
+adc qword ptr [rsp+528], 0
+clc
+mov rdx, qword ptr [r14+0]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+0]
+adc rcx, rax
+mov qword ptr [rsp+0], rcx
+mov rcx, qword ptr [rsp+8]
+adc rcx, r11
+mov qword ptr [rsp+8], rcx
+mov rdx, qword ptr [r14+8]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+16]
+adc rcx, rax
+mov qword ptr [rsp+16], rcx
+mov rcx, qword ptr [rsp+24]
+adc rcx, r11
+mov qword ptr [rsp+24], rcx
+mov rdx, qword ptr [r14+16]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+32]
+adc rcx, rax
+mov qword ptr [rsp+32], rcx
+mov rcx, qword ptr [rsp+40]
+adc rcx, r11
+mov qword ptr [rsp+40], rcx
+mov rdx, qword ptr [r14+24]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+48]
+adc rcx, rax
+mov qword ptr [rsp+48], rcx
+mov rcx, qword ptr [rsp+56]
+adc rcx, r11
+mov qword ptr [rsp+56], rcx
+mov rdx, qword ptr [r14+32]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+64]
+adc rcx, rax
+mov qword ptr [rsp+64], rcx
+mov rcx, qword ptr [rsp+72]
+adc rcx, r11
+mov qword ptr [rsp+72], rcx
+mov rdx, qword ptr [r14+40]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+80]
+adc rcx, rax
+mov qword ptr [rsp+80], rcx
+mov rcx, qword ptr [rsp+88]
+adc rcx, r11
+mov qword ptr [rsp+88], rcx
+mov rdx, qword ptr [r14+48]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+96]
+adc rcx, rax
+mov qword ptr [rsp+96], rcx
+mov rcx, qword ptr [rsp+104]
+adc rcx, r11
+mov qword ptr [rsp+104], rcx
+mov rdx, qword ptr [r14+56]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+112]
+adc rcx, rax
+mov qword ptr [rsp+112], rcx
+mov rcx, qword ptr [rsp+120]
+adc rcx, r11
+mov qword ptr [rsp+120], rcx
+mov rdx, qword ptr [r14+64]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+128]
+adc rcx, rax
+mov qword ptr [rsp+128], rcx
+mov rcx, qword ptr [rsp+136]
+adc rcx, r11
+mov qword ptr [rsp+136], rcx
+mov rdx, qword ptr [r14+72]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+144]
+adc rcx, rax
+mov qword ptr [rsp+144], rcx
+mov rcx, qword ptr [rsp+152]
+adc rcx, r11
+mov qword ptr [rsp+152], rcx
+mov rdx, qword ptr [r14+80]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+160]
+adc rcx, rax
+mov qword ptr [rsp+160], rcx
+mov rcx, qword ptr [rsp+168]
+adc rcx, r11
+mov qword ptr [rsp+168], rcx
+mov rdx, qword ptr [r14+88]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+176]
+adc rcx, rax
+mov qword ptr [rsp+176], rcx
+mov rcx, qword ptr [rsp+184]
+adc rcx, r11
+mov qword ptr [rsp+184], rcx
+mov rdx, qword ptr [r14+96]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+192]
+adc rcx, rax
+mov qword ptr [rsp+192], rcx
+mov rcx, qword ptr [rsp+200]
+adc rcx, r11
+mov qword ptr [rsp+200], rcx
+mov rdx, qword ptr [r14+104]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+208]
+adc rcx, rax
+mov qword ptr [rsp+208], rcx
+mov rcx, qword ptr [rsp+216]
+adc rcx, r11
+mov qword ptr [rsp+216], rcx
+mov rdx, qword ptr [r14+112]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+224]
+adc rcx, rax
+mov qword ptr [rsp+224], rcx
+mov rcx, qword ptr [rsp+232]
+adc rcx, r11
+mov qword ptr [rsp+232], rcx
+mov rdx, qword ptr [r14+120]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+240]
+adc rcx, rax
+mov qword ptr [rsp+240], rcx
+mov rcx, qword ptr [rsp+248]
+adc rcx, r11
+mov qword ptr [rsp+248], rcx
+mov rdx, qword ptr [r14+128]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+256]
+adc rcx, rax
+mov qword ptr [rsp+256], rcx
+mov rcx, qword ptr [rsp+264]
+adc rcx, r11
+mov qword ptr [rsp+264], rcx
+mov rdx, qword ptr [r14+136]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+272]
+adc rcx, rax
+mov qword ptr [rsp+272], rcx
+mov rcx, qword ptr [rsp+280]
+adc rcx, r11
+mov qword ptr [rsp+280], rcx
+mov rdx, qword ptr [r14+144]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+288]
+adc rcx, rax
+mov qword ptr [rsp+288], rcx
+mov rcx, qword ptr [rsp+296]
+adc rcx, r11
+mov qword ptr [rsp+296], rcx
+mov rdx, qword ptr [r14+152]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+304]
+adc rcx, rax
+mov qword ptr [rsp+304], rcx
+mov rcx, qword ptr [rsp+312]
+adc rcx, r11
+mov qword ptr [rsp+312], rcx
+mov rdx, qword ptr [r14+160]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+320]
+adc rcx, rax
+mov qword ptr [rsp+320], rcx
+mov rcx, qword ptr [rsp+328]
+adc rcx, r11
+mov qword ptr [rsp+328], rcx
+mov rdx, qword ptr [r14+168]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+336]
+adc rcx, rax
+mov qword ptr [rsp+336], rcx
+mov rcx, qword ptr [rsp+344]
+adc rcx, r11
+mov qword ptr [rsp+344], rcx
+mov rdx, qword ptr [r14+176]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+352]
+adc rcx, rax
+mov qword ptr [rsp+352], rcx
+mov rcx, qword ptr [rsp+360]
+adc rcx, r11
+mov qword ptr [rsp+360], rcx
+mov rdx, qword ptr [r14+184]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+368]
+adc rcx, rax
+mov qword ptr [rsp+368], rcx
+mov rcx, qword ptr [rsp+376]
+adc rcx, r11
+mov qword ptr [rsp+376], rcx
+mov rdx, qword ptr [r14+192]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+384]
+adc rcx, rax
+mov qword ptr [rsp+384], rcx
+mov rcx, qword ptr [rsp+392]
+adc rcx, r11
+mov qword ptr [rsp+392], rcx
+mov rdx, qword ptr [r14+200]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+400]
+adc rcx, rax
+mov qword ptr [rsp+400], rcx
+mov rcx, qword ptr [rsp+408]
+adc rcx, r11
+mov qword ptr [rsp+408], rcx
+mov rdx, qword ptr [r14+208]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+416]
+adc rcx, rax
+mov qword ptr [rsp+416], rcx
+mov rcx, qword ptr [rsp+424]
+adc rcx, r11
+mov qword ptr [rsp+424], rcx
+mov rdx, qword ptr [r14+216]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+432]
+adc rcx, rax
+mov qword ptr [rsp+432], rcx
+mov rcx, qword ptr [rsp+440]
+adc rcx, r11
+mov qword ptr [rsp+440], rcx
+mov rdx, qword ptr [r14+224]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+448]
+adc rcx, rax
+mov qword ptr [rsp+448], rcx
+mov rcx, qword ptr [rsp+456]
+adc rcx, r11
+mov qword ptr [rsp+456], rcx
+mov rdx, qword ptr [r14+232]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+464]
+adc rcx, rax
+mov qword ptr [rsp+464], rcx
+mov rcx, qword ptr [rsp+472]
+adc rcx, r11
+mov qword ptr [rsp+472], rcx
+mov rdx, qword ptr [r14+240]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+480]
+adc rcx, rax
+mov qword ptr [rsp+480], rcx
+mov rcx, qword ptr [rsp+488]
+adc rcx, r11
+mov qword ptr [rsp+488], rcx
+mov rdx, qword ptr [r14+248]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+496]
+adc rcx, rax
+mov qword ptr [rsp+496], rcx
+mov rcx, qword ptr [rsp+504]
+adc rcx, r11
+mov qword ptr [rsp+504], rcx
+mov rdx, qword ptr [r14+256]
+mulx r11, rax, rdx
+mov rcx, qword ptr [rsp+512]
+adc rcx, rax
+mov qword ptr [rsp+512], rcx
+mov rcx, qword ptr [rsp+520]
+adc rcx, r11
+mov qword ptr [rsp+520], rcx
+mov rbx, rsp
+mov r8d, 33
+.Lsq33_redc:
+mov rdx, qword ptr [rbx]
+imul rdx, r13
+xor eax, eax
+xor r9d, r9d
+mulx r11, rax, qword ptr [r12+0]
+adox rax, r9
+adcx rax, qword ptr [rbx+0]
+mulx r9, rax, qword ptr [r12+8]
+adox rax, r11
+adcx rax, qword ptr [rbx+8]
+mov qword ptr [rbx+8], rax
+mulx r11, rax, qword ptr [r12+16]
+adox rax, r9
+adcx rax, qword ptr [rbx+16]
+mov qword ptr [rbx+16], rax
+mulx r9, rax, qword ptr [r12+24]
+adox rax, r11
+adcx rax, qword ptr [rbx+24]
+mov qword ptr [rbx+24], rax
+mulx r11, rax, qword ptr [r12+32]
+adox rax, r9
+adcx rax, qword ptr [rbx+32]
+mov qword ptr [rbx+32], rax
+mulx r9, rax, qword ptr [r12+40]
+adox rax, r11
+adcx rax, qword ptr [rbx+40]
+mov qword ptr [rbx+40], rax
+mulx r11, rax, qword ptr [r12+48]
+adox rax, r9
+adcx rax, qword ptr [rbx+48]
+mov qword ptr [rbx+48], rax
+mulx r9, rax, qword ptr [r12+56]
+adox rax, r11
+adcx rax, qword ptr [rbx+56]
+mov qword ptr [rbx+56], rax
+mulx r11, rax, qword ptr [r12+64]
+adox rax, r9
+adcx rax, qword ptr [rbx+64]
+mov qword ptr [rbx+64], rax
+mulx r9, rax, qword ptr [r12+72]
+adox rax, r11
+adcx rax, qword ptr [rbx+72]
+mov qword ptr [rbx+72], rax
+mulx r11, rax, qword ptr [r12+80]
+adox rax, r9
+adcx rax, qword ptr [rbx+80]
+mov qword ptr [rbx+80], rax
+mulx r9, rax, qword ptr [r12+88]
+adox rax, r11
+adcx rax, qword ptr [rbx+88]
+mov qword ptr [rbx+88], rax
+mulx r11, rax, qword ptr [r12+96]
+adox rax, r9
+adcx rax, qword ptr [rbx+96]
+mov qword ptr [rbx+96], rax
+mulx r9, rax, qword ptr [r12+104]
+adox rax, r11
+adcx rax, qword ptr [rbx+104]
+mov qword ptr [rbx+104], rax
+mulx r11, rax, qword ptr [r12+112]
+adox rax, r9
+adcx rax, qword ptr [rbx+112]
+mov qword ptr [rbx+112], rax
+mulx r9, rax, qword ptr [r12+120]
+adox rax, r11
+adcx rax, qword ptr [rbx+120]
+mov qword ptr [rbx+120], rax
+mulx r11, rax, qword ptr [r12+128]
+adox rax, r9
+adcx rax, qword ptr [rbx+128]
+mov qword ptr [rbx+128], rax
+mulx r9, rax, qword ptr [r12+136]
+adox rax, r11
+adcx rax, qword ptr [rbx+136]
+mov qword ptr [rbx+136], rax
+mulx r11, rax, qword ptr [r12+144]
+adox rax, r9
+adcx rax, qword ptr [rbx+144]
+mov qword ptr [rbx+144], rax
+mulx r9, rax, qword ptr [r12+152]
+adox rax, r11
+adcx rax, qword ptr [rbx+152]
+mov qword ptr [rbx+152], rax
+mulx r11, rax, qword ptr [r12+160]
+adox rax, r9
+adcx rax, qword ptr [rbx+160]
+mov qword ptr [rbx+160], rax
+mulx r9, rax, qword ptr [r12+168]
+adox rax, r11
+adcx rax, qword ptr [rbx+168]
+mov qword ptr [rbx+168], rax
+mulx r11, rax, qword ptr [r12+176]
+adox rax, r9
+adcx rax, qword ptr [rbx+176]
+mov qword ptr [rbx+176], rax
+mulx r9, rax, qword ptr [r12+184]
+adox rax, r11
+adcx rax, qword ptr [rbx+184]
+mov qword ptr [rbx+184], rax
+mulx r11, rax, qword ptr [r12+192]
+adox rax, r9
+adcx rax, qword ptr [rbx+192]
+mov qword ptr [rbx+192], rax
+mulx r9, rax, qword ptr [r12+200]
+adox rax, r11
+adcx rax, qword ptr [rbx+200]
+mov qword ptr [rbx+200], rax
+mulx r11, rax, qword ptr [r12+208]
+adox rax, r9
+adcx rax, qword ptr [rbx+208]
+mov qword ptr [rbx+208], rax
+mulx r9, rax, qword ptr [r12+216]
+adox rax, r11
+adcx rax, qword ptr [rbx+216]
+mov qword ptr [rbx+216], rax
+mulx r11, rax, qword ptr [r12+224]
+adox rax, r9
+adcx rax, qword ptr [rbx+224]
+mov qword ptr [rbx+224], rax
+mulx r9, rax, qword ptr [r12+232]
+adox rax, r11
+adcx rax, qword ptr [rbx+232]
+mov qword ptr [rbx+232], rax
+mulx r11, rax, qword ptr [r12+240]
+adox rax, r9
+adcx rax, qword ptr [rbx+240]
+mov qword ptr [rbx+240], rax
+mulx r9, rax, qword ptr [r12+248]
+adox rax, r11
+adcx rax, qword ptr [rbx+248]
+mov qword ptr [rbx+248], rax
+mulx r11, rax, qword ptr [r12+256]
+adox rax, r9
+adcx rax, qword ptr [rbx+256]
+mov qword ptr [rbx+256], rax
+mov rax, r11
+adcx rax, rdi
+adox rax, rdi
+add qword ptr [rbx+264], rax
+adc qword ptr [rbx+272], 0
+jnc .Lsq33_redc_next
+lea rsi, [rbx+280]
+.Lsq33_redc_prop:
+adc qword ptr [rsi], 0
+jnc .Lsq33_redc_next
+lea rsi, [rsi+8]
+jmp .Lsq33_redc_prop
+.Lsq33_redc_next:
+add rbx, 8
+dec r8d
+jnz .Lsq33_redc
+mov rax, qword ptr [rsp+528]
+test rax, rax
+jne .Lsq33_sub
+mov ecx, 32
+.Lsq33_cmp:
+mov rax, qword ptr [rsp+264+rcx*8]
+mov rdx, qword ptr [r12+rcx*8]
+cmp rax, rdx
+ja .Lsq33_sub
+jb .Lsq33_done
+dec ecx
+jns .Lsq33_cmp
+.Lsq33_sub:
+clc
+mov ecx, 33
+lea rdi, [rsp+264]
+mov rsi, r12
+.Lsq33_subloop:
+mov rax, qword ptr [rdi]
+sbb rax, qword ptr [rsi]
+mov qword ptr [rdi], rax
+lea rdi, [rdi+8]
+lea rsi, [rsi+8]
+dec ecx
+jnz .Lsq33_subloop
+.Lsq33_done:
+xor ecx, ecx
+.Lsq33_copy:
+mov rax, qword ptr [rsp+264+rcx*8]
+mov qword ptr [r15+rcx*8], rax
+inc rcx
+cmp rcx, 33
+jb .Lsq33_copy
+add rsp, 544
+pop r15
+pop r14
+pop r13
+pop r12
+pop rsi
+pop rdi
+pop rbp
+pop rbx
+ret
 .att_syntax prefix
 )XM");
 extern "C" void gjbin_montmul4u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
 extern "C" void gjbin_montmul8u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
 extern "C" void gjbin_montmul32u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
+extern "C" void gjbin_montmul33u(const u64 *mod, u64 n0, const u64 *a, const u64 *b, u64 *out);
 extern "C" void gjbin_montsqr4u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
 extern "C" void gjbin_montsqr8u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
 extern "C" void gjbin_montsqr16u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
 extern "C" void gjbin_montsqr32u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
+extern "C" void gjbin_montsqr33u(const u64 *mod, u64 n0, const u64 *a, u64 *out);
 #endif
 // GJBIN_NT_MONT_ASM_END
 
@@ -29374,7 +34979,7 @@ extern "C" void gjbin_montsqr32u(const u64 *mod, u64 n0, const u64 *a, u64 *out)
 
 #endif
 
-// 16 limb (1024-bit) ר�� CIOS��������չ��
+// 16 limb (1024-bit) 专用 CIOS，展开优化
 template<int N>
 inline void montMulCIOS(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out) {
     u64 t[N + 2];
@@ -29429,7 +35034,7 @@ inline void montMulCIOS(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out
     for (int i = 0; i < N; i++) out[i] = t[i];
 }
 
-// 16-limb �Գ�ƽ�� + SOS Montgomery Լ�� (a == b ʱʹ��)
+// 16-limb 对称平方 + SOS Montgomery 约减 (a == b 时使用)
 inline void montSqr16(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 prod[2 * 16 + 2];
@@ -29510,7 +35115,7 @@ inline void montSqr16(const MontCtx &ctx, const u64 *a, u64 *out) {
     for (int i = 0; i < N; i++) out[i] = prod[N + i];
 }
 
-// 16-limb �Գ�ƽ�� + SOS Montgomery Լ����ʽ������ + ���巭�� + �Խ���ƽ����
+// 16-limb 对称平方 + SOS Montgomery 约减公式、进位翻转 + 对角线平方汇总
 inline void montSqr16b(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 p[2 * N + 2];
@@ -29599,10 +35204,15 @@ inline void montMulRaw(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out,
         if (n == 4)  { gjbin_montmul4u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
         if (n == 8)  { gjbin_montmul8u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
         if (n == 32) { gjbin_montmul32u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
+        if (n == 33) { gjbin_montmul33u(ctx.mod.data(), ctx.n0inv, a, b, out); return; }
     }
 #endif
     if (n == 16) {
         montMulCIOS<16>(ctx, a, b, out);
+        return;
+    }
+    if (n == 33) {
+        montMulCIOS<33>(ctx, a, b, out);
         return;
     }
     const u64 *mod = ctx.mod.data();
@@ -29719,17 +35329,17 @@ inline void montReduceRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) 
     for (int i = 0; i < n; i++) out[i] = tmp[n + i];
 }
 
-// �� BigInt ȡ mod n �� limb ���̶�����
+// 对 BigInt 取 mod n 的 limb（固定长度）
 inline void toLimbsN(const BigInt &x, u64 *out, int n) {
     for (int i = 0; i < n; i++) out[i] = (size_t)i < x.d.size() ? x.d[(size_t)i] : 0;
 }
 
-// 16 limb ר����ƽ�����ԳƳ˷���120+16 mulq��+ ���� REDC��256 mulq��= 392 mulq
+// 16 limb 专用平方：对称乘法（120+16 mulq）+ 约减 REDC（256 mulq）= 392 mulq
 inline void montSqr16sos(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 t[36];
     for (int i = 0; i < 36; i++) t[i] = 0;
-    for (int i = 0; i < N; i++) {                       // �����ǣ������Խǣ�
+    for (int i = 0; i < N; i++) {                       // 累加非对角，避免重复
         u64 ai = a[i];
         u64 carry = 0;
         for (int j = i + 1; j < N; j++) {
@@ -29745,13 +35355,13 @@ inline void montSqr16sos(const MontCtx &ctx, const u64 *a, u64 *out) {
             k++;
         }
     }
-    u64 sh = 0;                                         // ����� 2
+    u64 sh = 0;                                         // 进位差 2
     for (int i = 0; i < 2 * N; i++) {
         u64 v = t[i];
         t[i] = (v << 1) | sh;
         sh = v >> 63;
     }
-    for (int i = 0; i < N; i++) {                       // �ӶԽ��� a[i]^2
+    for (int i = 0; i < N; i++) {                       // 加上对角项 a[i]^2
         u128 p = (u128)a[i] * a[i];
         u128 u = (u128)t[2 * i] + (u64)p;
         t[2 * i] = (u64)u;
@@ -29819,6 +35429,7 @@ inline void montSqrRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) {
         if (n == 4)  { gjbin_montsqr4u(ctx.mod.data(), ctx.n0inv, a, out); return; }
         if (n == 8)  { gjbin_montsqr8u(ctx.mod.data(), ctx.n0inv, a, out); return; }
         if (n == 32) { gjbin_montsqr32u(ctx.mod.data(), ctx.n0inv, a, out); return; }
+        if (n == 33) { gjbin_montsqr33u(ctx.mod.data(), ctx.n0inv, a, out); return; }
     }
 #endif
     if (ctx.n == 16) {
@@ -29828,7 +35439,7 @@ inline void montSqrRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) {
     montMulRaw(ctx, a, a, out, tmp);
 }
 
-// ����ģ��ģ��, ���� Montgomery ���� (���� n)
+// 偶数模数模幂, 先用 Montgomery 处理 (奇数 n)
 inline GjVec powModMontVec(const BigInt &base, const BigInt &exp,
                                       const MontCtx &ctx, const BigInt &m) {
     const int n = ctx.n;
@@ -30023,6 +35634,29 @@ inline u64 powModU64(u64 a, u64 e, u64 m) {
     return r;
 }
 
+struct GjPowMontCacheSlot { MontCtx ctx; BigInt m; bool has = false; };
+struct GjPowMontCacheRing {
+    static constexpr int SLOTS = 4;
+    GjPowMontCacheSlot slots[SLOTS];
+    int next = 0;
+};
+inline GjPowMontCacheRing &gjPowMontCache() {
+    static GjTlsSlot<GjPowMontCacheRing> slot;
+    return slot.get();
+}
+inline MontCtx &gjPowMontCtx(const BigInt &m) {
+    GjPowMontCacheRing &ring = gjPowMontCache();
+    for (int s = 0; s < GjPowMontCacheRing::SLOTS; s++)
+        if (ring.slots[s].has && cmpAbs(ring.slots[s].m, m) == 0)
+            return ring.slots[s].ctx;
+    GjPowMontCacheSlot &hit = ring.slots[ring.next];
+    ring.next = (ring.next + 1) % GjPowMontCacheRing::SLOTS;
+    hit.ctx.init(m);
+    hit.m = m;
+    hit.has = true;
+    return hit.ctx;
+}
+
 inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
     if (m.isZero()) throw std::runtime_error("GJBIN: modulus is zero");
     if (m.neg) throw std::invalid_argument("GJBIN: negative modulus");
@@ -30036,19 +35670,11 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         return BigInt(powModU64(ub, ue, um));
     }
     if (m.isOdd()) {
-        // ͬһģ����������ʱ���� Montgomery Ԥ���㣨mod / n0inv / R / R2����
-        // ����ÿ���������� 2^(128n) mod m �Ĵ������
-        static thread_local MontCtx cachedCtx;
-        static thread_local BigInt cachedM;
-        static thread_local bool hasCache = false;
-        if (!hasCache || cmpAbs(cachedM, m) != 0) {
-            cachedCtx.init(m);
-            cachedM = m;
-            hasCache = true;
-        }
-        return powModWithCtx(base, exp, cachedCtx, m);
+        // Montgomery precomputation reused for repeated calls with the same modulus;
+        // 4-slot ring keyed by modulus; TLS per-thread, covers a few alternating moduli.
+        return powModWithCtx(base, exp, gjPowMontCtx(m), m);
     }
-    // ż��ģ��: ��� 2^k * odd���ֱ���� CRT
+    // 偶数模数: 拆成 2^k * odd，分别处理再 CRT
     u64 k = m.ctz();
     BigInt odd = m;
     odd.shrBitsInPlace((size_t)k);
@@ -30059,10 +35685,10 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         ctx.init(odd);
         rOdd = powModWithCtx(base, exp, ctx, odd);
     }
-    // mod 2^k: base/exp; �õ�λ�ضϳ�
+    // mod 2^k: base/exp; 取低位截断
     if (k == 0) return rOdd;
     if (k >= 64) {
-        // ͨ�ö�����ƽ����, ģ 2^k (ֻ������ k λ)
+        // 通用二分平方乘, 模 2^k (只保留低 k 位)
         BigInt bm = modPos(base, m);
         BigInt res(1ULL);
         size_t ebits = exp.bitLength();
@@ -30080,7 +35706,7 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         }
         BigInt mod2k(1ULL); mod2k.shlBitsInPlace((size_t)k);
         BigInt r2k = modPos(res, mod2k);
-        // CRT: x �� rOdd (mod odd), x �� r2k (mod 2^k)
+        // CRT: x ≡ rOdd (mod odd), x ≡ r2k (mod 2^k)
         BigInt inv, tmp;
         // inv = odd^{-1} mod 2^k
         if (k == 64) {
@@ -30089,9 +35715,9 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
             for (int it = 0; it < 6; it++) x *= 2ULL - od * x;
             inv = BigInt(x);
         } else {
-            // ��ţ�ٵ������������; odd Ϊ����
+            // 由逆元算出另一项系数; odd 为奇数
             BigInt modpow2(1ULL); modpow2.shlBitsInPlace((size_t)k);
-            // ��: modInverse ��żģ��ݹ�; ��������ţ���� BigInt ��
+            // 注: modInverse 对偶数模递归; 如果参数不是奇数 BigInt 会失败
             BigInt x(1ULL);
             int iter = 1;
             while (iter < (int)k) {
@@ -30164,15 +35790,7 @@ inline void powModTo(BigInt &out, const BigInt &base, const BigInt &exp, const B
         return;
     }
     if (m.isOdd()) {
-        static thread_local MontCtx cachedCtx;
-        static thread_local BigInt cachedM;
-        static thread_local bool hasCache = false;
-        if (!hasCache || cmpAbs(cachedM, m) != 0) {
-            cachedCtx.init(m);
-            cachedM = m;
-            hasCache = true;
-        }
-        powModWithCtxTo(out, base, exp, cachedCtx, m);
+        powModWithCtxTo(out, base, exp, gjPowMontCtx(m), m);
         return;
     }
     BigInt tmp = powMod(base, exp, m);
@@ -30184,9 +35802,9 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m, con
 }
 
 // ------------------------------------------------------------
-//  �����־��̳߳� (���� for: fn(tid, nt))
+//  并行分治线程池 (任务 fn(tid, nt))
 // ------------------------------------------------------------
-inline bool &inPoolFlag() { static thread_local bool v = false; return v; }
+inline bool &inPoolFlag() { static GjTlsSlot<bool> slot; return slot.get(); }
 
 class WorkerPool {
 public:
@@ -30201,11 +35819,9 @@ public:
     bool stop;
 
     WorkerPool() : job(nullptr), nt(1), pending(0), gen(0), stop(false) {
-        unsigned hc = std::thread::hardware_concurrency();
-        int n = (int)hc;
-        if (n < 1) n = 1;
+        int n = gjThreadTarget();
         if (n > 16) n = 16;
-        // һ�������̳߳е�, �����ⴴ��ȫ��
+        // 一个任务一个线程处理, 避免创建全部
         for (int t = 1; t < n; t++) ws.emplace_back([this, t]() { workerLoop(t); });
     }
     ~WorkerPool() {
@@ -30244,7 +35860,7 @@ public:
         std::lock_guard<std::mutex> runLk(runMu);
         int maxw = (int)ws.size() + 1;
         int waves = (total + maxw - 1) / maxw;
-        int n = (total + waves - 1) / waves; // ���ȷ�̯�����ⳬ�̹߳�������
+        int n = (total + waves - 1) / waves; // 按波次均摊任务，避免线程过多争抢
         if (n > maxw) n = maxw;
         if (n < 1) n = 1;
         {
@@ -30273,7 +35889,7 @@ inline void parallelFor(int total, const std::function<void(int, int)> &f) {
 }
 
 // ------------------------------------------------------------
-//  �����ж� / ��������
+//  素数判定 / 素因数分解
 // ------------------------------------------------------------
 inline const std::vector<unsigned> &smallTrialPrimes() {
     static std::vector<unsigned> sp;
@@ -30308,7 +35924,7 @@ inline bool mrPassOne(const MontCtx &ctx, const BigInt &n, const BigInt &d, int 
     return false;
 }
 
-// ---------- BPSW ǿ Lucas ������n Ϊ������ > С��������Χ�� ----------
+// ---------- BPSW 强 Lucas 素数测试 (n 为奇数且大于小素数范围) ----------
 inline int jacobiU64(u64 a, u64 n) {
     int res = 1;
     a %= n;
@@ -30485,7 +36101,7 @@ inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     const bool qOne = (Q == 1);
     const bool qNegOne = (Q == -1);
     const bool qTrivial = qOne || qNegOne;
-    int qSign = 1; // Q==-1 ʱ��ǰ Q^k �ķ���
+    int qSign = 1; // Q==-1 时用当前 Q^k 的符号
     GjVec U((size_t)nn, 0), V = ctx.oneM, Qk = ctx.oneM;
     V = twoM;
     GjVec U2((size_t)nn, 0), V2((size_t)nn, 0), Qk2((size_t)nn, 0);
@@ -30540,14 +36156,14 @@ inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     return false;
 }
 
-// С�����Գ�: �����������ĳ˻� P ѹ��һ�� u64��ÿ��ֻ��һ�� n mod P��
-// �ټ�������Ƿ�������һ�������������������ȡģ�������Լ 15-20 �δ���ȡģ��
+// 小素数试除: 用若干素数的乘积 P 压在一个 u64，每轮只需一次 n mod P，
+// 再检查余数是否被其中一个素数整除；比逐个取模快约 15-20 次迭代。
 inline bool hasSmallPrimeFactor(const BigInt &n) {
     const std::vector<unsigned> &sp = smallTrialPrimes();
-    // �Գ�ֻ���� 2000������ 2000 ���ϵ��������� nextPrime ��ɸ��ʹ�á�
+    // 试除只到 2000 以下；2000 以上的素数由 nextPrime 的筛法使用。
     size_t iEnd = 1;
     while (iEnd < sp.size() && sp[iEnd] <= 2000u) iEnd++;
-    size_t i = 1; // ���� 2������ǰ����ż
+    size_t i = 1; // 从 2 开始，跳过偶数
     while (i < iEnd) {
         u64 P = 1;
         size_t j = i;
@@ -30566,11 +36182,11 @@ inline bool hasSmallPrimeFactor(const BigInt &n) {
     return false;
 }
 
-// �� c+2k (k=0..B-1) ��С����ɸ��bad[k]!=0 ��ʾ��С�����ӡ�
+// 对 c+2k (k=0..B-1) 做小素数筛，bad[k]!=0 表示有小素数因子。
 inline void sieveSmallPrimeOffsets(const BigInt &c, const std::vector<unsigned> &sp,
                                    int B, unsigned char *bad) {
     std::memset(bad, 0, (size_t)B);
-    size_t i = 1; // ���� 2����ѡ��Ϊ����
+    size_t i = 1; // 跳过 2，从奇数开始
     while (i < sp.size()) {
         u64 P = 1;
         size_t j = i;
@@ -30633,7 +36249,7 @@ inline bool isProbablePrime(const BigInt &nIn, int rounds = 25) {
     int s = (int)tz;
     BigInt d = nm1; d.shrBitsInPlace((size_t)s);
 
-    // BPSW��base-2 MR + ǿ Lucas����ף�rounds>24 ʱ�ٲ� rounds-24 �� MR���� GMP ����һ��
+    // BPSW：base-2 MR + 强 Lucas；轮数 rounds>24 时再补 rounds-24 轮 MR（与 GMP 一致）
     int extra = rounds > 24 ? rounds - 24 : 0;
     const unsigned extra_b[] = {3,5,7,11,13,17,19,23,29,31,37};
     std::vector<BigInt> bases;
@@ -30667,14 +36283,14 @@ inline bool isProbablePrime(const BigInt &nIn, int rounds = 25) {
             borrow = b1 | b2;
         }
         if (borrow) {
-            // oneM==0 ������; ������ Montgomery ת�� nm1
+            // oneM==0 表示 n 为合数; 否则做 Montgomery 转换 nm1
             GjVec tmp((size_t)(2 * nn + 8), 0), nm((size_t)nn, 0);
             toLimbsN(nm1, nm.data(), nn);
             montMulRaw(ctx, nm.data(), ctx.R2.data(), negOneM.data(), tmp.data());
         }
     }
     int nMR = (int)bases.size();
-    // С/�й�ģ���и���: �̳߳�һ�ο��ɷ�Լ 60-85us��Զ���� 256/512/1024 λ���ֿ�����
+    // 小/中规模批量判定: 线程池一次可覆盖约 60-85us，适合 256/512/1024 位分块批量。
     if (n.d.size() < 64) {
         for (int i = 0; i < nMR; i++) {
             if (!mrPassOne(ctx, n, d, s, bases[(size_t)i], negOneM)) return false;
@@ -30701,7 +36317,7 @@ inline BigInt nextPrime(const BigInt &nIn) {
     if (n.d.empty() || (n.d.size() == 1 && n.d[0] < 2)) return BigInt(2ULL);
     BigInt c = addSmall(n, 1);
     if (c.isEven()) c = addSmall(c, 1);
-    // ��ѡС��С����������ʱ������ɸ������Ѻ�ѡ��������ɸ������ֱ������ԡ�
+    // 对每个候选小素数/素数，先用筛法筛掉候选，避免大量重复试除。
     if (c.d.size() <= 1 && c.d[0] <= 5000ULL) {
         while (!isProbablePrime(c, 20)) c = addSmall(c, 2);
         return c;
@@ -30793,7 +36409,7 @@ inline BigInt nextPrime(const BigInt &nIn) {
     }
 }
 
-// ���ݱ���
+// 筛选表
 inline BigInt PowMod(const BigInt &a, const BigInt &e, const BigInt &m) {
     return powMod(a, e, m);
 }
@@ -30811,23 +36427,23 @@ inline BigInt NextPrime(const BigInt &n) { return nextPrime(n); }
 
 
 // ============================================================
-//  ����ʽ��ֵ  Eval / EvalStr / EvalFrac
+//  表达式求值  Eval / EvalStr / EvalFrac
 // ------------------------------------------------------------
-//  Eval("2^100 * 3! - gcd(12,18)")   -> BigInt  (�������������, �������쳣)
-//  EvalStr("(2^100 + 1) / 3")        -> string  (С��, Ĭ�� 50 λ, �������� "ERR: ...")
-//  EvalFrac("1/3 + 1/6")             -> "1/2"   (����ԭ��, ��������)
+//  Eval("2^100 * 3! - gcd(12,18)")   -> BigInt  (支持全部运算符, 失败抛异常)
+//  EvalStr("(2^100 + 1) / 3")        -> string  (小数, 默认 50 位, 失败返回 "ERR: ...")
+//  EvalFrac("1/3 + 1/6")             -> "1/2"   (分数化简, 失败抛异常)
 //
-//  �﷨ (�ɵ͵���):
+//  语法 (由低到高):
 //    expr    := add
 //    add     := mul (('+'|'-') mul)*
 //    mul     := unary (('*'|'/'|'%') unary)*
 //    unary   := ('+'|'-') unary | power
-//    power   := postfix (('^'|'**') unary)?     �ҽ��: 2^3^2 = 2^9
+//    power   := postfix (('^'|'**') unary)?     右结合: 2^3^2 = 2^9
 //    postfix := primary ('!' | '!!')*
-//    primary := ���� | ����(...) | '(' expr ')'
-//  ����: ʮ���Ʋ���λ; 0x ʮ������ / 0b ������ / 0o �˽���; �м�ɲ� '_'
-//  ����: gcd lcm pow fac comb isqrt sqrt abs min max mod div powmod isprime digits
-//  ����: div ����ض�, % ���������汻����; ȫ�Ƿ����Զ���һΪ ASCII
+//    primary := 数字 | 函数(...) | '(' expr ')'
+//  数字: 十进制可带下划线; 0x 十六进制 / 0b 二进制 / 0o 八进制; 中间可带 '_'
+//  函数: gcd lcm pow fac comb isqrt sqrt abs min max mod div powmod isprime digits
+//  运算符: div 整数除法, % 取余（与除法同优先级）; 全部大小写不敏感，统一为 ASCII
 // ============================================================
 namespace expr {
 
@@ -30902,7 +36518,7 @@ inline bool ratIsInt(const Rat &a) { return a.d.isOne(); }
 inline int ratCmp(const Rat &a, const Rat &b) { return cmp(mul(a.n, b.d), mul(b.n, a.d)); }
 
 inline Rat ratMod(const Rat &a, const Rat &b) {
-    if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("GJBIN Eval: % ֻ��������Ч");
+    if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("GJBIN Eval: % 只接受整数取余");
     if (b.n.isZero()) throw std::runtime_error("GJBIN Eval: division by zero");
     BigInt q, rr; divmod(a.n, b.n, q, rr);
     return ratInt(rr);
@@ -31021,9 +36637,9 @@ inline BigInt powU(const BigInt &b, u64 e) {
     }
     if (!b.isZero() && b.bitLength() > 1) {
         double est = (double)b.bitLength() * (double)e;
-        if (est > 6.0e7) throw std::runtime_error("GJBIN Eval: ���̫��");
+        if (est > 6.0e7) throw std::runtime_error("GJBIN Eval: 结果太大");
     }
-    // 2 ���ݣ��� -2^k����ֱ�ӹ��쵥����λ limb��2^1000000 ����������ƽ����
+    // 2 的幂（含 -2^k）可直接构造单个高位 limb；2^1000000 避免逐次平方乘
     if (b.d.size() == 1 && (b.d[0] & (b.d[0] - 1ULL)) == 0) {
         u64 bit = (u64)ctz64(b.d[0]);
         u64 total = bit * e;
@@ -31036,20 +36652,100 @@ inline BigInt powU(const BigInt &b, u64 e) {
         if (b.neg && (e & 1ULL)) r.neg = true;
         return r;
     }
-    // ���Ҷ������ݣ�ƽ��ռ��ͷ���˵���ֻ����λʱ������
-    // ����Ϊ�� limb ʱ�˻�Ϊ mulSmallInPlace��3^300000 ֻ��ƽ����
+    // 先提出基数中的 2 因子：b = 2^tz * odd，只需计算 odd^e，最后整体左移 tz*e 位。
+    // 例如 10^50000 化为 5^50000 << 50000，平方规模按位长约降到 0.57 倍。
     BigInt base = absVal(b);
+    size_t tz = 0;
+    for (size_t i = 0; i < base.d.size(); i++) {
+        u64 w = base.d[i];
+        if (w == 0) { tz += 64; continue; }
+        tz += (size_t)ctz64(w);
+        break;
+    }
+    if (tz) {
+        base.shrBitsInPlace(tz);
+        if (base.d.size() == 1 && base.d[0] == 1) {
+            u64 total = (u64)tz * e;
+            BigInt r;
+            size_t ws = (size_t)(total >> 6);
+            unsigned bs = (unsigned)(total & 63ULL);
+            r.d.resize(ws + 1);
+            std::memset(r.d.data(), 0, (ws + 1) * sizeof(u64));
+            r.d[ws] = 1ULL << bs;
+            if (b.neg && (e & 1ULL)) r.neg = true;
+            return r;
+        }
+    }
     bool smallBase = (base.d.size() == 1);
     u64 smallMul = smallBase ? base.d[0] : 0;
     int top = 63 - (int)clz64(e);
-    BigInt r = base;
-    for (int k = top - 1; k >= 0; k--) {
-        r = mul(r, r);
-        if ((e >> k) & 1ULL) {
-            if (smallBase) r.mulSmallInPlace(smallMul);
-            else r = mul(r, base);
+    int nbits = top + 1;
+    BigInt r;
+    // 滑动窗口只在能减少整乘次数时启用：先算二进制幂的整乘次数，再比较各窗口宽度的
+    // 预计算 + 窗口乘次数，否则退回二进制，避免高稀疏指数反被预计算拖慢。
+    int winW = 0;
+    if (!smallBase && nbits > 16) {
+        int binMul = __builtin_popcountll(e) - 1;
+        int bestCost = binMul;
+        for (int w = 3; w <= 6; w++) {
+            int nw = 0;
+            int i = top;
+            while (i >= 0) {
+                if (((e >> i) & 1ULL) == 0) { i--; continue; }
+                int l = i - w + 1;
+                if (l < 0) l = 0;
+                while (((e >> l) & 1ULL) == 0) l++;
+                nw++;
+                i = l - 1;
+            }
+            int cost = ((1 << (w - 1)) - 1) + (nw > 0 ? nw - 1 : 0);
+            if (cost < bestCost) { bestCost = cost; winW = w; }
         }
     }
+    if (smallBase || winW == 0) {
+        // 单 limb 基数走 mulSmallInPlace（O(n)），短指数或高稀疏指数直接二进制幂
+        r = base;
+        for (int k = top - 1; k >= 0; k--) {
+            r = mul(r, r);
+            if ((e >> k) & 1ULL) {
+                if (smallBase) r.mulSmallInPlace(smallMul);
+                else r = mul(r, base);
+            }
+        }
+    } else {
+        // 左到右滑动窗口：预计算 base^1, base^3, ...，把约一半比特的整乘换成更少次数。
+        int w = winW;
+        size_t no = (size_t)1 << (w - 1);
+        std::vector<BigInt> odd(no);
+        odd[0] = base;
+        if (no > 1) {
+            BigInt b2 = mul(base, base);
+            for (size_t i = 1; i < no; i++) odd[i] = mul(odd[i - 1], b2);
+        }
+        bool started = false;
+        int i = top;
+        while (i >= 0) {
+            if (((e >> i) & 1ULL) == 0) {
+                if (started) r = mul(r, r);
+                i--;
+                continue;
+            }
+            int l = i - w + 1;
+            if (l < 0) l = 0;
+            while (((e >> l) & 1ULL) == 0) l++;
+            int len = i - l + 1;
+            unsigned v = 0;
+            for (int j = i; j >= l; j--) v = (v << 1) | (unsigned)((e >> j) & 1ULL);
+            const BigInt &pw = odd[(v - 1u) >> 1];
+            if (!started) { r = pw; started = true; }
+            else {
+                for (int j = 0; j < len; j++) r = mul(r, r);
+                r = mul(r, pw);
+            }
+            i = l - 1;
+        }
+    }
+    if (tz) r.shlBitsInPlace((size_t)tz * (size_t)e);
     if (b.neg && (e & 1ULL)) r.neg = true;
     return r;
 }
@@ -31063,8 +36759,8 @@ inline void sqrtDivRaw(const u64 *A, size_t na, const u64 *B, size_t nb,
     while (!Bv.empty() && Bv.back() == 0) Bv.pop_back();
     gjdiv::divmodVecG(Av, Bv, Q, R);
 }
-// GMP dc_sqrtrem ˼·��np ָ�� 2n �� limb����� limb >= B/4����
-// �� floor(sqrt) д�� sp[0..n)�������� n limb д�� np[0..n)������������� limb��
+// GMP dc_sqrtrem 思路：np 指向 2n 个 limb，最高 limb >= B/4；
+// 求 floor(sqrt) 写入 sp[0..n)，余数 n limb 写入 np[0..n)，返回余数的高 limb。
 inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     if (n == 1) {
         u128 V = ((u128)np[1] << 64) | (u128)np[0];
@@ -31149,8 +36845,8 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     }
     return (u64)c;
 }
-// �����������汾������ƽ����ʱʡ�����һ�� l^2 ƽ����������
-// ���������� n����ʱ l = n/2 < h���ض���ֱ�Ӹ�����ȷ floor(sqrt)����
+// 按二进制版本（递归平方根时省去最后一个 l^2 平方运算）
+// 当输入不足 n 位时 l = n/2 < h，可直接递归求精确 floor(sqrt)。
 inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     size_t l = n / 2, h = n - l;
     u64 q = dcSqrtrem(sp + l, np + 2 * l, h);
@@ -31163,29 +36859,156 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     while (naA && np[l + naA - 1] == 0) naA--;
     while (nbB && sp[l + nbB - 1] == 0) nbB--;
     bool approxOk = false;
-    if (nbB > 48) approxOk = (nbB >= 3) && gjdiv::divVecApproxRaw(np + l, naA, sp + l, nbB, Qv);
+    bool haveRem = false;
+    u64 guard = 0;
+    if (nbB > 48) approxOk = (nbB >= 3) && gjdiv::divVecApproxRaw(np + l, naA, sp + l, nbB, Qv, &guard);
     if (approxOk) {
         qp = Qv.data(); qn = Qv.size();
     } else if (nbB <= GJBIN_BZ_BASE) {
         gjdiv::divmodRawBzG(np + l, n, sp + l, h, Qb, Rb);
         qp = Qb.p; qn = Qb.n;
+        for (size_t i = 0; i < h; i++) np[l + i] = (i < Rb.n) ? Rb.p[i] : 0;
+        haveRem = true;
     } else {
         GjVec Q2, R2;
         sqrtDivRaw(np + l, n, sp + l, h, Q2, R2);
         Qv.swap(Q2);
         qp = Qv.data(); qn = Qv.size();
+        for (size_t i = 0; i < h; i++) np[l + i] = (i < R2.size()) ? R2[i] : 0;
+        haveRem = true;
     }
     u64 ql = (qn > l) ? qp[l] : 0;
     u64 qtop = q + ql;
+    int c = qn ? (int)(qp[0] & 1ULL) : 0;
     for (size_t i = 0; i < l; i++) {
         u64 cur = (i < qn) ? qp[i] : 0;
         u64 nxt = (i + 1 < l && i + 1 < qn) ? qp[i + 1] : 0;
         sp[i] = (cur >> 1) | (nxt << 63);
     }
     sp[l - 1] |= (qtop & 1ULL) << 63;
+    u64 qcarry = qtop >> 1;
+    // 快速符号筛选：近似商路径不额外做大乘法求余，只用 guard 给出的余数区间
+    // 判断候选 S 是否已经满足 S^2 <= N；不确定或偏大时回落精确余数+平方校正。
+    if (approxOk && !haveRem && l >= 4 && qcarry == 0 &&
+        guard >= 32 && guard <= ~0ULL - 64) {
+        const u64 MARGIN = 16;
+        static thread_local GjVec P1, P2;
+        P1.resize(h + 1);
+        P2.resize(h + 1);
+        auto mulScalarB = [&](u64 gv, GjVec &out) {
+            u64 cy = 0;
+            for (size_t i = 0; i < h; i++) {
+                u128 t = (u128)sp[l + i] * gv + cy;
+                out[i] = (u64)t;
+                cy = (u64)(t >> 64);
+            }
+            out[h] = cy;
+            // 原地化成 (b*B + Rex 区间端点)：S = (P >> 1) + c*B
+            cy = 0;
+            for (size_t i = 0; i < h; i++) {
+                u128 v = (u128)out[i + 1] + (c ? (u128)sp[l + i] : (u128)0) + cy;
+                out[i] = (u64)v;
+                cy = (u64)(v >> 64);
+            }
+            out[h] = cy;
+        };
+        mulScalarB(guard - MARGIN, P1);
+        mulScalarB(guard + MARGIN + 1, P2);
+        u64 tlo = sp[l - 2], thi = sp[l - 1];
+        u64 lo1 = tlo + 1, hi1 = thi + (lo1 == 0 ? 1 : 0);
+        if (!(thi == ~0ULL && lo1 == 0)) {
+            u64 sqLo[4], sqUp[4];
+            auto sq128 = [](u64 lo, u64 hi, u64 p[4]) {
+                p[0] = p[1] = p[2] = p[3] = 0;
+                auto addAt = [&](int idx, u64 v) {
+                    while (v && idx < 4) {
+                        u64 old = p[idx];
+                        p[idx] = old + v;
+                        v = (p[idx] < old) ? 1 : 0;
+                        idx++;
+                    }
+                };
+                u128 t0 = (u128)lo * lo;
+                addAt(0, (u64)t0); addAt(1, (u64)(t0 >> 64));
+                u128 t1 = (u128)lo * hi;
+                addAt(1, (u64)t1); addAt(2, (u64)(t1 >> 64));
+                addAt(1, (u64)t1); addAt(2, (u64)(t1 >> 64));
+                u128 t2 = (u128)hi * hi;
+                addAt(2, (u64)t2); addAt(3, (u64)(t2 >> 64));
+            };
+            sq128(tlo, thi, sqLo);
+            sq128(lo1, hi1, sqUp);
+            size_t off = 2 * l - 4;
+            // 只从最高 limb 向下比较到 l（其下只有 np 低位，只会往正方向加，不影响 >/< 判定）
+            auto cmpTop = [&](const GjVec &P, const u64 *sq) -> int {
+                for (size_t pos = n;; pos--) {
+                    u64 x = P[pos - l];
+                    u64 y = (pos >= off && pos < off + 4) ? sq[pos - off] : 0;
+                    if (x != y) return x > y ? 1 : -1;
+                    if (pos == l) break;
+                }
+                return 0;
+            };
+            int cm = cmpTop(P1, sqUp);
+            if (cm >= 0) return;
+        }
+    }
+    q = qcarry;
+    if (!haveRem) {
+        GjVec prod(n + 2, 0);
+        if (qn) gjmul::mulKara(qp, qn, sp + l, h, prod.data());
+        gjbin_sub_n(np + l, np + l, prod.data(), n);
+        for (size_t i = h; i < n; i++) np[l + i] = 0;
+    }
+    if (c) c = (int)gjbin_add_n(np + l, np + l, sp + l, h);
+    gjmul::sqrKara(sp, l, np + n);
+    u64 br = gjbin_sub_n(np, np, np + n, 2 * l);
+    u64 b = q + br;
+    if (l == h) {
+        c -= (int)b;
+    } else {
+        u64 v = np[2 * l];
+        u64 nb = (v < b) ? 1 : 0;
+        np[2 * l] = v - b;
+        c -= (int)nb;
+    }
+    if (c < 0) {
+        u64 carry = 0;
+        if (q) {
+            u64 add = q;
+            for (size_t i = l; i < l + h && add; i++) {
+                u64 old = sp[i];
+                u64 v = old + add;
+                add = (v < old) ? 1 : 0;
+                sp[i] = v;
+            }
+            carry = add;
+        }
+        q = carry;
+        u64 cy = 0;
+        for (size_t i = 0; i < n; i++) {
+            u128 s = (u128)np[i] + ((u128)sp[i] << 1) + cy;
+            np[i] = (u64)s;
+            cy = (u64)(s >> 64);
+        }
+        c += (int)cy + (int)(2 * q);
+        u64 borrow = 1;
+        for (size_t i = 0; i < n && borrow; i++) {
+            u64 old = np[i];
+            np[i] = old - borrow;
+            borrow = (old < borrow) ? 1 : 0;
+        }
+        c -= (int)borrow;
+        u64 b2 = 1;
+        for (size_t i = 0; i < n && b2; i++) {
+            u64 old = sp[i];
+            sp[i] = old - b2;
+            b2 = (old < b2) ? 1 : 0;
+        }
+    }
 }
 inline BigInt isqrtBig(const BigInt &n) {
-    if (n.isNeg()) throw std::runtime_error("GJBIN Eval: �������ܿ�ƽ��");
+    if (n.isNeg()) throw std::runtime_error("GJBIN Eval: 负数不能开平方");
     if (n.isZero()) return BigInt();
     size_t nn = n.d.size();
     size_t tn = (nn + 1) / 2;
@@ -31209,7 +37032,7 @@ inline BigInt isqrtBig(const BigInt &n) {
     size_t k = off * 32 + c;
     if (k) {
         size_t ls = k / 64, bs = k % 64;
-        // ԭ�����ƣ�������д��Դ�±� >= Ŀ���±꣬��δ������
+        // 原地复制：从高位写到目标下标，源下标 >= 目标下标，尚未被覆盖
         for (size_t i = 0; i < tn; i++) {
             size_t src = i + ls;
             u64 lo = (src < tn) ? sp[src] : 0;
@@ -31226,17 +37049,17 @@ inline BigInt isqrtBig(const BigInt &n) {
 }
 
 inline Rat ratPow(const Rat &base, const Rat &e) {
-    if (!ratIsInt(e)) throw std::runtime_error("GJBIN Eval: ָ������������");
+    if (!ratIsInt(e)) throw std::runtime_error("GJBIN Eval: 指数必须是非负整数");
     bool negE = e.n.isNeg();
     BigInt ea = absVal(e.n);
-    if (ea.bitLength() > 24) throw std::runtime_error("GJBIN Eval: ָ��̫��");
+    if (ea.bitLength() > 24) throw std::runtime_error("GJBIN Eval: 指数太大");
     u64 k = ea.d.empty() ? 0 : ea.d[0];
-    if (k > 10000000ULL) throw std::runtime_error("GJBIN Eval: ָ��̫��");
+    if (k > 10000000ULL) throw std::runtime_error("GJBIN Eval: 指数太大");
     if (!negE && base.d.isOne()) return ratInt(powU(base.n, k));
     BigInt num = powU(base.n, k);
     BigInt den = powU(base.d, k);
     if (negE) {
-        if (num.isZero()) throw std::runtime_error("GJBIN Eval: 0 ����ȡ��ָ��");
+        if (num.isZero()) throw std::runtime_error("GJBIN Eval: 0 没有负指数");
         return ratMake(den, num);
     }
     return ratMake(num, den);
@@ -31489,8 +37312,10 @@ inline BigInt facSwingU(unsigned n) {
     if (n <= 4096U) return facSmallTable()[n];
     BigInt s = swingProdU(n);
     BigInt h = facSwingU(n / 2U);
-    BigInt sq = mul(h, h);
-    return mul(s, sq);
+    // 数学上等于 s * h^2；结合为 (s*h)*h 可避开末尾的大平方 + 严重不平衡乘法，
+    // 让两次乘法都落在 FFT 更高效的尺寸区间（s*h 为不平衡 FFT，(s*h)*h 为近平衡）。
+    BigInt sh = mul(s, h);
+    return mul(sh, h);
 }
 inline BigInt prodArithRec(u64 first, u64 step, size_t count) {
     if (count == 0) return BigInt(1ULL);
@@ -31603,7 +37428,7 @@ public:
     Rat run() {
         Rat v = parseAdd();
         skipWs();
-        if (i_ < s_.size()) fail("ʽ�����ж�����ַ�");
+        if (i_ < s_.size()) fail("表达式末尾有多余字符");
         return v;
     }
 private:
@@ -31619,7 +37444,7 @@ private:
         }
     }
     void fail(const std::string &msg) {
-        throw std::runtime_error("GJBIN Eval: " + msg + " (�� " + std::to_string((long long)i_ + 1) + " ���ַ���)");
+        throw std::runtime_error("GJBIN Eval: " + msg + " (第 " + std::to_string((long long)i_ + 1) + " 个字符处)");
     }
     static int digitVal(char c) {
         if (c >= '0' && c <= '9') return c - '0';
@@ -31672,17 +37497,17 @@ private:
             skipWs();
             if (i_ + 1 < s_.size() && s_[i_] == '!' && s_[i_ + 1] == '!') {
                 i_ += 2;
-                if (!ratIsInt(v) || v.n.isNeg()) fail("!! ֻ�ԷǸ�������Ч");
-                if (v.n.bitLength() > 24) fail("!! �Ĳ���̫��");
+                if (!ratIsInt(v) || v.n.isNeg()) fail("!! 只对非负整数有效");
+                if (v.n.bitLength() > 24) fail("!! 的参数太大");
                 u64 n = v.n.d.empty() ? 0 : v.n.d[0];
-                if (n > 20000ULL) fail("!! �Ĳ���̫��");
+                if (n > 20000ULL) fail("!! 的参数太大");
                 v = ratInt(doubleFacU(n));
             } else if (i_ < s_.size() && s_[i_] == '!') {
                 i_++;
-                if (!ratIsInt(v) || v.n.isNeg()) fail("! ֻ�ԷǸ�������Ч");
-                if (v.n.bitLength() > 24) fail("�׳˲���̫��");
+                if (!ratIsInt(v) || v.n.isNeg()) fail("! 只对非负整数有效");
+                if (v.n.bitLength() > 24) fail("阶乘参数太大");
                 u64 n = v.n.d.empty() ? 0 : v.n.d[0];
-                if (n > 20000ULL) fail("�׳˲���̫��");
+                if (n > 20000ULL) fail("阶乘参数太大");
                 v = ratInt(facU(n));
             } else break;
         }
@@ -31710,7 +37535,7 @@ private:
             any = true;
             i_++;
         }
-        if (!any) { i_ = st; fail("����д������"); }
+        if (!any) { i_ = st; fail("数字格式错误"); }
         if (base == 10 && i_ < s_.size() && s_[i_] == '.') {
             i_++;
             BigInt fr(0), pw(1ULL);
@@ -31727,27 +37552,27 @@ private:
                 any2 = true;
                 i_++;
             }
-            if (!any2) fail("С�������Ҫ������");
+            if (!any2) fail("小数点两边都需要数字");
             return ratMake(add(mul(v, pw), fr), pw);
         }
         return ratInt(v);
     }
     Rat parsePrimary() {
         skipWs();
-        if (i_ >= s_.size()) fail("ʽ�Ӳ�����");
+        if (i_ >= s_.size()) fail("表达式不完整");
         char c = s_[i_];
         if (c == '(' || c == '[' || c == '{') {
             char close = (c == '(') ? ')' : ((c == '[') ? ']' : '}');
             i_++;
             Rat v = parseAdd();
             skipWs();
-            if (i_ >= s_.size() || s_[i_] != close) fail("���Ų�ƥ��");
+            if (i_ >= s_.size() || s_[i_] != close) fail("括号不匹配");
             i_++;
             return v;
         }
         if ((c >= '0' && c <= '9') || c == '.') return parseNumber();
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') return parseCall();
-        fail("����ֻ��д���֡�����������");
+        fail("变量名只允许字母、数字和下划线");
         return Rat();
     }
     Rat parseCall() {
@@ -31760,7 +37585,7 @@ private:
             } else break;
         }
         skipWs();
-        if (i_ >= s_.size() || s_[i_] != '(') fail("���� " + name + " ����Ҫ��������");
+        if (i_ >= s_.size() || s_[i_] != '(') fail("函数 " + name + " 后面需要左括号");
         i_++;
         std::vector<Rat> args;
         skipWs();
@@ -31771,32 +37596,32 @@ private:
                 skipWs();
                 if (i_ < s_.size() && s_[i_] == ',') { i_++; continue; }
                 if (i_ < s_.size() && s_[i_] == ')') { i_++; break; }
-                fail("���������б�ûд��");
+                fail("函数参数列表没有写完");
             }
         }
         return callFunc(name, args);
     }
     BigInt wantInt(const Rat &v, const std::string &fn) {
-        if (!ratIsInt(v)) fail(fn + " �Ĳ�������������");
+        if (!ratIsInt(v)) fail(fn + " 的参数必须是整数");
         return v.n;
     }
     u64 wantSmall(const Rat &v, const std::string &fn) {
-        if (!ratIsInt(v)) fail(fn + " �Ĳ�������������");
+        if (!ratIsInt(v)) fail(fn + " 的参数必须是整数");
         const BigInt &x = v.n;
-        if (x.isNeg()) fail(fn + " �Ĳ���̫��");
-        if (x.d.size() > 1 || (!x.d.empty() && x.d[0] >= (1ULL << 24))) fail(fn + " �Ĳ���̫��");
+        if (x.isNeg()) fail(fn + " 的参数太大");
+        if (x.d.size() > 1 || (!x.d.empty() && x.d[0] >= (1ULL << 24))) fail(fn + " 的参数太大");
         return x.d.empty() ? 0ULL : x.d[0];
     }
     Rat callFunc(const std::string &name, const std::vector<Rat> &a) {
         if (name == "gcd" || name == "lcm" || name == "pow" || name == "powmod") {
-            if (a.size() != 2 && a.size() != 3) fail(name + " ��Ҫ 2 ���� 3 ������");
+            if (a.size() != 2 && a.size() != 3) fail(name + " 需要 2 个或 3 个参数");
         } else if (name == "min" || name == "max" || name == "mod" || name == "div" || name == "comb") {
-            if (a.size() != 2) fail(name + " ��Ҫ 2 ������");
+            if (a.size() != 2) fail(name + " 需要 2 个参数");
         } else if (name == "fac" || name == "isqrt" || name == "sqrt" || name == "abs" ||
                    name == "isprime" || name == "digits") {
-            if (a.size() != 1) fail(name + " ��Ҫ 1 ������");
+            if (a.size() != 1) fail(name + " 需要 1 个参数");
         } else {
-            fail("����ʶ���� " + name);
+            fail("未识别的函数 " + name);
         }
         if (name == "gcd") {
             BigInt g = gcd(wantInt(a[0], name), wantInt(a[1], name));
@@ -31811,26 +37636,26 @@ private:
         }
         if (name == "pow") return ratPow(a[0], a[1]);
         if (name == "powmod") {
-            if (a.size() != 3) fail("powmod ��Ҫ 3 ������");
+            if (a.size() != 3) fail("powmod 需要 3 个参数");
             BigInt b = wantInt(a[0], name), e = wantInt(a[1], name), m = wantInt(a[2], name);
-            if (e.isNeg()) fail("powmod ��ָ������Ϊ��");
-            if (m.isZero() || m.isNeg()) fail("powmod ��ģ����Ϊ��");
+            if (e.isNeg()) fail("powmod 的指数不能为负");
+            if (m.isZero() || m.isNeg()) fail("powmod 的模数不能为负");
             return ratInt(powMod(b, e, m));
         }
         if (name == "fac") {
             u64 n = wantSmall(a[0], name);
-            if (n > 20000ULL) fail("�׳˲���̫��");
+            if (n > 20000ULL) fail("阶乘参数太大");
             return ratInt(facU(n));
         }
         if (name == "comb") {
             u64 n = wantSmall(a[0], name), k = wantSmall(a[1], name);
-            if (n > 1000000ULL) fail("comb �Ĳ���̫��");
+            if (n > 1000000ULL) fail("comb 的参数太大");
             return ratInt(combU(n, k));
         }
         if (name == "isqrt") return ratInt(isqrtBig(wantInt(a[0], name)));
         if (name == "sqrt") {
             BigInt x = wantInt(a[0], name);
-            if (x.isNeg()) fail("sqrt �Ĳ�������Ϊ��");
+            if (x.isNeg()) fail("sqrt 的参数不能为负");
             BigInt r = isqrtBig(x);
             if (mul(r, r) == x) return ratInt(r);
             const int prec = maxDec_ > 0 ? maxDec_ : 25;
@@ -31844,7 +37669,7 @@ private:
         if (name == "mod") return ratMod(a[0], a[1]);
         if (name == "div") {
             BigInt x = wantInt(a[0], name), y = wantInt(a[1], name);
-            if (y.isZero()) fail("div �ĳ���Ϊ 0");
+            if (y.isZero()) fail("div 的除数不能为 0");
             BigInt q, rr; divmod(x, y, q, rr);
             return ratInt(q);
         }
@@ -31856,7 +37681,7 @@ private:
             BigInt x = absVal(wantInt(a[0], name));
             return ratInt(BigInt((u64)x.toDec().size()));
         }
-        fail("����ʶ���� " + name);
+        fail("未识别的函数 " + name);
         return Rat();
     }
 };
@@ -32035,7 +37860,7 @@ inline Rat smallQToRat(const SmallQ &q) {
 
 } // namespace expr
 
-// �������������, ������ std::runtime_error
+// 表达式求值接口，失败抛 std::runtime_error
 inline bool exprPlainAscii(const std::string &s) {
     for (size_t i = 0; i < s.size(); i++) if ((unsigned char)s[i] >= 0x80) return false;
     return true;
@@ -32048,12 +37873,12 @@ inline BigInt Eval(const std::string &expression) {
     expr::Parser p(*sp, 50);
     expr::Rat v = p.run();
     if (!expr::ratIsInt(v))
-        throw std::runtime_error("GJBIN Eval: �����������, �� EvalStr ȡС���� EvalFrac ȡ����");
+        throw std::runtime_error("GJBIN Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
     return std::move(v.n);
 }
 inline BigInt Eval(const char *expression) { return Eval(std::string(expression ? expression : "")); }
 
-// С����ʽ (Ĭ�� 50 λ), �������� "ERR: ..."
+// 小数形式 (默认 50 位), 失败返回 "ERR: ..."
 inline std::string EvalStr(const std::string &expression, int maxDec) {
     try {
         std::string norm;
@@ -32072,7 +37897,7 @@ inline std::string EvalStr(const std::string &expression, int maxDec) {
 inline std::string EvalStr(const std::string &expression) { return EvalStr(expression, 50); }
 inline std::string EvalStr(const char *expression) { return EvalStr(std::string(expression ? expression : ""), 50); }
 
-// ������ʽ: "3" �� "-1/2", ����������
+// 分数形式（"3" 或 "-1/2"），失败返回 "ERR: ..."
 inline std::string EvalFrac(const std::string &expression) {
     try {
         std::string norm;
@@ -32097,29 +37922,29 @@ inline std::string EvalFrac(const char *expression) {
 }
 
 // ============================================================
-//  GPU ���нӿڣ��� GJBIN_ENABLE_CUDA ���ƣ�Ĭ�ϲ����ã�
-//    �����ڣ�-DGJBIN_ENABLE_CUDA=1 ���� dashu_bin_cuda.cu һ�����/���ӡ�
-//    �����ڣ�Ĭ�Ϲرգ�Enabled() Ϊ false ʱ������ͨ���㶼�� CPU��
-//            Enable() �󣬹�ģ�ﵽ GJBIN_CUDA_MIN_LIMBS �ĳ�/ƽ���Ż�
-//            �Զ����� GPU��Disable() ��ʱ�ػ� CPU��
-//    ��ʽ��� Gpu::Mul / Gpu::MulBatch �����Զ�����Ӱ�죨ֻҪ�����ã���
+//  GPU 运行接口（受 GJBIN_ENABLE_CUDA 控制，默认不启用）
+//    编译期：-DGJBIN_ENABLE_CUDA=1 并把 dashu_bin_cuda.cu 一起编译/链接。
+//    运行时：默认关闭，Enabled() 为 false 时所有普通运算都走 CPU；
+//            Enable() 后，规模达到 GJBIN_CUDA_MIN_LIMBS 的乘/平方才会
+//            自动分流到 GPU；Disable() 实时切回 CPU。
+//    显式调用 Gpu::Mul / Gpu::MulBatch 不受自动开关影响（只要已启用）。
 // ============================================================
 #if GJBIN_ENABLE_CUDA
 namespace Gpu {
 
-// ��û�п��õ� NVIDIA �豸������ĳ�ʼ��һ�� CUDA��
+// 若没有可用的 NVIDIA 设备，不会初始化或占用 CUDA。
 inline bool Available() { return gjbin_cuda_probe() == 0; }
-// �Զ�������ǰ�Ƿ�����Ĭ�� false�����ú���ʱ������ GPU��
+// 自动分流当前是否启用，默认 false；调用后默认走 GPU。
 inline bool Enabled() { return gjbin_cuda_enabled() != 0; }
-// �ֶ�����
+// 手动开关
 inline void SetEnabled(bool on) { gjbin_cuda_set_enabled(on ? 1 : 0); gpu_detail::resetState(); }
 inline void Enable() { gjbin_cuda_set_enabled(1); gpu_detail::resetState(); }
 inline void Disable() { gjbin_cuda_set_enabled(0); gpu_detail::resetState(); }
 inline void ResetState() { gpu_detail::resetState(); }
-// �ͷű��߳�ռ���Դ棨���� + ��ת���ӱ������´��õ����Զ�������
+// 释放本线程占用的显存（上下文 + 旋转因子表），下次调用时自动重建
 inline void Release() { gjbin_cuda_release(); gpu_detail::resetState(); }
 
-// һ������ɶ����Կ���Ϣ��û�п��� GPU ʱ���� "GPU: none"
+// 统一查询设备与显卡信息；没有可用 GPU 时返回 "GPU: none"
 inline std::string Info() {
     char name[160] = {0};
     int sm = 0, ccM = 0, ccM2 = 0, thr = 0;
@@ -32132,7 +37957,7 @@ inline std::string Info() {
     return std::string(buf);
 }
 
-// ��ʽ GPU �˷����ɹ����� true ��д out�������ţ���ʧ�ܷ��� false���ɵ��÷����� CPU��
+// 正式 GPU 乘法：成功返回 true 并写 out（负数），失败返回 false，由调用方回退 CPU。
 inline bool Mul(const BigInt &a, const BigInt &b, BigInt &out) {
     if (!gpu_detail::deviceOk()) return false;
     bool square = (&a == &b);
@@ -32142,16 +37967,16 @@ inline bool Mul(const BigInt &a, const BigInt &b, BigInt &out) {
     out = r;
     return true;
 }
-// ��ʽ GPU �˷���ֵ���ذ棺ʧ���Զ����� CPU�������֤��ȷ��
+// 正式 GPU 乘法：返回值回退：失败自动回退 CPU，保证正确性。
 inline BigInt Mul(const BigInt &a, const BigInt &b) {
     BigInt r;
     if (Mul(a, b, r)) return r;
     return mul(a, b);
 }
 
-// һ���˷���out[i] = A[i] * B[i], i < min(A.size(), B.size())
-//   ���任���ȷ����������� gjbin_cuda_batch_mul��GPU ʧ�ܵ�������� CPU��
-//   ���سɹ�����ĸ�����-1 ��ʾ���Ϊ�ա�
+// 一次乘法：out[i] = A[i] * B[i], i < min(A.size(), B.size())
+//   按变换长度分桶后调用 gjbin_cuda_batch_mul；GPU 失败的结果由 CPU 兜底。
+//   返回成功个数；负数项 -1 表示结果为空。
 inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
                     std::vector<BigInt> &out, int maxJobs = 0) {
     int m = (int)(A.size() < B.size() ? A.size() : B.size());
@@ -32162,7 +37987,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
     if (chunk > 64) chunk = 64;
     const bool gpu = gpu_detail::deviceOk();
 
-    // ���任���� n ����
+    // 按变换长度 n 分组
     std::vector<int> ns(m, 0), ids;
     std::vector<int> uniq;
     std::vector<char> got((size_t)m, 0);
@@ -32219,7 +38044,7 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
             }
         }
     }
-    // ���ף��㡢��ģ���ޡ�GPU ʧ�ܵ�����һ�� CPU ��
+    // 兜底：零、尾数、模数无限、GPU 失败的结果一律 CPU 算
     for (int i = 0; i < m; i++) {
         if (got[(size_t)i]) continue;
         out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
@@ -32231,8 +38056,8 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
 #endif
 
 // ============================================================
-//  ���ݾ�ʮ���ư棨dashu.h���ĳ��ô�д / ������
-//    ȫ���Ǳ���װ��ֱ��ת����ͷ����ʵ�֣��������߼���
+//  兼容旧版常用写法 / 便捷包装接口
+//    全部只是包装或直接转换，头文件内实现，不引入新逻辑。
 // ============================================================
 inline bool IsZero(const BigInt &x) { return x.isZero(); }
 inline bool IsOne(const BigInt &x) { return x.isOne(); }
@@ -32246,9 +38071,10 @@ inline BigInt Min(const BigInt &a, const BigInt &b) { return cmp(a, b) <= 0 ? a 
 inline BigInt Max(const BigInt &a, const BigInt &b) { return cmp(a, b) >= 0 ? a : b; }
 inline void Swap(BigInt &a, BigInt &b) { std::swap(a, b); }
 inline std::string ToString(const BigInt &x) { return x.toDec(); }
-inline BigInt ToBigInt(const std::string &s) { return BigInt(s); }
+inline BigInt ParseAuto(const std::string &s);
+inline BigInt ToBigInt(const std::string &s) { return ParseAuto(s); }
 inline bool TryParse(const std::string &s, BigInt &out) {
-    try { out = BigInt(s); return true; } catch (...) { return false; }
+    try { out = ParseAuto(s); return true; } catch (...) { return false; }
 }
 inline int DigitCount(const BigInt &x) {
     std::string s = x.toDec();
@@ -32262,7 +38088,96 @@ inline int DigitSum(const BigInt &x) {
     for (size_t i = 0; i < s.size(); i++) if (s[i] >= '0' && s[i] <= '9') sum += s[i] - '0';
     return sum;
 }
-inline BigInt Isqrt(const BigInt &n) { return expr::isqrtBig(absVal(n)); }
+inline BigInt Isqrt(const BigInt &n) {
+    if (!n.neg) return expr::isqrtBig(n);
+    return expr::isqrtBig(absVal(n));
+}
+
+// ============================================================
+// 十进制版 API 对等包装（二进制内核）
+// Pow / Plus / Sub / Mul / Div / Mod / DivMod 及拼音别名。
+// 字符串版统一捕获异常返回 "ERR: ..."；BigInt 版失败时抛异常。
+// ============================================================
+inline BigInt ParseAuto(const std::string &s);
+inline BigInt Plus(const BigInt &a, const BigInt &b) { return add(a, b); }
+inline BigInt Sub(const BigInt &a, const BigInt &b) { return sub(a, b); }
+inline BigInt Mul(const BigInt &a, const BigInt &b) { return mul(a, b); }
+inline BigInt Div(const BigInt &a, const BigInt &b) { return div(a, b); }
+inline BigInt Mod(const BigInt &a, const BigInt &b) { return mod(a, b); }
+inline BigInt Pow(const BigInt &base, const BigInt &exp) {
+    if (exp.neg) throw std::runtime_error("GJBIN: negative exponent");
+    if (exp.isZero()) return BigInt(1);
+    if (base.isZero()) return BigInt(0);
+    if (base.d.size() == 1 && base.d[0] == 1) {
+        if (!base.neg) return BigInt(1);
+        return (exp.d[0] & 1ULL) ? BigInt(-1) : BigInt(1);
+    }
+    if (exp.d.size() > 1 || exp.d[0] > 4000000000ULL)
+        throw std::runtime_error("GJBIN: exponent too large");
+    u64 e = exp.d[0];
+    // 滑动窗口快速幂：小底数用 W=9，大底数用 W=4，避免预计算表占用过多内存。
+    int nb = 0;
+    for (u64 t = e; t; t >>= 1) nb++;
+    int W = (base.d.size() <= 2 && nb >= 20) ? 9 : 4;
+    int nOdd = 1 << (W - 1);
+    std::vector<BigInt> odd((size_t)nOdd);
+    odd[0] = base;
+    BigInt b2 = mul(base, base);
+    for (int k = 1; k < nOdd; k++) odd[(size_t)k] = mul(odd[(size_t)(k - 1)], b2);
+    BigInt result(1);
+    int i = nb - 1;
+    while (i >= 0) {
+        if (!((e >> i) & 1ULL)) { result = mul(result, result); i--; continue; }
+        int l = i - W + 1; if (l < 0) l = 0;
+        while (!((e >> l) & 1ULL)) l++;
+        u64 w = (e >> l) & ((1ULL << (i - l + 1)) - 1ULL);
+        for (int k = 0; k < i - l + 1; k++) result = mul(result, result);
+        result = mul(result, odd[(size_t)((w - 1) / 2)]);
+        i = l - 1;
+    }
+    return result;
+}
+inline std::pair<BigInt, BigInt> DivMod(const BigInt &a, const BigInt &b) {
+    BigInt q, r; divmod(a, b, q, r); return std::make_pair(q, r);
+}
+
+inline std::string Plus(const std::string &a, const std::string &b) {
+    try { return add(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline std::string Plu(const std::string &a, const std::string &b) { return Plus(a, b); }
+inline std::string Sub(const std::string &a, const std::string &b) {
+    try { return sub(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline std::string Mul(const std::string &a, const std::string &b) {
+    try { return mul(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline std::string Div(const std::string &a, const std::string &b) {
+    try { return div(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline std::string Mod(const std::string &a, const std::string &b) {
+    try { return mod(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline std::string Pow(const std::string &a, const std::string &b) {
+    try { return Pow(ParseAuto(a), ParseAuto(b)).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
+}
+inline bool DivMod(const std::string &a, const std::string &b, std::string &q, std::string &r) {
+    try { auto pr = DivMod(ParseAuto(a), ParseAuto(b)); q = pr.first.toDec(); r = pr.second.toDec(); return true; }
+    catch (const std::exception &e) { q = r = std::string("ERR: ") + e.what(); return false; }
+}
+inline BigInt jia(const BigInt &a, const BigInt &b) { return add(a, b); }
+inline BigInt jian(const BigInt &a, const BigInt &b) { return sub(a, b); }
+inline BigInt cheng(const BigInt &a, const BigInt &b) { return mul(a, b); }
+inline BigInt chu(const BigInt &a, const BigInt &b) { return div(a, b); }
+inline BigInt quyu(const BigInt &a, const BigInt &b) { return mod(a, b); }
+inline BigInt chengfang(const BigInt &a, const BigInt &b) { return Pow(a, b); }
+inline BigInt chengfang1(const BigInt &a, const BigInt &b) { return Pow(a, b); }
+inline std::string jia(const std::string &a, const std::string &b) { return Plus(a, b); }
+inline std::string jian(const std::string &a, const std::string &b) { return Sub(a, b); }
+inline std::string cheng(const std::string &a, const std::string &b) { return Mul(a, b); }
+inline std::string chu(const std::string &a, const std::string &b) { return Div(a, b); }
+inline std::string quyu(const std::string &a, const std::string &b) { return Mod(a, b); }
+inline std::string chengfang(const std::string &a, const std::string &b) { return Pow(a, b); }
+inline std::string chengfang1(const std::string &a, const std::string &b) { return Pow(a, b); }
 
 // ============================================================
 // K3: GJ_Radix<BASE> -- thin character/chunk/I/O adapter over
@@ -32272,17 +38187,141 @@ inline BigInt Isqrt(const BigInt &n) { return expr::isqrtBig(absVal(n)); }
 // share one runtime-parameterized implementation.
 // ============================================================
 namespace gjradix {
-inline int digitOf(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
-    return -1;
+inline const signed char *digitTable() {
+    struct Tab {
+        signed char t[256];
+        Tab() {
+            for (int i = 0; i < 256; i++) t[i] = -1;
+            for (char x = '0'; x <= '9'; x++) t[(unsigned char)x] = (signed char)(x - '0');
+            for (char x = 'a'; x <= 'z'; x++) t[(unsigned char)x] = (signed char)(x - 'a' + 10);
+            for (char x = 'A'; x <= 'Z'; x++) t[(unsigned char)x] = (signed char)(x - 'A' + 10);
+        }
+    };
+    static const Tab tab;
+    return tab.t;
 }
+inline int digitOf(char c) { return digitTable()[(unsigned char)c]; }
 inline char charOf(int d) { return d < 10 ? (char)('0' + d) : (char)('a' + d - 10); }
+// 两位查表：base*base 个有序数对 (高位数字, 低位数字)，按 base 惰性缓存。
+struct DigitPair { char hi, lo; };
+inline const DigitPair *pairTable(int base) {
+    struct PairCache {
+        const DigitPair *t[37];
+        PairCache() { for (int b = 0; b < 37; b++) t[b] = 0; }
+        ~PairCache() { for (int b = 2; b <= 36; b++) delete[] t[b]; }
+    };
+    static PairCache cache;
+    if (!cache.t[base]) {
+        int n2 = base * base;
+        DigitPair *p = new DigitPair[n2];
+        for (int v = 0; v < n2; v++) {
+            p[v].hi = charOf(v / base);
+            p[v].lo = charOf(v % base);
+        }
+        cache.t[base] = p;
+    }
+    return cache.t[base];
+}
 inline void chunkInfo(int base, u64 &mul, int &digits) {
     u64 p = 1; int k = 0;
     while (p <= 0xFFFFFFFFULL / (u64)base) { p *= (u64)base; k++; }
     mul = p; digits = k;
+}
+inline bool isPow2Base(int base) { return base >= 2 && (base & (base - 1)) == 0; }
+inline int pow2Bits(int base) {
+    if (base == 2) return 1;
+    if (base == 4) return 2;
+    if (base == 8) return 3;
+    if (base == 16) return 4;
+    return 5; // 32
+}
+inline int floorLog2Base(int base) {
+    if (base < 4) return 1;
+    if (base < 8) return 2;
+    if (base < 16) return 3;
+    if (base < 32) return 4;
+    return 5;
+}
+// 通用基数 2..36 的块幂缓存: P[j] = (base^K)^(2^j)，P[0] 为单 limb 块基。
+// 十进制仍走 BigInt 自身的十进制分治路径；2 的幂基数走直接位打包，不走此缓存。
+struct BasePowCache {
+    std::mutex mu;
+    std::deque<BigInt> v;
+    int K = 0;
+    u64 M = 1;
+};
+inline BasePowCache &basePowCache(int base) {
+    static BasePowCache caches[37];
+    return caches[base];
+}
+inline const BigInt &basePow(int base, int level, int &K, u64 &M) {
+    BasePowCache &c = basePowCache(base);
+#if !GJBIN_DISABLE_PAR
+    std::lock_guard<std::mutex> lk(c.mu);
+#endif
+    if (c.K == 0) {
+        const u64 lim = 0x7FFFFFFFFFFFFFFFULL;
+        u64 p = 1; int k = 0;
+        while (p <= lim / (u64)base) { p *= (u64)base; k++; }
+        if (k == 0) { p = (u64)base; k = 1; }
+        c.M = p; c.K = k;
+        c.v.push_back(BigInt(p));
+    }
+    while ((int)c.v.size() <= level) {
+        const BigInt &last = c.v.back();
+        c.v.push_back(mulAbs(last, last));
+    }
+    K = c.K; M = c.M;
+    return c.v[level];
+}
+// 非 2 的幂基数解析：叶节点覆盖 2^5=32 个基块（与十进制 parseRecArr 叶=6 同思路），
+// 用顺序小乘替代低层 Karatsuba 节点；格式化方向叶阈值保持 4（见 formatBaseRec）。
+inline BigInt parseBaseRec(const u64 *ch, int k, int base, int &K, u64 &M) {
+    if (k <= 5) {
+        BigInt r;
+        size_t n = (size_t)1 << k;
+        for (size_t i = n; i-- > 0;) {
+            r.mulSmallInPlace(M);
+            r.addSmallInPlace(ch[i]);
+        }
+        return r;
+    }
+    size_t half = (size_t)1 << (k - 1);
+    BigInt lo = parseBaseRec(ch, k - 1, base, K, M);
+    BigInt hi = parseBaseRec(ch + half, k - 1, base, K, M);
+    if (hi.isZero()) return lo;
+    const BigInt &pw = basePow(base, k - 1, K, M);
+    BigInt r = mulAbs(hi, pw);
+    r.addAbsInPlace(lo);
+    return r;
+}
+inline void formatBaseRec(const BigInt &x, int k, GjVec &out, int base, int &K, u64 &M) {
+    if (k <= 4 || x.d.size() <= 20) {
+        size_t chunks = (size_t)1 << k;
+        GjVec cur(x.d.begin(), x.d.end());
+        size_t got = 0;
+        while (got < chunks && !cur.empty()) {
+            u64 rem = 0;
+            for (size_t i = cur.size(); i-- > 0;)
+                cur[i] = div128by64(rem, cur[i], M, rem);
+            while (!cur.empty() && cur.back() == 0) cur.pop_back();
+            out.push_back(rem);
+            got++;
+        }
+        out.insert(out.end(), chunks - got, 0);
+        return;
+    }
+    size_t lowN = (size_t)1 << (k - 1), highN = lowN;
+    const BigInt &pw = basePow(base, k - 1, K, M);
+    if (cmpAbs(x, pw) < 0) {
+        formatBaseRec(x, k - 1, out, base, K, M);
+        out.insert(out.end(), highN, 0);
+        return;
+    }
+    BigInt q, r;
+    divmodAbs(x, pw, q, r);
+    formatBaseRec(r, k - 1, out, base, K, M);
+    formatBaseRec(q, k - 1, out, base, K, M);
 }
 inline bool parseBig(const std::string &text, int base, BigInt &out, std::string *err) {
     if (err) err->clear();
@@ -32295,35 +38334,96 @@ inline bool parseBig(const std::string &text, int base, BigInt &out, std::string
     int sign = 1;
     if (text[i] == '+' || text[i] == '-') { if (text[i] == '-') sign = -1; i++; if (i >= j) { if (err) *err = "empty number"; return false; } }
     while (i < j && text[i] == '0') i++;
-    bool any = (i < j) || (j > 0 && i >= j);
-    // any must reflect at least one digit existed, including zeros
-    size_t digitStart = i;
-    (void)digitStart;
-    // Re-scan to verify zeros-only text still returns zero.
-    // (i advanced past leading zeros; if i == j there was at least one '0' before sign? verify below)
-    if (i == j) {
-        if (text[i-1] == '+' || text[i-1] == '-') { if (err) *err = "empty number"; return false; }
-        out = BigInt(); return true;
+    if (i == j) return true;
+    if (base == 10) {
+        std::string body = text.substr(i, j - i);
+        if (sign < 0) body.insert(body.begin(), '-');
+        try { out = BigInt(body); }
+        catch (const std::exception &e) { if (err) *err = e.what(); return false; }
+        return true;
     }
-    any = false;
-    u64 M = 1; int K = 0; chunkInfo(base, M, K);
-    while (i < j) {
-        u64 chunk = 0; int cnt = 0;
-        while (i < j && cnt < K) {
-            int d = digitOf(text[i]);
-            if (d < 0 || d >= base) { if (err) *err = "illegal digit"; return false; }
-            chunk = chunk * (u64)base + (u64)d;
-            i++; cnt++; any = true;
+    if (base == 16) {
+        std::string h;
+        if (sign < 0) h.push_back('-');
+        h.append("0x");
+        h.append(text, i, j - i);
+        try { out = BigInt(h); }
+        catch (const std::exception &) { out = BigInt(); if (err) *err = "illegal digit"; return false; }
+        return true;
+    }
+    if (isPow2Base(base)) {
+        int bpd = pow2Bits(base);
+        int g = 64 / bpd;
+        size_t nd = j - i;
+        out.d.clear();
+        out.d.reserve((nd * (size_t)bpd + 63) / 64);
+        u64 buf = 0;
+        int have = 0;
+        size_t pos = j;
+        while (pos > i) {
+            size_t cnt = pos - i; if (cnt > (size_t)g) cnt = (size_t)g;
+            size_t st = pos - cnt;
+            u64 v = 0;
+            for (size_t p = st; p < pos; p++) {
+                int d = digitOf(text[p]);
+                if (d < 0 || d >= base) { out = BigInt(); if (err) *err = "illegal digit"; return false; }
+                v = (v << bpd) | (u64)d;
+            }
+            int vb = (int)cnt * bpd;
+            if (have == 0 && vb == 64) {
+                out.d.push_back(v);
+            } else if (have + vb <= 64) {
+                buf |= v << have;
+                have += vb;
+                if (have == 64) { out.d.push_back(buf); buf = 0; have = 0; }
+            } else {
+                int low = 64 - have;
+                buf |= v << have;
+                out.d.push_back(buf);
+                int hi = vb - low;
+                buf = hi > 0 ? (v >> low) : 0;
+                have = hi;
+            }
+            pos = st;
         }
-        if (cnt == 0) break;
-        u64 mul = 1;
-        for (int t = 0; t < cnt; t++) mul *= (u64)base;
-        if (out.isZero()) { if (chunk) { out.d.push_back(chunk); } }
-        else { out.mulSmallInPlace(mul); out.addSmallInPlace(chunk); }
+        if (have > 0) out.d.push_back(buf);
+        out.norm();
+        if (out.isZero()) { out.neg = false; return true; }
+        out.neg = (sign < 0);
+        return true;
     }
-    if (!any) { if (err) *err = "empty number"; return false; }
-    out.norm();
-    out.neg = (sign < 0) && !out.isZero();
+    int K = 0; u64 M = 1;
+    basePow(base, 0, K, M);
+    size_t nd = j - i;
+    size_t chunks = (nd + (size_t)K - 1) / (size_t)K;
+    int k = 0;
+    while (((size_t)1 << k) < chunks) k++;
+    GjVec ch((size_t)1 << k, 0);
+    const u64 base2 = (u64)base * (u64)base;
+    size_t pos = j, idx = 0;
+    while (pos > i) {
+        size_t cnt = pos - i; if (cnt > (size_t)K) cnt = (size_t)K;
+        size_t st = pos - cnt;
+        size_t p = st;
+        u64 v = 0;
+        if (cnt & 1u) {
+            int d = digitOf(text[p]);
+            if (d < 0 || d >= base) { if (err) *err = "illegal digit"; return false; }
+            v = (u64)d;
+            p++;
+        }
+        while (p < pos) {
+            int d1 = digitOf(text[p]), d2 = digitOf(text[p + 1]);
+            if (d1 < 0 || d1 >= base || d2 < 0 || d2 >= base) { if (err) *err = "illegal digit"; return false; }
+            v = v * base2 + (u64)(d1 * base + d2);
+            p += 2;
+        }
+        ch[idx++] = v;
+        pos = st;
+    }
+    out = parseBaseRec(ch.data(), k, base, K, M);
+    if (out.isZero()) { out.neg = false; return true; }
+    out.neg = (sign < 0);
     return true;
 }
 inline std::string formatBig(const BigInt &x, int base, std::string *err) {
@@ -32331,25 +38431,96 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     if (base < 2 || base > 36) { if (err) *err = "base must be in 2..36"; return "ERR: base must be in 2..36"; }
     if (base == 10) return x.toDec();
     if (x.isZero()) return "0";
-    BigInt cur = x;
-    bool neg = cur.neg && !cur.isZero();
-    cur.neg = false;
-    u64 D = 1; int K = 0; chunkInfo(base, D, K);
-    std::string rev;
-    while (!cur.isZero()) {
-        BigInt q; u64 rem = 0;
-        divmodSmall(cur, D, q, rem);
-        for (int t = 0; t < K; t++) {
-            rev.push_back(charOf((int)(rem % (u64)base)));
-            rem /= (u64)base;
-            if (q.isZero() && rem == 0) break;
+    bool neg = x.neg && !x.isZero();
+    if (base == 16) return x.toHex();
+    if (isPow2Base(base)) {
+        int bpd = pow2Bits(base);
+        size_t bits = x.bitLength();
+        size_t nd = (bits + (size_t)bpd - 1) / (size_t)bpd;
+        size_t signLen = neg ? 1 : 0;
+        std::string out;
+        out.resize(signLen + nd);
+        if (neg) out[0] = '-';
+        u64 mask = (1ULL << bpd) - 1;
+        if (bpd == 1 || bpd == 2) {
+            int g = 64 / bpd;
+            size_t pos = signLen;
+            u64 top = x.d.back();
+            size_t topDigits = nd - (x.d.size() - 1) * (size_t)g;
+            for (size_t di = topDigits; di-- > 0;)
+                out[pos++] = charOf((int)((top >> (di * (size_t)bpd)) & mask));
+            for (size_t li = x.d.size() - 1; li-- > 0;) {
+                u64 v = x.d[li];
+                for (int j = g - 1; j >= 0; j--)
+                    out[pos++] = charOf((int)((v >> (j * bpd)) & mask));
+            }
+            return out;
         }
-        cur = q;
+        int g = 64 / bpd;
+        for (size_t gs = 0; gs < nd; gs += (size_t)g) {
+            size_t cnt = nd - gs; if (cnt > (size_t)g) cnt = (size_t)g;
+            size_t bit = gs * (size_t)bpd;
+            size_t w = bit >> 6;
+            int sh = (int)(bit & 63);
+            u64 chunk = x.d[w] >> sh;
+            if (sh != 0 && w + 1 < x.d.size()) chunk |= x.d[w + 1] << (64 - sh);
+            for (size_t t = 0; t < cnt; t++) {
+                out[signLen + (nd - 1 - (gs + t))] = charOf((int)(chunk & mask));
+                chunk >>= bpd;
+            }
+        }
+        return out;
     }
-    while (rev.size() > 1 && rev.back() == '0') rev.pop_back();
+    int K = 0; u64 M = 1;
+    basePow(base, 0, K, M);
+    size_t bits = x.bitLength();
+    int fl = floorLog2Base(base);
+    size_t digitsUpper = bits / (size_t)fl + 2;
+    size_t chunksNeed = (digitsUpper + (size_t)K - 1) / (size_t)K;
+    int k = 0;
+    while (((size_t)1 << k) < chunksNeed) k++;
+    GjVec parts;
+    formatBaseRec(x, k, parts, base, K, M);
+    size_t top = parts.size();
+    while (top > 1 && parts[top - 1] == 0) top--;
+    if (top == 0 || (top == 1 && parts[0] == 0)) return "0";
+
+    const DigitPair *tab = pairTable(base);
+    const u64 base2 = (u64)base * (u64)base;
+
+    // 顶层块的实际位数（其余块固定 K 位）
+    u64 vTop = parts[top - 1];
+    size_t dnTop = 1;
+    for (u64 t = vTop; t >= (u64)base; t /= (u64)base) dnTop++;
+    size_t total = dnTop + (size_t)K * (top - 1);
+
+    size_t signLen = neg ? 1 : 0;
     std::string out;
-    if (neg) out.push_back('-');
-    for (size_t i = rev.size(); i-- > 0;) out.push_back(rev[i]);
+    out.resize(signLen + total);
+    size_t pos = signLen + total;
+    if (neg) out[0] = '-';
+
+    // 把 v 按 base 两位一组反向往前写。
+    auto writeBack = [&](u64 v) {
+        if (v == 0) { out[--pos] = '0'; return; }
+        while (v >= base2) {
+            unsigned pr = (unsigned)(v % base2); v /= base2;
+            out[--pos] = tab[pr].lo; out[--pos] = tab[pr].hi;
+        }
+        if (v) {
+            unsigned pr = (unsigned)v;
+            out[--pos] = tab[pr].lo;
+            if (pr >= (unsigned)base) out[--pos] = tab[pr].hi;
+        }
+    };
+
+    // 反向填充：低位块先写（靠右），高位块最后写（靠左）。
+    for (size_t idx = 0; idx < top - 1; idx++) {
+        size_t before = pos;
+        writeBack(parts[idx]);
+        while (pos > before - (size_t)K) out[--pos] = '0'; // 补足 K 位前导零
+    }
+    writeBack(vTop);
     return out;
 }
 } // namespace gjradix
@@ -32408,8 +38579,1205 @@ inline std::string base_to_dec(const std::string &s, int base) {
     try { return FromBase(s, base).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
 }
 
+// 十进制/二进制内部判定与转换：ParseAuto/FromAuto 自动识别 0b/0x/0o 前缀。
+// 开关可调：编译期 -DGJ_AUTO_BASE_DETECT=0，或运行时 GjSetAutoBaseDetect(false)。
+inline bool &gjAutoBaseDetectFlag() { static bool on = (GJ_AUTO_BASE_DETECT != 0); return on; }
+inline bool GjAutoBaseDetectOn() { return gjAutoBaseDetectFlag(); }
+inline bool GjSetAutoBaseDetect(bool on) { bool old = gjAutoBaseDetectFlag(); gjAutoBaseDetectFlag() = on; return old; }
+inline int GjDetectBase(const std::string &s) {
+    size_t i = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
+    if (i + 1 < s.size() && s[i] == '0') {
+        char c = s[i + 1];
+        if (c == 'b' || c == 'B') return 2;
+        if (c == 'x' || c == 'X') return 16;
+        if (c == 'o' || c == 'O') return 8;
+    }
+    return 10;
+}
+inline BigInt ParseAuto(const std::string &s) {
+    if (!GjAutoBaseDetectOn()) return BigInt(s);
+    size_t i = 0; bool neg = false;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) { neg = (s[i] == '-'); i++; }
+    if (i + 1 < s.size() && s[i] == '0') {
+        char c = s[i + 1]; int base = 0;
+        if (c == 'b' || c == 'B') base = 2;
+        else if (c == 'x' || c == 'X') base = 16;
+        else if (c == 'o' || c == 'O') base = 8;
+        if (base) {
+            std::string digits = s.substr(i + 2);
+            if (digits.empty()) throw std::invalid_argument("GJBIN: missing digits after base prefix");
+            if (neg) digits.insert(digits.begin(), '-');
+            return FromBase(digits, base);
+        }
+    }
+    return BigInt(s);
+}
+inline BigInt FromAuto(const std::string &s) { return ParseAuto(s); }
+inline std::string ToBinaryString(const BigInt &x) { return ToBase(x, 2); }
+inline std::string ToDecimalString(const BigInt &x) { return x.toDec(); }
+inline std::string ConvertBase(const std::string &s, int fromBase, int toBase) {
+    return ToBase(FromBase(s, fromBase), toBase);
+}
+
+// ============================================================
+//  高层数值三接口：整数 BigInt / 分数 BigRat / 小数 BigFloat
+//    默认二进制内核公开提供，三者可互相转换。
+//    BigInt  : 已有任意精度整数。
+//    BigRat  : 任意精度精确有理数（num / den，自动约分，den > 0）。
+//    BigFloat: 任意精度十进制浮点，值 = sig * 10^exp10，
+//              prec 为有效十进制位数（默认 50）。
+//              舍入规则：四舍五入（恰好一半时远离零）。
+//    别名：BigFrac/BigFraction = BigRat，BigDec/BigDecimal = BigFloat。
+// ============================================================
+#define GJ_HAS_BIG_TYPES 1
+
+// 让 BigInt 也具备与 BigRat/BigFloat 一致的常用运算符（仅默认二进制内核）。
+inline BigInt operator+(const BigInt &a, const BigInt &b) { return add(a, b); }
+inline BigInt operator-(const BigInt &a, const BigInt &b) { return sub(a, b); }
+inline BigInt operator*(const BigInt &a, const BigInt &b) { return mul(a, b); }
+inline BigInt operator/(const BigInt &a, const BigInt &b) { return div(a, b); }
+inline BigInt operator%(const BigInt &a, const BigInt &b) { return mod(a, b); }
+inline BigInt operator-(const BigInt &a) { return negate(a); }
+inline BigInt operator+(const BigInt &a) { return a; }
+inline bool operator<(const BigInt &a, const BigInt &b) { return cmp(a, b) < 0; }
+inline bool operator<=(const BigInt &a, const BigInt &b) { return cmp(a, b) <= 0; }
+inline bool operator>(const BigInt &a, const BigInt &b) { return cmp(a, b) > 0; }
+inline bool operator>=(const BigInt &a, const BigInt &b) { return cmp(a, b) >= 0; }
+
+namespace gjtypes {
+
+const long long POW10_LIMIT = 1000000LL;
+const long long EXP_LIMIT = 4000000000000000000LL;
+
+inline long long checkedExp(long long a, long long b) {
+    if (b > 0 && a > EXP_LIMIT - b) throw std::overflow_error("GJBIN: exponent overflow");
+    if (b < 0 && a < -EXP_LIMIT - b) throw std::overflow_error("GJBIN: exponent underflow");
+    return a + b;
+}
+inline long long negExp(long long a) {
+    if (a <= -EXP_LIMIT) throw std::overflow_error("GJBIN: exponent overflow");
+    return -a;
+}
+inline BigInt pow10Large(long long k) {
+    return Pow(BigInt(10), BigInt(k));
+}
+inline const BigInt &pow10Ref(long long k) {
+    static thread_local std::vector<BigInt> cache;
+    if (cache.empty()) cache.push_back(BigInt(1));
+    while ((long long)cache.size() <= k)
+        cache.push_back(mul(cache.back(), BigInt(10)));
+    return cache[(size_t)k];
+}
+inline BigInt pow10(long long k) {
+    if (k < 0) throw std::invalid_argument("GJBIN: negative pow10");
+    if (k > POW10_LIMIT) throw std::overflow_error("GJBIN: decimal exponent too large");
+    if (k == 0) return BigInt(1);
+    if (k <= 2048) return pow10Ref(k);
+    return pow10Large(k);
+}
+inline int cmpMagnitudePos(const BigInt &x, const BigInt &p) {
+#if GJ_DECIMAL_KERNEL
+    if (!x.isNeg()) return cmp(x, p);
+    BigInt a = negate(x);
+    return cmp(a, p);
+#else
+    const GjVec &a = x.d;
+    const GjVec &b = p.d;
+    if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+    for (size_t i = a.size(); i-- > 0;)
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+#endif
+}
+inline size_t digitCount(const BigInt &x) {
+    if (x.isZero()) return 1;
+    size_t bits = x.bitLength();
+    size_t d = (size_t)((double)(bits - 1) * 0.30102999566398119521) + 1;
+    for (;;) {
+        if (d <= 2048) {
+            if (cmpMagnitudePos(x, pow10Ref((long long)d)) >= 0) { d++; continue; }
+            if (d > 1 && cmpMagnitudePos(x, pow10Ref((long long)(d - 1))) < 0) { d--; continue; }
+            return d;
+        }
+        BigInt a = x.isNeg() ? negate(x) : x;
+        if (cmp(a, pow10Large((long long)d)) >= 0) { d++; continue; }
+        if (d > 1 && cmp(a, pow10Large((long long)(d - 1))) < 0) { d--; continue; }
+        return d;
+    }
+}
+inline std::string trim(const std::string &s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') a++;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
+    return s.substr(a, b - a);
+}
+inline bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
+
+// 解析十进制/科学计数法字符串，得到 0 或 (neg ? -1 : 1) * digits * 10^exp10。
+// digits 去掉了前导零和尾随零，exp10 已计入尾随零的位移。
+inline void parseDecimalText(const std::string &in, bool &neg, std::string &digits, long long &exp10) {
+    std::string t = trim(in);
+    if (t.empty()) throw std::invalid_argument("GJBIN: empty decimal");
+    size_t i = 0;
+    neg = false;
+    if (t[i] == '+' || t[i] == '-') { neg = (t[i] == '-'); i++; }
+    if (i >= t.size()) throw std::invalid_argument("GJBIN: empty decimal");
+    size_t epos = std::string::npos;
+    for (size_t k = i; k < t.size(); k++) {
+        if (t[k] == 'e' || t[k] == 'E') { epos = k; break; }
+    }
+    std::string mant = (epos == std::string::npos) ? t.substr(i) : t.substr(i, epos - i);
+    long long ex = 0;
+    if (epos != std::string::npos) {
+        std::string es = trim(t.substr(epos + 1));
+        if (es.empty()) throw std::invalid_argument("GJBIN: bad exponent");
+        size_t j = 0;
+        bool eneg = false;
+        if (es[j] == '+' || es[j] == '-') { eneg = (es[j] == '-'); j++; }
+        if (j >= es.size()) throw std::invalid_argument("GJBIN: bad exponent");
+        long long val = 0;
+        for (; j < es.size(); j++) {
+            if (!isDigitChar(es[j])) throw std::invalid_argument("GJBIN: bad exponent");
+            int d = es[j] - '0';
+            if (val > (EXP_LIMIT - d) / 10)
+                throw std::overflow_error("GJBIN: decimal exponent too large");
+            val = val * 10 + d;
+        }
+        ex = eneg ? -val : val;
+    }
+    if (mant.empty()) throw std::invalid_argument("GJBIN: empty decimal");
+    std::string ip, fp;
+    bool dot = false, any = false;
+    for (size_t k = 0; k < mant.size(); k++) {
+        char c = mant[k];
+        if (c == '.') {
+            if (dot) throw std::invalid_argument("GJBIN: multiple decimal points");
+            dot = true;
+            continue;
+        }
+        if (!isDigitChar(c)) throw std::invalid_argument("GJBIN: bad decimal");
+        any = true;
+        if (dot) fp.push_back(c); else ip.push_back(c);
+    }
+    if (!any) throw std::invalid_argument("GJBIN: bad decimal");
+    long long frac = (long long)fp.size();
+    digits = ip + fp;
+    size_t start = 0;
+    while (start < digits.size() && digits[start] == '0') start++;
+    if (start == digits.size()) { neg = false; digits = "0"; exp10 = 0; return; }
+    digits.erase(0, start);
+    size_t tz = 0;
+    while (tz < digits.size() && digits[digits.size() - 1 - tz] == '0') tz++;
+    if (tz) digits.erase(digits.size() - tz);
+    long long v = ex - frac;
+    if (v > EXP_LIMIT || v < -EXP_LIMIT) throw std::overflow_error("GJBIN: decimal exponent too large");
+    exp10 = checkedExp(v, (long long)tz);
+}
+
+inline unsigned decimalMod10(const BigInt &x) {
+    if (x.isZero()) return 0;
+#if GJ_DECIMAL_KERNEL
+    const u32vec &d = BigInt::Priv::D(x);
+    return (unsigned)(d[1] % 10u);
+#else
+    unsigned r = 0;
+    for (size_t i = x.d.size(); i-- > 0;)
+        r = (unsigned)(((unsigned long long)r * 6ULL + (unsigned long long)(x.d[i] % 10ULL)) % 10ULL);
+    return r;
+#endif
+}
+inline void stripTrailingZeros(BigInt &m, long long &e) {
+    if (m.isZero()) { e = 0; return; }
+    if (decimalMod10(m) != 0) return;
+    bool ng = m.isNeg();
+    BigInt a = absVal(m);
+    BigInt ten(10);
+    long long z = 0;
+    while (!a.isZero()) {
+        BigInt q, r;
+        divmod(a, ten, q, r);
+        if (!r.isZero()) break;
+        a = q;
+        z++;
+    }
+    if (!z) return;
+    e = checkedExp(e, z);
+    m = ng ? negate(a) : a;
+}
+
+// 把 m * 10^e 舍入到 p 位有效十进制数字。
+// tieDown=false: 恰好一半时远离零；tieDown=true: 恰好一半时向零截断。
+inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
+    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (m.isZero()) { e = 0; return; }
+    bool ng = m.isNeg();
+    BigInt a = absVal(m);
+    long long d = (long long)digitCount(a);
+    if (d > (long long)p) {
+        long long drop = d - (long long)p;
+        BigInt p10 = pow10(drop);
+        BigInt q, r;
+        divmod(a, p10, q, r);
+        BigInt twice = add(r, r);
+        int c = cmp(twice, p10);
+        if (c > 0 || (c == 0 && !tieDown)) q.addSmallInPlace(1);
+        e = checkedExp(e, drop);
+        a = std::move(q);
+    }
+    stripTrailingZeros(a, e);
+    if (ng) a = negate(a);
+    m = std::move(a);
+}
+
+// 有符号整数除法，返回按 p 位有效数字舍入后的商（四舍五入，半数远离零），
+// 结果值 = 返回值 * 10^expAdj。
+inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
+    if (mb.isZero()) throw std::runtime_error("GJBIN: division by zero");
+    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (ma.isZero()) { expAdj = 0; return BigInt(); }
+    bool ng = (ma.isNeg() != mb.isNeg());
+    BigInt A = absVal(ma), B = absVal(mb);
+    long long da = (long long)digitCount(A), db = (long long)digitCount(B);
+    long long shift = (long long)p + 2 + db - da;
+    if (shift < 0) shift = 0;
+    if (shift > POW10_LIMIT) throw std::overflow_error("GJBIN: precision too large");
+    BigInt N = shift ? mul(A, pow10(shift)) : A;
+    BigInt q, r;
+    divmod(N, B, q, r);
+    long long adj = -shift;
+    long long qd = (long long)digitCount(q);
+    if (qd > (long long)p) {
+        long long drop = qd - (long long)p;
+        BigInt p10 = pow10(drop);
+        BigInt high, low;
+        divmod(q, p10, high, low);
+        q = high;
+        BigInt remNum = add(mul(low, B), r);
+        BigInt twice = add(remNum, remNum);
+        BigInt den = mul(B, p10);
+        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
+        adj = checkedExp(adj, drop);
+    }
+    expAdj = adj;
+    if (ng && !q.isZero()) q = negate(q);
+    return q;
+}
+
+// ------------------------------------------------------------
+//  BigFloat 十进制分块快路径（prec <= 200）
+//    - 有效数字缓存为固定容量 base 10^8 块（DC_MAX=56）；
+//    - 加、减、乘与小精度除法在块上完成，结果按 10^16 分组
+//      Horner 写回 BigInt；
+//    - 超过 200 位、指数差过大或其他条件不满足时回退通用
+//      BigInt 路径，对外语义与舍入规则不变。
+// ------------------------------------------------------------
+// 固定容量十进制分块工具：base 10^8，用于 BigFloat 小精度快路径。
+namespace gjbfdec {
+const int DC_MAX = 56;
+typedef uint32_t dc_t;
+const uint64_t DC_BASE = 100000000ULL;
+const uint64_t dcP10[8] = {
+    1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL
+};
+
+inline void dcTrim(const dc_t *a, int &n) {
+    while (n > 0 && a[n - 1] == 0) n--;
+}
+inline int dcDigits(const dc_t *a, int n) {
+    if (n <= 0) return 0;
+    uint32_t x = a[n - 1];
+    int d = 0;
+    while (x) { d++; x /= 10; }
+    return (n - 1) * 8 + d;
+}
+inline int dcCmp(const dc_t *a, int na, const dc_t *b, int nb) {
+    if (na != nb) return na < nb ? -1 : 1;
+    for (int i = na; i-- > 0;)
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+inline bool dcAdd(const dc_t *a, int na, const dc_t *b, int nb,
+                  dc_t *out, int &no) {
+    int n = na > nb ? na : nb;
+    if (n + 1 > DC_MAX) return false;
+    uint64_t carry = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t av = i < na ? a[i] : 0, bv = i < nb ? b[i] : 0;
+        uint64_t cur = av + bv + carry;
+        if (cur >= DC_BASE) { out[i] = (dc_t)(cur - DC_BASE); carry = 1; }
+        else { out[i] = (dc_t)cur; carry = 0; }
+    }
+    no = n;
+    if (carry) out[no++] = 1;
+    dcTrim(out, no);
+    return true;
+}
+inline bool dcSub(const dc_t *a, int na, const dc_t *b, int nb,
+                  dc_t *out, int &no) {
+    uint32_t borrow = 0;
+    for (int i = 0; i < na; i++) {
+        uint64_t av = a[i], bv = i < nb ? b[i] : 0;
+        uint64_t sub = bv + borrow;
+        if (av < sub) {
+            out[i] = (dc_t)(av + DC_BASE - sub);
+            borrow = 1;
+        } else {
+            out[i] = (dc_t)(av - sub);
+            borrow = 0;
+        }
+    }
+    no = na;
+    dcTrim(out, no);
+    return borrow == 0;
+}
+inline bool dcMul(const dc_t *a, int na, const dc_t *b, int nb,
+                  dc_t *out, int &no) {
+    if (na + nb > DC_MAX) return false;
+    uint64_t coeff[DC_MAX];
+    int on = na + nb;
+    for (int i = 0; i < on; i++) coeff[i] = 0;
+    for (int i = 0; i < na; i++) {
+        uint64_t ai = a[i];
+        for (int j = 0; j < nb; j++) coeff[i + j] += ai * b[j];
+    }
+    uint64_t carry = 0;
+    for (int i = 0; i < on; i++) {
+        uint64_t cur = coeff[i] + carry;
+        out[i] = (dc_t)(cur % DC_BASE);
+        carry = cur / DC_BASE;
+    }
+    no = on;
+    while (carry) {
+        if (no >= DC_MAX) return false;
+        out[no++] = (dc_t)(carry % DC_BASE);
+        carry /= DC_BASE;
+    }
+    dcTrim(out, no);
+    return true;
+}
+inline bool dcMulSmallInPlace(dc_t *a, int &n, uint64_t m) {
+    uint64_t carry = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t cur = (uint64_t)a[i] * m + carry;
+        a[i] = (dc_t)(cur % DC_BASE);
+        carry = cur / DC_BASE;
+    }
+    while (carry) {
+        if (n >= DC_MAX) return false;
+        a[n++] = (dc_t)(carry % DC_BASE);
+        carry /= DC_BASE;
+    }
+    dcTrim(a, n);
+    return true;
+}
+inline bool dcScale10(const dc_t *in, int n, long long diff,
+                      dc_t *out, int &no) {
+    if (diff < 0) return false;
+    if (n <= 0) { no = 0; return true; }
+    int cs = (int)(diff / 8);
+    int r = (int)(diff % 8);
+    if (cs < 0 || n + cs + 1 > DC_MAX) return false;
+    for (int i = 0; i < cs; i++) out[i] = 0;
+    uint64_t carry = 0;
+    uint64_t mul = dcP10[r];
+    for (int i = 0; i < n; i++) {
+        uint64_t cur = (uint64_t)in[i] * mul + carry;
+        out[i + cs] = (dc_t)(cur % DC_BASE);
+        carry = cur / DC_BASE;
+    }
+    no = n + cs;
+    if (carry) {
+        if (no >= DC_MAX) return false;
+        out[no++] = (dc_t)carry;
+    }
+    dcTrim(out, no);
+    return true;
+}
+inline void dcAddOne(dc_t *a, int &n) {
+    for (int i = 0; i < n; i++) {
+        if ((uint64_t)a[i] + 1 < DC_BASE) { a[i] += 1; return; }
+        a[i] = 0;
+    }
+    if (n < DC_MAX) a[n++] = 1;
+}
+inline uint64_t dcDivSmallInPlace(dc_t *a, int &n, uint64_t d) {
+    uint64_t rem = 0;
+    for (int i = n; i-- > 0;) {
+        uint64_t cur = rem * DC_BASE + a[i];
+        a[i] = (dc_t)(cur / d);
+        rem = cur % d;
+    }
+    dcTrim(a, n);
+    return rem;
+}
+template <uint64_t D>
+inline uint64_t dcDivConstInline(dc_t *a, int &n) {
+    uint64_t rem = 0;
+    for (int i = n; i-- > 0;) {
+        uint64_t cur = rem * DC_BASE + a[i];
+        a[i] = (dc_t)(cur / D);
+        rem = cur % D;
+    }
+    dcTrim(a, n);
+    return rem;
+}
+inline uint64_t dcDivPow10InPlace(dc_t *a, int &n, int r) {
+    switch (r) {
+        case 1: return dcDivConstInline<10ULL>(a, n);
+        case 2: return dcDivConstInline<100ULL>(a, n);
+        case 3: return dcDivConstInline<1000ULL>(a, n);
+        case 4: return dcDivConstInline<10000ULL>(a, n);
+        case 5: return dcDivConstInline<100000ULL>(a, n);
+        case 6: return dcDivConstInline<1000000ULL>(a, n);
+        case 7: return dcDivConstInline<10000000ULL>(a, n);
+        default: return 0;
+    }
+}
+// 将分块值 a * 10^e 舍入到 p 位；tieDown=true 时恰好一半向零。
+inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
+    if (p < 1) throw std::invalid_argument("GJBIN: precision must be >= 1");
+    if (n == 0) { e = 0; return true; }
+    int D = dcDigits(a, n);
+    if (D > p) {
+        int drop = D - p;
+        int pos = drop - 1;
+        int ci = pos / 8, off = pos % 8;
+        unsigned digit = (unsigned)((a[ci] / dcP10[off]) % 10ULL);
+        bool lowerNZ = false;
+        if (tieDown && digit == 5) {
+            if (a[ci] % dcP10[off] != 0) lowerNZ = true;
+            for (int i = 0; i < ci && !lowerNZ; i++)
+                if (a[i] != 0) lowerNZ = true;
+        }
+        bool roundUp = (digit > 5) || (digit == 5 && (!tieDown || lowerNZ));
+        int dq = drop / 8, r = drop % 8;
+        if (r) dcDivPow10InPlace(a, n, r);
+        if (dq) {
+            if (dq >= n) n = 0;
+            else {
+                for (int i = 0; i + dq < n; i++) a[i] = a[i + dq];
+                n -= dq;
+                dcTrim(a, n);
+            }
+        }
+        e = checkedExp(e, drop);
+        if (roundUp) dcAddOne(a, n);
+    }
+    while (n > 0) {
+        if (a[0] == 0) {
+            for (int i = 0; i + 1 < n; i++) a[i] = a[i + 1];
+            n--;
+            e = checkedExp(e, 8);
+        } else if (a[0] % 10ULL == 0) {
+            dcDivPow10InPlace(a, n, 1);
+            e = checkedExp(e, 1);
+        } else break;
+    }
+    return true;
+}
+// 十进制分块长除法（Knuth Algorithm D，base=10^8）。
+inline bool dcDivMod(const dc_t *u, int n, const dc_t *v, int m,
+                     dc_t *Q, int &qn, dc_t *R, int &rn) {
+    if (m <= 0) return false;
+    if (n <= 0 || n < m) {
+        qn = 0; rn = n;
+        for (int i = 0; i < n; i++) R[i] = u[i];
+        dcTrim(R, rn);
+        return true;
+    }
+    if (m == 1) {
+        uint64_t d = v[0];
+        uint64_t rem = 0;
+        for (int i = n; i-- > 0;) {
+            uint64_t cur = rem * DC_BASE + u[i];
+            Q[i] = (dc_t)(cur / d);
+            rem = cur % d;
+        }
+        qn = n; dcTrim(Q, qn);
+        R[0] = (dc_t)rem; rn = rem ? 1 : 0;
+        return true;
+    }
+    uint64_t f = DC_BASE / ((uint64_t)v[m - 1] + 1);
+    if (f == 0) f = 1;
+    dc_t V[DC_MAX];
+    uint64_t carry = 0;
+    for (int i = 0; i < m; i++) {
+        uint64_t cur = (uint64_t)v[i] * f + carry;
+        V[i] = (dc_t)(cur % DC_BASE);
+        carry = cur / DC_BASE;
+    }
+    if (carry) return false;
+    dc_t U[DC_MAX + 2];
+    carry = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t cur = (uint64_t)u[i] * f + carry;
+        U[i] = (dc_t)(cur % DC_BASE);
+        carry = cur / DC_BASE;
+    }
+    U[n] = (dc_t)carry;
+    for (int j = n - m; j >= 0; j--) {
+        uint64_t num = (uint64_t)U[j + m] * DC_BASE + U[j + m - 1];
+        uint64_t qhat = num / V[m - 1];
+        uint64_t rhat = num - qhat * V[m - 1];
+        if (qhat >= DC_BASE) {
+            qhat = DC_BASE - 1;
+            rhat = num - qhat * V[m - 1];
+        }
+        while ((uint64_t)qhat * V[m - 2] > rhat * DC_BASE + U[j + m - 2]) {
+            qhat--;
+            rhat += V[m - 1];
+            if (rhat >= DC_BASE) break;
+        }
+        uint64_t carryProd = 0;
+        uint32_t borrow = 0;
+        for (int i = 0; i < m; i++) {
+            uint64_t prod = (uint64_t)qhat * V[i] + carryProd;
+            uint32_t plow = (uint32_t)(prod % DC_BASE);
+            carryProd = prod / DC_BASE;
+            uint64_t sub = (uint64_t)plow + borrow;
+            if ((uint64_t)U[j + i] < sub) {
+                U[j + i] = (dc_t)((uint64_t)U[j + i] + DC_BASE - sub);
+                borrow = 1;
+            } else {
+                U[j + i] = (dc_t)((uint64_t)U[j + i] - sub);
+                borrow = 0;
+            }
+        }
+        uint64_t subTop = carryProd + borrow;
+        bool neg = (uint64_t)U[j + m] < subTop;
+        if (neg) U[j + m] = (dc_t)((uint64_t)U[j + m] + DC_BASE - subTop);
+        else U[j + m] = (dc_t)((uint64_t)U[j + m] - subTop);
+        Q[j] = (dc_t)qhat;
+        if (neg) {
+            Q[j]--;
+            uint32_t c = 0;
+            for (int i = 0; i < m; i++) {
+                uint64_t s = (uint64_t)U[j + i] + V[i] + c;
+                if (s >= DC_BASE) { U[j + i] = (dc_t)(s - DC_BASE); c = 1; }
+                else { U[j + i] = (dc_t)s; c = 0; }
+            }
+            U[j + m] = (dc_t)(((uint64_t)U[j + m] + c) % DC_BASE);
+        }
+    }
+    qn = n - m + 1;
+    dcTrim(Q, qn);
+    rn = m;
+    for (int i = 0; i < m; i++) R[i] = U[i];
+    if (f > 1) dcDivSmallInPlace(R, rn, f);
+    dcTrim(R, rn);
+    return true;
+}
+} // namespace gjbfdec
+
+} // namespace gjtypes
+
+class BigFloat;
+
+class BigRat {
+public:
+    BigInt num, den;
+
+    BigRat() : num(0), den(1) {}
+    BigRat(int v) : num(v), den(1) {}
+    BigRat(long long v) : num(v), den(1) {}
+    BigRat(const BigInt &v) : num(v), den(1) {}
+    BigRat(const BigInt &n, const BigInt &d) : num(n), den(d) { normalize(); }
+    BigRat(const std::string &s) { parse(s); }
+    BigRat(const char *s) { parse(std::string(s ? s : "")); }
+
+    void normalize() {
+        if (den.isZero()) throw std::runtime_error("GJBIN: BigRat zero denominator");
+        if (num.isZero()) { den = BigInt(1); return; }
+        if (den.isNeg()) { num = negate(num); den = negate(den); }
+        BigInt g = gcd(absVal(num), den);
+        if (!g.isOne()) { num = div(num, g); den = div(den, g); }
+    }
+
+    void parse(const std::string &s) {
+        std::string t = gjtypes::trim(s);
+        if (t.empty()) throw std::invalid_argument("GJBIN: empty BigRat");
+        size_t slash = t.find('/');
+        if (slash != std::string::npos) {
+            if (t.find('/', slash + 1) != std::string::npos)
+                throw std::invalid_argument("GJBIN: bad BigRat fraction");
+            std::string a = gjtypes::trim(t.substr(0, slash));
+            std::string b = gjtypes::trim(t.substr(slash + 1));
+            if (a.empty() || b.empty()) throw std::invalid_argument("GJBIN: bad BigRat fraction");
+            num = BigInt(a); den = BigInt(b);
+            normalize();
+            return;
+        }
+        bool ng = false;
+        std::string digits;
+        long long e = 0;
+        gjtypes::parseDecimalText(t, ng, digits, e);
+        BigInt n(digits);
+        if (ng) n = negate(n);
+        if (e >= 0) {
+            num = mul(n, gjtypes::pow10(e));
+            den = BigInt(1);
+        } else {
+            num = n;
+            den = gjtypes::pow10(-e);
+        }
+        normalize();
+    }
+
+    bool isZero() const { return num.isZero(); }
+    bool isInt() const { return den.isOne(); }
+    int sign() const { return num.isZero() ? 0 : (num.isNeg() ? -1 : 1); }
+    BigInt truncToBigInt() const { return isInt() ? num : div(num, den); }
+    BigFloat toBigFloat(int prec = 50) const;
+    double toDouble() const;
+    std::string toDecimal(int prec = 50) const;
+    std::string str() const {
+        std::string ns = num.toDec();
+        if (den.isOne()) return ns;
+        return ns + "/" + den.toDec();
+    }
+};
+
+class BigFloat {
+public:
+    BigInt sig;        // 有符号有效数字
+    long long exp10;   // 值 = sig * 10^exp10
+    int prec;          // 有效十进制位数上限
+    mutable gjtypes::gjbfdec::dc_t dc[gjtypes::gjbfdec::DC_MAX];
+    mutable int dcn = 0;
+    mutable uint64_t dcKey = 0;
+    mutable bool dcReady = false;
+
+    BigFloat() : sig(0), exp10(0), prec(50) {}
+    BigFloat(int v, int p = 50) : sig((long long)v), exp10(0), prec(p) { normalize(); }
+    BigFloat(long long v, int p = 50) : sig(v), exp10(0), prec(p) { normalize(); }
+    BigFloat(const BigInt &v, int p = 50) : sig(v), exp10(0), prec(p) { normalize(); }
+    BigFloat(const BigRat &r, int p = 50);
+    BigFloat(const std::string &s, int p = 50) : sig(0), exp10(0), prec(p) { parse(s); }
+    BigFloat(const char *s, int p = 50) : sig(0), exp10(0), prec(p) { parse(std::string(s ? s : "")); }
+
+    static BigFloat zero(int p = 50) { return BigFloat(BigInt(0), p); }
+    static BigFloat one(int p = 50) { return BigFloat(BigInt(1), p); }
+
+    void parse(const std::string &s) {
+        if (prec < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        bool ng = false;
+        std::string digits;
+        long long e = 0;
+        gjtypes::parseDecimalText(s, ng, digits, e);
+        sig = BigInt(digits);
+        if (ng) sig = negate(sig);
+        exp10 = e;
+        normalize();
+    }
+    void normalize() {
+        if (prec < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        dcReady = false;
+        gjtypes::roundSig(sig, exp10, prec, false);
+    }
+    void setPrecision(int p) {
+        if (p < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+        prec = p;
+        normalize();
+    }
+    int precision() const { return prec; }
+uint64_t calcDecKey() const {
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t i = 0; i < sig.d.size(); i++) {
+            h ^= sig.d[i];
+            h *= 1099511628211ULL;
+        }
+        h ^= (uint64_t)sig.d.size(); h *= 1099511628211ULL;
+        h ^= (sig.neg ? 1ULL : 0ULL); h *= 1099511628211ULL;
+        h ^= (uint64_t)exp10; h *= 1099511628211ULL;
+        h ^= (uint64_t)prec; h *= 1099511628211ULL;
+        return h;
+    }
+    bool buildDecCache() const {
+        if (prec < 1 || prec > 200) return false;
+        if (sig.isZero()) { dcn = 0; return true; }
+        GjVec tmp = sig.d;
+        int n = 0;
+        while (!tmp.empty()) {
+            if (n >= gjtypes::gjbfdec::DC_MAX) return false;
+            uint64_t rem = 0;
+            for (size_t i = tmp.size(); i-- > 0;) {
+                unsigned __int128 cur = ((unsigned __int128)rem << 64) | tmp[i];
+                tmp[i] = (uint64_t)(cur / gjtypes::gjbfdec::DC_BASE);
+                rem = (uint64_t)(cur % gjtypes::gjbfdec::DC_BASE);
+            }
+            while (!tmp.empty() && tmp.back() == 0) tmp.pop_back();
+            dc[n++] = (gjtypes::gjbfdec::dc_t)rem;
+        }
+        dcn = n;
+        return true;
+    }
+    bool ensureDecCache() const {
+        if (prec < 1 || prec > 200) return false;
+        uint64_t k = calcDecKey();
+        if (dcReady && dcKey == k) return true;
+        if (!buildDecCache()) { dcReady = false; return false; }
+        dcKey = k; dcReady = true;
+        return true;
+    }
+    void setFromDecChunks(const gjtypes::gjbfdec::dc_t *a, int n, bool ng, long long e) {
+        exp10 = 0;
+        dcn = 0;
+        sig.d.clear();
+        sig.neg = false;
+        if (n <= 0) {
+            dcKey = calcDecKey(); dcReady = true;
+            return;
+        }
+        sig.d.reserve((size_t)(n / 2 + 3));
+        const uint64_t HORNER = 10000000000000000ULL;
+        int i = n - 1;
+        if (n % 2 == 1) {
+            sig.addSmallInPlace(a[i]);
+            i--;
+        }
+        for (; i >= 1; i -= 2) {
+            uint64_t word = (uint64_t)a[i] * gjtypes::gjbfdec::DC_BASE + a[i - 1];
+            sig.mulSmallInPlace(HORNER);
+            sig.addSmallInPlace(word);
+        }
+        if (ng && !sig.isZero()) sig.neg = true;
+        exp10 = e;
+        for (int k = 0; k < n; k++) dc[k] = a[k];
+        dcn = n;
+        dcKey = calcDecKey(); dcReady = true;
+    }
+    bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
+        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (!ensureDecCache() || !b.ensureDecCache()) return false;
+        gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], B[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
+        int na = 0, nb = 0, nc = 0;
+        long long ea = exp10, eb = b.exp10;
+        long long diff = ea >= eb ? ea - eb : eb - ea;
+        if (diff > 420) return false;
+        if (ea >= eb) {
+            if (!gjtypes::gjbfdec::dcScale10(dc, dcn, diff, A, na)) return false;
+            nb = b.dcn; for (int i = 0; i < nb; i++) B[i] = b.dc[i];
+        } else {
+            if (!gjtypes::gjbfdec::dcScale10(b.dc, b.dcn, diff, B, nb)) return false;
+            na = dcn; for (int i = 0; i < na; i++) A[i] = dc[i];
+        }
+        bool negA = sig.neg, negB = b.sig.neg;
+        bool negR = false;
+        if (negA == negB) {
+            if (!gjtypes::gjbfdec::dcAdd(A, na, B, nb, C, nc)) return false;
+            negR = negA;
+        } else {
+            int c = gjtypes::gjbfdec::dcCmp(A, na, B, nb);
+            if (c == 0) {
+                r.prec = p;
+                r.setFromDecChunks(C, 0, false, 0);
+                return true;
+            }
+            if (c > 0) {
+                if (!gjtypes::gjbfdec::dcSub(A, na, B, nb, C, nc)) return false;
+                negR = negA;
+            } else {
+                if (!gjtypes::gjbfdec::dcSub(B, nb, A, na, C, nc)) return false;
+                negR = negB;
+            }
+        }
+        long long e = ea < eb ? ea : eb;
+        if (!gjtypes::gjbfdec::dcRoundToPrec(C, nc, e, p, false)) return false;
+        r.prec = p;
+        r.setFromDecChunks(C, nc, negR, e);
+        return true;
+    }
+    bool fastMul(const BigFloat &b, int p, BigFloat &r) const {
+        if (prec > 200 || b.prec > 200 || p > 200) return false;
+        if (!ensureDecCache() || !b.ensureDecCache()) return false;
+        gjtypes::gjbfdec::dc_t C[gjtypes::gjbfdec::DC_MAX]; int nc = 0;
+        if (!gjtypes::gjbfdec::dcMul(dc, dcn, b.dc, b.dcn, C, nc)) return false;
+        long long e = gjtypes::checkedExp(exp10, b.exp10);
+        bool ng = (sig.neg != b.sig.neg);
+        if (!gjtypes::gjbfdec::dcRoundToPrec(C, nc, e, p, false)) return false;
+        r.prec = p;
+        r.setFromDecChunks(C, nc, ng, e);
+        return true;
+    }
+    bool fastDiv(const BigFloat &b, int p, BigFloat &r) const {
+        if (prec > 200 || b.prec > 200 || p > 120) return false;
+        if (!ensureDecCache() || !b.ensureDecCache()) return false;
+        if (dcn == 0 || b.dcn == 0) return false;
+        int da = gjtypes::gjbfdec::dcDigits(dc, dcn), db = gjtypes::gjbfdec::dcDigits(b.dc, b.dcn);
+        long long shift = (long long)p + 2 + db - da;
+        if (shift < 0) shift = 0;
+        gjtypes::gjbfdec::dc_t N[gjtypes::gjbfdec::DC_MAX]; int nn = 0;
+        if (!gjtypes::gjbfdec::dcScale10(dc, dcn, shift, N, nn)) return false;
+        gjtypes::gjbfdec::dc_t Q[gjtypes::gjbfdec::DC_MAX], R[gjtypes::gjbfdec::DC_MAX];
+        int qn = 0, rn = 0;
+        if (!gjtypes::gjbfdec::dcDivMod(N, nn, b.dc, b.dcn, Q, qn, R, rn)) return false;
+        if (qn == 0) return false;
+        int qd = gjtypes::gjbfdec::dcDigits(Q, qn);
+        long long drop = (long long)qd - p;
+        if (drop < 1 || drop > 7) return false;
+        uint64_t low = gjtypes::gjbfdec::dcDivPow10InPlace(Q, qn, (int)drop);
+        gjtypes::gjbfdec::dc_t T[gjtypes::gjbfdec::DC_MAX], T2[gjtypes::gjbfdec::DC_MAX], TH[gjtypes::gjbfdec::DC_MAX];
+        int nt = b.dcn;
+        for (int i = 0; i < nt; i++) T[i] = b.dc[i];
+        if (!gjtypes::gjbfdec::dcMulSmallInPlace(T, nt, low)) return false;
+        if (rn > 0) {
+            gjtypes::gjbfdec::dc_t S[gjtypes::gjbfdec::DC_MAX]; int ns = 0;
+            if (!gjtypes::gjbfdec::dcAdd(T, nt, R, rn, S, ns)) return false;
+            nt = ns; for (int i = 0; i < ns; i++) T[i] = S[i];
+        }
+        int nt2 = nt;
+        for (int i = 0; i < nt; i++) T2[i] = T[i];
+        if (!gjtypes::gjbfdec::dcMulSmallInPlace(T2, nt2, 2)) return false;
+        int nth = b.dcn;
+        for (int i = 0; i < nth; i++) TH[i] = b.dc[i];
+        if (!gjtypes::gjbfdec::dcMulSmallInPlace(TH, nth, gjtypes::gjbfdec::dcP10[(int)drop])) return false;
+        if (gjtypes::gjbfdec::dcCmp(T2, nt2, TH, nth) >= 0) gjtypes::gjbfdec::dcAddOne(Q, qn);
+        long long adj = drop - shift;
+        long long e = gjtypes::checkedExp(gjtypes::checkedExp(exp10, gjtypes::negExp(b.exp10)), adj);
+        bool ng = (sig.neg != b.sig.neg);
+        if (!gjtypes::gjbfdec::dcRoundToPrec(Q, qn, e, p, false)) return false;
+        r.prec = p;
+        r.setFromDecChunks(Q, qn, ng, e);
+        return true;
+    }
+    bool isZero() const { return sig.isZero(); }
+    bool isNeg() const { return sig.isNeg(); }
+    int sign() const { return sig.isZero() ? 0 : (sig.isNeg() ? -1 : 1); }
+
+    std::string toScientific() const {
+        if (sig.isZero()) return "0";
+        std::string s = sig.toDec();
+        bool ng = !s.empty() && s[0] == '-';
+        std::string d = ng ? s.substr(1) : s;
+        std::string mant;
+        if (d.size() <= 1) mant = d;
+        else mant = d.substr(0, 1) + "." + d.substr(1);
+        long long e = gjtypes::checkedExp(exp10, (long long)d.size() - 1);
+        bool eneg = e < 0;
+        unsigned long long ae = eneg ? (unsigned long long)(-e) : (unsigned long long)e;
+        return std::string(ng ? "-" : "") + mant + (eneg ? "e-" : "e+") + std::to_string(ae);
+    }
+
+    std::string str() const {
+        if (sig.isZero()) return "0";
+        std::string s = sig.toDec();
+        bool ng = !s.empty() && s[0] == '-';
+        std::string d = ng ? s.substr(1) : s;
+        if (exp10 >= 0) {
+            if (exp10 > 100000 || (long long)d.size() + exp10 > 200000) return toScientific();
+            d.append((size_t)exp10, '0');
+            return ng ? "-" + d : d;
+        }
+        long long k = -exp10;
+        if (k > 100000) return toScientific();
+        long long point = (long long)d.size() - k;
+        std::string out;
+        if (point <= 0) out = "0." + std::string((size_t)(-point), '0') + d;
+        else out = d.substr(0, (size_t)point) + "." + d.substr((size_t)point);
+        return ng ? "-" + out : out;
+    }
+    std::string toDecimal() const { return str(); }
+    double toDouble() const {
+        return (double)std::strtold(toScientific().c_str(), nullptr);
+    }
+
+    BigInt truncToBigInt() const {
+        if (sig.isZero()) return BigInt();
+        if (exp10 >= 0) {
+            if (exp10 > gjtypes::POW10_LIMIT)
+                throw std::overflow_error("GJBIN: BigFloat exponent too large for integer");
+            return mul(sig, gjtypes::pow10(exp10));
+        }
+        long long k = -exp10;
+        if ((long long)gjtypes::digitCount(sig) <= k) return BigInt();
+        if (k > gjtypes::POW10_LIMIT)
+            throw std::overflow_error("GJBIN: BigFloat exponent too small for integer");
+        return div(sig, gjtypes::pow10(k));
+    }
+    BigInt roundToBigInt() const {
+        if (sig.isZero()) return BigInt();
+        if (exp10 >= 0) return truncToBigInt();
+        long long k = -exp10;
+        bool ng = sig.isNeg();
+        BigInt a = absVal(sig);
+        long long d = (long long)gjtypes::digitCount(a);
+        // |x| < 1：按十进制首位判断是否达到 0.5。
+        if (d <= k) {
+            if (d < k) return BigInt();
+            std::string s = a.toDec();
+            if (s[0] >= '5') return ng ? BigInt(-1) : BigInt(1);
+            return BigInt();
+        }
+        if (k > gjtypes::POW10_LIMIT)
+            throw std::overflow_error("GJBIN: BigFloat exponent too small for integer rounding");
+        BigInt den = gjtypes::pow10(k);
+        BigInt twice = add(a, a);
+        // floor((2*|sig| + den) / (2*den))：恰好一半时远离零。
+        BigInt num2 = add(twice, den);
+        BigInt den2 = add(den, den);
+        BigInt q = div(num2, den2);
+        if (q.isZero()) return BigInt();
+        return ng ? negate(q) : q;
+    }
+
+    BigRat toBigRat() const {
+        if (sig.isZero()) return BigRat();
+        if (exp10 >= 0) {
+            if (exp10 > gjtypes::POW10_LIMIT)
+                throw std::overflow_error("GJBIN: BigFloat exponent too large for BigRat");
+            return BigRat(mul(sig, gjtypes::pow10(exp10)), BigInt(1));
+        }
+        long long k = -exp10;
+        if (k > gjtypes::POW10_LIMIT)
+            throw std::overflow_error("GJBIN: BigFloat exponent too small for BigRat");
+        return BigRat(sig, gjtypes::pow10(k));
+    }
+};
+
+inline BigFloat::BigFloat(const BigRat &r, int p) : sig(0), exp10(0), prec(p) {
+    if (p < 1) throw std::invalid_argument("GJBIN: BigFloat precision must be >= 1");
+    if (r.num.isZero()) { sig = BigInt(); exp10 = 0; return; }
+    long long adj = 0;
+    sig = gjtypes::divSigToPrec(r.num, r.den, p, adj);
+    exp10 = adj;
+    normalize();
+}
+
+inline BigFloat BigRat::toBigFloat(int prec) const { return BigFloat(*this, prec); }
+inline double BigRat::toDouble() const { return toBigFloat(50).toDouble(); }
+inline std::string BigRat::toDecimal(int prec) const { return toBigFloat(prec).str(); }
+
+inline BigRat bigratAdd(const BigRat &a, const BigRat &b) {
+    if (a.isZero()) return b;
+    if (b.isZero()) return a;
+    BigInt g = gcd(a.den, b.den);
+    BigInt ad = div(a.den, g), bd = div(b.den, g);
+    BigInt n = add(mul(a.num, bd), mul(b.num, ad));
+    if (n.isZero()) return BigRat();
+    BigInt d = mul(ad, b.den);
+    // a/b、c/d 既约时，结果分母与新分子的公因子只可能来自 g。
+    BigInt g2 = gcd(absVal(n), g);
+    if (!g2.isOne()) { n = div(n, g2); d = div(d, g2); }
+    BigRat r;
+    r.num = n;
+    r.den = d;
+    return r;
+}
+inline BigRat bigratSub(const BigRat &a, const BigRat &b) {
+    BigRat nb = b;
+    nb.num = negate(nb.num);
+    return bigratAdd(a, nb);
+}
+inline BigRat bigratMul(const BigRat &a, const BigRat &b) {
+    if (a.isZero() || b.isZero()) return BigRat();
+    BigInt g1 = gcd(absVal(a.num), b.den);
+    BigInt g2 = gcd(absVal(b.num), a.den);
+    BigInt an = div(a.num, g1), bd = div(b.den, g1);
+    BigInt bn = div(b.num, g2), ad = div(a.den, g2);
+    BigRat r;
+    r.num = mul(an, bn);
+    r.den = mul(ad, bd);
+    return r;
+}
+inline BigRat bigratDiv(const BigRat &a, const BigRat &b) {
+    if (b.isZero()) throw std::runtime_error("GJBIN: BigRat division by zero");
+    if (a.isZero()) return BigRat();
+    BigRat inv;
+    inv.num = b.den;
+    inv.den = b.num;
+    if (inv.den.isNeg()) { inv.num = negate(inv.num); inv.den = negate(inv.den); }
+    return bigratMul(a, inv);
+}
+inline BigRat bigratNeg(const BigRat &a) {
+    BigRat r;
+    r.num = negate(a.num);
+    r.den = a.den;
+    return r;
+}
+inline int bigratCmp(const BigRat &a, const BigRat &b) {
+    return cmp(mul(a.num, b.den), mul(b.num, a.den));
+}
+inline bool operator==(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) == 0; }
+inline bool operator!=(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) != 0; }
+inline bool operator<(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) < 0; }
+inline bool operator<=(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) <= 0; }
+inline bool operator>(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) > 0; }
+inline bool operator>=(const BigRat &a, const BigRat &b) { return bigratCmp(a, b) >= 0; }
+inline BigRat operator+(const BigRat &a, const BigRat &b) { return bigratAdd(a, b); }
+inline BigRat operator-(const BigRat &a, const BigRat &b) { return bigratSub(a, b); }
+inline BigRat operator*(const BigRat &a, const BigRat &b) { return bigratMul(a, b); }
+inline BigRat operator/(const BigRat &a, const BigRat &b) { return bigratDiv(a, b); }
+inline BigRat operator-(const BigRat &a) { return bigratNeg(a); }
+inline BigRat absBigRat(const BigRat &a) {
+    BigRat r = a;
+    if (r.num.isNeg()) r.num = negate(r.num);
+    return r;
+}
+
+inline int cmpAbsBigFloat(const BigFloat &a, const BigFloat &b) {
+    if (a.sig.isZero()) return b.sig.isZero() ? 0 : -1;
+    if (b.sig.isZero()) return 1;
+    BigInt aa = absVal(a.sig), bb = absVal(b.sig);
+    long long da = (long long)gjtypes::digitCount(aa), db = (long long)gjtypes::digitCount(bb);
+    long long oa = gjtypes::checkedExp(a.exp10, da);
+    long long ob = gjtypes::checkedExp(b.exp10, db);
+    if (oa != ob) return oa < ob ? -1 : 1;
+    if (a.exp10 == b.exp10) return cmp(aa, bb);
+    if (a.exp10 > b.exp10) {
+        long long diff = a.exp10 - b.exp10;
+        if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("GJBIN: BigFloat compare exponent too large");
+        return cmp(mul(aa, gjtypes::pow10(diff)), bb);
+    }
+    long long diff = b.exp10 - a.exp10;
+    if (diff > gjtypes::POW10_LIMIT) throw std::overflow_error("GJBIN: BigFloat compare exponent too large");
+    return cmp(aa, mul(bb, gjtypes::pow10(diff)));
+}
+
+inline int bigfloatCmp(const BigFloat &a, const BigFloat &b) {
+    int sa = a.sign(), sb = b.sign();
+    if (sa != sb) return sa < sb ? -1 : 1;
+    if (sa == 0) return 0;
+    int c = cmpAbsBigFloat(a, b);
+    return sa < 0 ? -c : c;
+}
+
+inline BigFloat bigfloatAdd(const BigFloat &a, const BigFloat &b) {
+    int p = a.prec > b.prec ? a.prec : b.prec;
+    if (p < 1) p = 1;
+    if (a.isZero()) { BigFloat r = b; r.prec = p; r.normalize(); return r; }
+    if (b.isZero()) { BigFloat r = a; r.prec = p; r.normalize(); return r; }
+    { BigFloat fr; if (a.fastAdd(b, p, fr)) return fr; }
+    bool same = (a.sig.isNeg() == b.sig.isNeg());
+    if (a.exp10 == b.exp10) {
+        BigFloat r;
+        r.sig = add(a.sig, b.sig);
+        r.exp10 = a.exp10;
+        r.prec = p;
+        r.normalize();
+        return r;
+    }
+    const BigFloat *hi = &a, *lo = &b;
+    if (cmpAbsBigFloat(a, b) < 0) std::swap(hi, lo);
+    bool hiNeg = hi->sig.isNeg();
+    BigInt mh = absVal(hi->sig), ml = absVal(lo->sig);
+    long long eh = hi->exp10, el = lo->exp10;
+    long long dh = (long long)gjtypes::digitCount(mh);
+    long long dl = (long long)gjtypes::digitCount(ml);
+    long long diff = eh >= el ? eh - el : el - eh;
+    long long sep = (eh >= el) ? (diff + dh - dl) : (dh - dl - diff);
+
+    // 两个量的最高位相差超过 p+8 个十进制位时，小项不足以影响 p 位舍入。
+    if (sep > (long long)p + 8) {
+        BigInt rsig = mh;
+        long long re = eh;
+        bool tieDown = !same; // 异号时是 hi - lo，恰好半位会落到半位以下
+        gjtypes::roundSig(rsig, re, p, tieDown);
+        BigFloat r;
+        r.sig = hiNeg ? negate(rsig) : rsig;
+        r.exp10 = re;
+        r.prec = p;
+        return r;
+    }
+
+    BigInt sh, sl;
+    long long re;
+    if (eh >= el) {
+        sh = mul(mh, gjtypes::pow10(eh - el));
+        sl = ml;
+        re = el;
+    } else {
+        sh = mh;
+        sl = mul(ml, gjtypes::pow10(el - eh));
+        re = eh;
+    }
+    BigInt mm = same ? add(sh, sl) : sub(sh, sl);
+    BigFloat r;
+    if (mm.isZero()) { r.sig = BigInt(); r.exp10 = 0; r.prec = p; return r; }
+    r.sig = hiNeg ? negate(mm) : mm;
+    r.exp10 = re;
+    r.prec = p;
+    r.normalize();
+    return r;
+}
+
+inline BigFloat bigfloatSub(const BigFloat &a, const BigFloat &b) {
+    BigFloat nb = b;
+    nb.sig = negate(nb.sig);
+    return bigfloatAdd(a, nb);
+}
+
+inline BigFloat bigfloatMul(const BigFloat &a, const BigFloat &b) {
+    int p = a.prec > b.prec ? a.prec : b.prec;
+    if (p < 1) p = 1;
+    if (a.isZero() || b.isZero()) return BigFloat::zero(p);
+    { BigFloat fr; if (a.fastMul(b, p, fr)) return fr; }
+    BigFloat r;
+    r.sig = mul(a.sig, b.sig);
+    r.exp10 = gjtypes::checkedExp(a.exp10, b.exp10);
+    r.prec = p;
+    r.normalize();
+    return r;
+}
+
+inline BigFloat bigfloatDiv(const BigFloat &a, const BigFloat &b) {
+    int p = a.prec > b.prec ? a.prec : b.prec;
+    if (p < 1) p = 1;
+    if (b.isZero()) throw std::runtime_error("GJBIN: BigFloat division by zero");
+    if (a.isZero()) return BigFloat::zero(p);
+    { BigFloat fr; if (a.fastDiv(b, p, fr)) return fr; }
+    long long adj = 0;
+    BigInt q = gjtypes::divSigToPrec(a.sig, b.sig, p, adj);
+    long long e = gjtypes::checkedExp(a.exp10, gjtypes::negExp(b.exp10));
+    e = gjtypes::checkedExp(e, adj);
+    BigFloat r;
+    r.sig = q;
+    r.exp10 = e;
+    r.prec = p;
+    r.normalize();
+    return r;
+}
+
+inline BigFloat bigfloatNeg(const BigFloat &a) {
+    BigFloat r = a;
+    r.sig = negate(r.sig);
+    return r;
+}
+inline BigFloat absBigFloat(const BigFloat &a) {
+    BigFloat r = a;
+    if (r.sig.isNeg()) r.sig = negate(r.sig);
+    return r;
+}
+inline bool operator==(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) == 0; }
+inline bool operator!=(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) != 0; }
+inline bool operator<(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) < 0; }
+inline bool operator<=(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) <= 0; }
+inline bool operator>(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) > 0; }
+inline bool operator>=(const BigFloat &a, const BigFloat &b) { return bigfloatCmp(a, b) >= 0; }
+inline BigFloat operator+(const BigFloat &a, const BigFloat &b) { return bigfloatAdd(a, b); }
+inline BigFloat operator-(const BigFloat &a, const BigFloat &b) { return bigfloatSub(a, b); }
+inline BigFloat operator*(const BigFloat &a, const BigFloat &b) { return bigfloatMul(a, b); }
+inline BigFloat operator/(const BigFloat &a, const BigFloat &b) { return bigfloatDiv(a, b); }
+inline BigFloat operator-(const BigFloat &a) { return bigfloatNeg(a); }
+
+using BigFrac = BigRat;
+using BigFraction = BigRat;
+using BigDec = BigFloat;
+using BigDecimal = BigFloat;
+
+inline std::ostream &operator<<(std::ostream &os, const BigRat &x) { return os << x.str(); }
+inline std::ostream &operator<<(std::ostream &os, const BigFloat &x) { return os << x.str(); }
+
+inline BigInt ToBigInt(const BigRat &r) { return r.truncToBigInt(); }
+inline BigInt ToBigInt(const BigFloat &f) { return f.truncToBigInt(); }
+inline BigRat ToBigRat(const BigInt &x) { return BigRat(x); }
+inline BigRat ToBigRat(const BigFloat &f) { return f.toBigRat(); }
+inline BigFloat ToBigFloat(const BigInt &x, int prec = 50) { return BigFloat(x, prec); }
+inline BigFloat ToBigFloat(const BigRat &r, int prec = 50) { return BigFloat(r, prec); }
 
 } // namespace gjbin
 #endif
 
 #endif // GJDJF_BIN_H
+
+

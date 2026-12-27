@@ -1,0 +1,6 @@
+# 独立验收：main parse leaf5 候选（AF00C513...），固定口径重新编译并运行
+verify_fft     total=78  fail=0
+verify_big     total=68  fail=0
+verify_small   total=12  fail=0
+verify_radix   total=840 fail=0
+boundary36     total=130 fail=0

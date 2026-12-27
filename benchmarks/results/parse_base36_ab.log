@@ -1,0 +1,7 @@
+# 独立验收：main 54C4 -> parse leaf5 AF00，固定口径 -O2 -std=c++11 -mprefer-vector-width=128 -DGJBIN_DISABLE_PAR=1
+# 绑核 GJ_CPU_MASK=4（CPU2），7 轮交替；以下数值来自本轮终端实测汇总
+# 列：case base_med_us cand_med_us delta_pct cand_wins
+divmod_100k_50k 886.60 902.88 +1.8 4/7
+toBase36_20k    256.16 260.66 +1.8 3/7
+parseBase36_20k 130.57 119.37 -8.6 5/7
+# 说明：divmod/toBase36 代码未改，±2% 属噪声；parse 降幅 8.6%。
