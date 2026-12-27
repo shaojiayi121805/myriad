@@ -1,0 +1,4 @@
+# 单头发布物与模块源码统一使用 LF，保证拼接脚本生成结果在各平台一致
+myriad.h text eol=lf
+src/** text eol=lf
+scripts/** text eol=lf

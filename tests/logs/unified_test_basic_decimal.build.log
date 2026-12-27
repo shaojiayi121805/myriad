@@ -1,7 +1,0 @@
-<build-dir>\tests\test_basic.cpp: In function 'int main()':
-<build-dir>\tests\test_basic.cpp:22:7: error: 'struct myriad::BigInt' has no member named 'addSmallInPlace'
-   22 |     b.addSmallInPlace(1);
-      |       ^~~~~~~~~~~~~~~
-<build-dir>\tests\test_basic.cpp:25:13: error: 'struct myriad::BigInt' has no member named 'toHex'
-   25 |     check(a.toHex() == "18ee90ff6c373e0ee4e3f0ad2", "toHex");
-      |             ^~~~~
