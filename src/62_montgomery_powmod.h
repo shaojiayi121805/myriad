@@ -744,10 +744,10 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
             int iter = 1;
             while (iter < (int)k) {
                 iter <<= 1;
-                BigInt xx = mulAbs(x, x);
-                BigInt ax = mulAbs(odd, xx);
+                // Newton iteration for a^{-1} mod 2^k: x' = x * (2 - a*x).
+                BigInt ax = mulAbs(odd, x);
                 BigInt t = sub(BigInt(2ULL), ax);
-                BigInt nx = mulAbs(x, t);
+                BigInt nx = mul(x, t); // signed: t may be negative
                 nx = modPos(nx, modpow2);
                 x = nx;
             }
