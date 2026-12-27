@@ -44,7 +44,14 @@ inline BigInt pow10Large(long long k) {
     return Pow(BigInt(10), BigInt(k));
 }
 inline const BigInt &pow10Ref(long long k) {
+#if defined(_WIN32)
+    // MinGW 默认 thread_local 走 emutls 函数调用（约 30 ns/次），
+    // 这里改用原生 FLS 槽，pow10 查询降到十纳秒量级。
+    static GjTlsSlot<std::vector<BigInt> > slot;
+    std::vector<BigInt> &cache = slot.get();
+#else
     static thread_local std::vector<BigInt> cache;
+#endif
     if (cache.empty()) cache.push_back(BigInt(1));
     while ((long long)cache.size() <= k)
         cache.push_back(mul(cache.back(), BigInt(10)));
@@ -234,6 +241,74 @@ inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long 
     return q;
 }
 
+template<uint64_t D>
+inline uint64_t divSmallAbsConst(BigInt &q) {
+    uint64_t rem = 0;
+    for (size_t i = q.d.size(); i-- > 0;) {
+        unsigned __int128 cur = ((unsigned __int128)rem << 64) | q.d[i];
+        q.d[i] = (uint64_t)(cur / D);
+        rem = (uint64_t)(cur % D);
+    }
+    q.norm();
+    return rem;
+}
+inline void addAbsInPlace(BigInt &t, const BigInt &r) {
+    size_t rn = r.d.size();
+    if (!rn) return;
+    if (t.d.size() < rn) t.d.resize(rn, 0);
+    uint64_t carry = 0;
+    size_t tn = t.d.size();
+    for (size_t i = 0; i < tn; i++) {
+        unsigned __int128 s = (unsigned __int128)t.d[i] + (i < rn ? r.d[i] : 0) + carry;
+        t.d[i] = (uint64_t)s;
+        carry = (uint64_t)(s >> 64);
+        if (!carry && i >= rn) break;
+    }
+    if (carry) t.d.push_back(carry);
+}
+// BigFloat 专用：|ma|、|mb| 的有效位数都不超过 p 时，试商 q 的位数必为
+// p+2 或 p+3（shift = p+2+db-da），舍入只需处理 1~3 位，且除的是 10/100/1000
+// 这类小整数，避免通用 divmod(q, 10^drop) 的整段 BigInt 除法。
+inline BigInt divSigToPrecBF(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
+    bool ng = (ma.isNeg() != mb.isNeg());
+    BigInt A = absVal(ma), B = absVal(mb);
+    long long da = (long long)digitCount(A), db = (long long)digitCount(B);
+    long long shift = (long long)p + 2 + db - da;
+    if (shift < 0) shift = 0;
+    if (shift > POW10_LIMIT) throw std::overflow_error("MYRIAD: precision too large");
+    BigInt N = shift ? mul(A, pow10(shift)) : A;
+    BigInt q, r;
+    divmod(N, B, q, r);
+    long long qd = (long long)digitCount(q);
+    long long drop = qd - (long long)p;
+    if (drop <= 0) {
+        expAdj = -shift;
+    } else if (drop <= 3) {
+        uint64_t low, dsmall;
+        if (drop == 1) { low = divSmallAbsConst<10>(q); dsmall = 10; }
+        else if (drop == 2) { low = divSmallAbsConst<100>(q); dsmall = 100; }
+        else { low = divSmallAbsConst<1000>(q); dsmall = 1000; }
+        BigInt t = mulSmall(B, low);
+        addAbsInPlace(t, r);
+        BigInt twice = mulSmall(t, 2);
+        BigInt den = mulSmall(B, dsmall);
+        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
+        expAdj = drop - shift;
+    } else {
+        BigInt p10 = pow10(drop);
+        BigInt high, lowBig;
+        divmod(q, p10, high, lowBig);
+        q = high;
+        BigInt remNum = add(mul(lowBig, B), r);
+        BigInt twice = add(remNum, remNum);
+        BigInt den = mul(B, p10);
+        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
+        expAdj = checkedExp(-shift, drop);
+    }
+    if (ng && !q.isZero()) q.neg = true;
+    return q;
+}
+
 // ------------------------------------------------------------
 //  BigFloat 十进制分块快路径（prec <= 200）
 //    - 有效数字缓存为固定容量 base 10^8 块（DC_MAX=56）；
@@ -304,25 +379,26 @@ inline bool dcSub(const dc_t *a, int na, const dc_t *b, int nb,
 inline bool dcMul(const dc_t *a, int na, const dc_t *b, int nb,
                   dc_t *out, int &no) {
     if (na + nb > DC_MAX) return false;
-    uint64_t coeff[DC_MAX];
-    int on = na + nb;
-    for (int i = 0; i < on; i++) coeff[i] = 0;
-    for (int i = 0; i < na; i++) {
-        uint64_t ai = a[i];
-        for (int j = 0; j < nb; j++) coeff[i + j] += ai * b[j];
-    }
+    // 对角线卷积：每个输出块在寄存器内累加后立刻归一化，省掉系数数组的
+    // 读改写与单独清零。块数不超过 DC_MAX，单个系数的上界
+    // DC_MAX*(DC_BASE-1)^2 < 2^63，uint64_t 不会溢出。
     uint64_t carry = 0;
-    for (int i = 0; i < on; i++) {
-        uint64_t cur = coeff[i] + carry;
-        out[i] = (dc_t)(cur % DC_BASE);
-        carry = cur / DC_BASE;
+    int on = 0;
+    for (int k = 0; k < na + nb - 1; k++) {
+        int i0 = k - (nb - 1); if (i0 < 0) i0 = 0;
+        int i1 = k < na - 1 ? k : na - 1;
+        uint64_t sum = 0;
+        for (int i = i0; i <= i1; i++) sum += (uint64_t)a[i] * b[k - i];
+        sum += carry;
+        out[on++] = (dc_t)(sum % DC_BASE);
+        carry = sum / DC_BASE;
     }
-    no = on;
     while (carry) {
-        if (no >= DC_MAX) return false;
-        out[no++] = (dc_t)(carry % DC_BASE);
+        if (on >= DC_MAX) { no = on; return false; }
+        out[on++] = (dc_t)(carry % DC_BASE);
         carry /= DC_BASE;
     }
+    no = on;
     dcTrim(out, no);
     return true;
 }
@@ -345,10 +421,20 @@ inline bool dcScale10(const dc_t *in, int n, long long diff,
                       dc_t *out, int &no) {
     if (diff < 0) return false;
     if (n <= 0) { no = 0; return true; }
+    if (diff == 0) {
+        std::memcpy(out, in, (size_t)n * sizeof(dc_t));
+        no = n;
+        return true;
+    }
     int cs = (int)(diff / 8);
     int r = (int)(diff % 8);
     if (cs < 0 || n + cs + 1 > DC_MAX) return false;
-    for (int i = 0; i < cs; i++) out[i] = 0;
+    if (cs) std::memset(out, 0, (size_t)cs * sizeof(dc_t));
+    if (r == 0) {
+        std::memcpy(out + cs, in, (size_t)n * sizeof(dc_t));
+        no = n + cs;
+        return true;
+    }
     uint64_t carry = 0;
     uint64_t mul = dcP10[r];
     for (int i = 0; i < n; i++) {
@@ -699,56 +785,72 @@ uint64_t calcDecKey() const {
             dcKey = calcDecKey(); dcReady = true;
             return;
         }
+        // 每 16 位十进制数一个 u64 字，从高位起 Horner 建二进制有效数字。
+        // 把乘 10^16 与加低字合并成一次 limb 扫描，避免每字两遍循环。
         sig.d.reserve((size_t)(n / 2 + 3));
         const uint64_t HORNER = 10000000000000000ULL;
         int i = n - 1;
         if (n % 2 == 1) {
-            sig.addSmallInPlace(a[i]);
+            uint64_t w = a[i];
+            if (w) sig.d.push_back(w);
             i--;
+        } else {
+            uint64_t w = (uint64_t)a[i] * gjtypes::gjbfdec::DC_BASE + a[i - 1];
+            if (w) sig.d.push_back(w);
+            i -= 2;
         }
         for (; i >= 1; i -= 2) {
             uint64_t word = (uint64_t)a[i] * gjtypes::gjbfdec::DC_BASE + a[i - 1];
-            sig.mulSmallInPlace(HORNER);
-            sig.addSmallInPlace(word);
+            uint64_t carry = word;
+            for (size_t k = 0; k < sig.d.size(); k++) {
+                unsigned __int128 cur = (unsigned __int128)sig.d[k] * HORNER + carry;
+                sig.d[k] = (uint64_t)cur;
+                carry = (uint64_t)(cur >> 64);
+            }
+            if (carry) sig.d.push_back(carry);
         }
         if (ng && !sig.isZero()) sig.neg = true;
         exp10 = e;
-        for (int k = 0; k < n; k++) dc[k] = a[k];
+        std::memcpy(dc, a, (size_t)n * sizeof(gjtypes::gjbfdec::dc_t));
         dcn = n;
         dcKey = calcDecKey(); dcReady = true;
     }
     bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
         if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
-        gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], B[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
+        gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
         int na = 0, nb = 0, nc = 0;
         long long ea = exp10, eb = b.exp10;
         long long diff = ea >= eb ? ea - eb : eb - ea;
         if (diff > ::myriad::tuning::bfdecExpDiffMax()) return false;
+        // 指数相等时两块都直接引用缓存；不等时只把指数较小的一侧放大。
+        const gjtypes::gjbfdec::dc_t *pa = dc, *pb = b.dc;
         if (ea >= eb) {
-            if (!gjtypes::gjbfdec::dcScale10(dc, dcn, diff, A, na)) return false;
-            nb = b.dcn; for (int i = 0; i < nb; i++) B[i] = b.dc[i];
+            na = dcn; nb = b.dcn;
+            if (diff && !gjtypes::gjbfdec::dcScale10(dc, dcn, diff, A, na)) return false;
+            pa = diff ? A : dc;
         } else {
-            if (!gjtypes::gjbfdec::dcScale10(b.dc, b.dcn, diff, B, nb)) return false;
-            na = dcn; for (int i = 0; i < na; i++) A[i] = dc[i];
+            na = dcn; nb = b.dcn;
+            if (!gjtypes::gjbfdec::dcScale10(b.dc, b.dcn, diff, A, nb)) return false;
+            pb = A;
         }
         bool negA = sig.neg, negB = b.sig.neg;
         bool negR = false;
         if (negA == negB) {
-            if (!gjtypes::gjbfdec::dcAdd(A, na, B, nb, C, nc)) return false;
+            if (!gjtypes::gjbfdec::dcAdd(pa, na, pb, nb, C, nc)) return false;
             negR = negA;
         } else {
-            int c = gjtypes::gjbfdec::dcCmp(A, na, B, nb);
+            int c = gjtypes::gjbfdec::dcCmp(pa, na, pb, nb);
             if (c == 0) {
                 r.prec = p;
                 r.setFromDecChunks(C, 0, false, 0);
                 return true;
             }
             if (c > 0) {
-                if (!gjtypes::gjbfdec::dcSub(A, na, B, nb, C, nc)) return false;
+                if (!gjtypes::gjbfdec::dcSub(pa, na, pb, nb, C, nc)) return false;
                 negR = negA;
             } else {
-                if (!gjtypes::gjbfdec::dcSub(B, nb, A, na, C, nc)) return false;
+                if (!gjtypes::gjbfdec::dcSub(pb, nb, pa, na, C, nc)) return false;
                 negR = negB;
             }
         }
@@ -789,18 +891,18 @@ uint64_t calcDecKey() const {
         uint64_t low = gjtypes::gjbfdec::dcDivPow10InPlace(Q, qn, (int)drop);
         gjtypes::gjbfdec::dc_t T[gjtypes::gjbfdec::DC_MAX], T2[gjtypes::gjbfdec::DC_MAX], TH[gjtypes::gjbfdec::DC_MAX];
         int nt = b.dcn;
-        for (int i = 0; i < nt; i++) T[i] = b.dc[i];
+        std::memcpy(T, b.dc, (size_t)nt * sizeof(gjtypes::gjbfdec::dc_t));
         if (!gjtypes::gjbfdec::dcMulSmallInPlace(T, nt, low)) return false;
         if (rn > 0) {
             gjtypes::gjbfdec::dc_t S[gjtypes::gjbfdec::DC_MAX]; int ns = 0;
             if (!gjtypes::gjbfdec::dcAdd(T, nt, R, rn, S, ns)) return false;
-            nt = ns; for (int i = 0; i < ns; i++) T[i] = S[i];
+            nt = ns; std::memcpy(T, S, (size_t)ns * sizeof(gjtypes::gjbfdec::dc_t));
         }
         int nt2 = nt;
-        for (int i = 0; i < nt; i++) T2[i] = T[i];
+        std::memcpy(T2, T, (size_t)nt * sizeof(gjtypes::gjbfdec::dc_t));
         if (!gjtypes::gjbfdec::dcMulSmallInPlace(T2, nt2, 2)) return false;
         int nth = b.dcn;
-        for (int i = 0; i < nth; i++) TH[i] = b.dc[i];
+        std::memcpy(TH, b.dc, (size_t)nth * sizeof(gjtypes::gjbfdec::dc_t));
         if (!gjtypes::gjbfdec::dcMulSmallInPlace(TH, nth, gjtypes::gjbfdec::dcP10[(int)drop])) return false;
         if (gjtypes::gjbfdec::dcCmp(T2, nt2, TH, nth) >= 0) gjtypes::gjbfdec::dcAddOne(Q, qn);
         long long adj = drop - shift;
@@ -1097,14 +1199,15 @@ inline BigFloat bigfloatDiv(const BigFloat &a, const BigFloat &b) {
     if (a.isZero()) return BigFloat::zero(p);
     { BigFloat fr; if (a.fastDiv(b, p, fr)) return fr; }
     long long adj = 0;
-    BigInt q = gjtypes::divSigToPrec(a.sig, b.sig, p, adj);
+    BigInt q = gjtypes::divSigToPrecBF(a.sig, b.sig, p, adj);
     long long e = gjtypes::checkedExp(a.exp10, gjtypes::negExp(b.exp10));
     e = gjtypes::checkedExp(e, adj);
     BigFloat r;
-    r.sig = q;
+    r.sig = std::move(q);
     r.exp10 = e;
     r.prec = p;
-    r.normalize();
+    // divSigToPrecBF 已按 p 位舍入，只需恢复“有效数字不带尾随零”的规范形式。
+    gjtypes::stripTrailingZeros(r.sig, r.exp10);
     return r;
 }
 
