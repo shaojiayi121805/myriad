@@ -28558,10 +28558,10 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
             int iter = 1;
             while (iter < (int)k) {
                 iter <<= 1;
-                BigInt xx = mulAbs(x, x);
-                BigInt ax = mulAbs(odd, xx);
+                // Newton iteration for a^{-1} mod 2^k: x' = x * (2 - a*x).
+                BigInt ax = mulAbs(odd, x);
                 BigInt t = sub(BigInt(2ULL), ax);
-                BigInt nx = mulAbs(x, t);
+                BigInt nx = mul(x, t); // signed: t may be negative
                 nx = modPos(nx, modpow2);
                 x = nx;
             }
@@ -28932,7 +28932,10 @@ inline void mulSmallMont(const MontCtx &ctx, const GjVec &a, int64_t v,
 }
 inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     const int nn = ctx.n;
-    long long mag = 3; int sgn = -1; int64_t D = 0; bool found = false;
+    // Selfridge Method A: scan D in {5, -7, 9, -11, ...} for the first D with
+    // Jacobi(D, n) = -1.  (D = +/-3 is deliberately excluded from the sequence;
+    // D = -3 gives Q = 1 and makes Fermat numbers false Lucas pseudoprimes.)
+    long long mag = 5; int sgn = 1; int64_t D = 0; bool found = false;
     for (int it = 0; it < 2000 && mag < 100000; it++, mag += 2, sgn = -sgn) {
         D = (int64_t)(sgn * mag);
         int j = jacobiSmallD(D, n);

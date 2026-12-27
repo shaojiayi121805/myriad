@@ -194,7 +194,10 @@ inline void mulSmallMont(const MontCtx &ctx, const GjVec &a, int64_t v,
 }
 inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     const int nn = ctx.n;
-    long long mag = 3; int sgn = -1; int64_t D = 0; bool found = false;
+    // Selfridge Method A: scan D in {5, -7, 9, -11, ...} for the first D with
+    // Jacobi(D, n) = -1.  (D = +/-3 is deliberately excluded from the sequence;
+    // D = -3 gives Q = 1 and makes Fermat numbers false Lucas pseudoprimes.)
+    long long mag = 5; int sgn = 1; int64_t D = 0; bool found = false;
     for (int it = 0; it < 2000 && mag < 100000; it++, mag += 2, sgn = -sgn) {
         D = (int64_t)(sgn * mag);
         int j = jacobiSmallD(D, n);
