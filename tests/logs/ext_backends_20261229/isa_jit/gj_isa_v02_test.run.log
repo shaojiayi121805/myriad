@@ -1,0 +1,4 @@
+EXIT_CODE=0
+----- stdout -----
+GJ_ISA_V02 OK fails=0 cases=160
+----- stderr -----

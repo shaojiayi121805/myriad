@@ -1,0 +1,4 @@
+EXIT_CODE=0
+----- stdout -----
+EXT_ISA_JIT_OK checks=952 fail=0
+----- stderr -----

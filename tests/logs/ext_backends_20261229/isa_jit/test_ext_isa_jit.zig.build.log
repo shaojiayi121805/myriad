@@ -1,0 +1,2 @@
+=== test_ext_isa_jit [zig] build exit=0 ===
+cmd: C:\dsh-work\ext-isa\zig.exe 

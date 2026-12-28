@@ -1,0 +1,4 @@
+EXIT_CODE=0
+----- stdout -----
+IR_EXT_TEST checks=84 fails=0
+----- stderr -----

@@ -1,0 +1,2 @@
+=== test_ext_isa_jit [gpp] build exit=0 ===
+cmd: g++ 

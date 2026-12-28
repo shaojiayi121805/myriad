@@ -1,6 +1,6 @@
 # Myriad（万象）
 
-Myriad（万象）是一个用 C++11 编写的任意精度大数单头文件库（`myriad.h`），提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点）三套高层接口，并附带可选的 CUDA 乘法后端。
+Myriad（万象）是一个用 C++11 编写的任意精度大数单头文件库（`myriad.h`），提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点）三套高层接口，并附带可选的 CUDA 乘法后端，以及一组默认不编译、仅 opt-in 的扩展后端（`extensions/`，其中未在真机验证的后端默认回退 CPU）。
 
 > **AI 生成声明**：本仓库的代码、测试程序、文档和基准数据整理主要由 AI 助手（豆包）生成、修改或完成；人类使用者负责提出需求、提供运行环境并决定是否发布。AI 生成内容可能存在错误、遗漏或与实际实现不符之处，请在依赖前自行核验。本项目按“现状”提供，不保证准确性、完整性或适用于特定用途。
 
@@ -53,6 +53,13 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 - **线程数与单线程自适应**：`MYRIAD_THREADS` 限制参与运算的线程数（不超过硬件并发数）；`MYRIAD_MAX_THREADS` 控制线程池上限（默认 `min(硬件并发, 64)`）。当可用线程数为 1 且未显式覆盖并行阈值时，并行阈值自动提高到极大值，避免无收益的线程池调度；显式环境变量优先。
 - **阈值标定**：`tools/calibrate_thresholds.cpp` 是独立标定程序（运行期不会自动执行）；本机 i5-12600KF 的标定结果见 `benchmarks/results/thresholds_calibration_20261227.log` / `.csv`。阈值盘点与接入映射见 `config/thresholds_inventory.md`、`config/thresholds_mapping.md`。默认阈值来自本机 AVX2 实测，不宣称对其他 CPU 最优。
 - **CUDA 后端**：当前只实现 NVIDIA CUDA（大整数乘法/平方）。运行期通过 `cudaDeviceProp` 探测算力、SM 数、warpSize、显存、共享内存与协作启动能力（`Gpu::Caps()` / `Gpu::Backends()` / `Gpu::Probe()`），由纯函数 `Gpu::SelectPlan` 按可用性、厂商、规模下限（`MYRIAD_CUDA_MIN_LIMBS`，运行期可覆盖）、NTT 容量上限、快路径能力逐级决定走 GPU 还是回退 CPU。后端抽象已预留 AMD/Intel/Apple 厂商枚举，但均未实现，选择器对非 NVIDIA CUDA 一律回退 CPU。未测试其他 GPU 厂商或型号，不能据此推断其表现。
+- **多厂商 GPU 扩展与 ISA/JIT/IR 扩展（`extensions/`，全部默认关闭）**：统一 C ABI `extensions/common/myriad_gpu_backend.h` + 注册/选择器 `src/87_gpu_multivendor.h`、`src/86_gpu_adaptive.h`、`src/85_gpu_runtime.h` 已并入 `myriad.h`；`MYRIAD_ENABLE_OPENCL/HIP/SYCL/METAL` 均为 0。各后端现状（详见 [extensions/README.md](extensions/README.md)）：
+  - **OpenCL（通用）**：`extensions/opencl/myriad_opencl.cpp`，动态加载 ICD、内嵌 4 个 OpenCL C 内核 + 3 素数 NTT + 主机 Garner CRT；仅经 cloud PoCL CPU 逻辑验证 `checks=20 fail=0 fallback=7`，**真实 GPU 未实跑**（本机仅在探测层见 RTX 5060，未执行 kernel）；`verified=0`。
+  - **HIP/ROCm**：`extensions/hip/myriad_hip.hip`（1770 行纯 ASCII），仅静态检查 + 主机桩 `-fsyntax-only`；无 hipcc / 无 AMD GPU，**未编译、未真机验证**；`verified=0, usable=0`。
+  - **SYCL/oneAPI**：`extensions/sycl/myriad_sycl.cpp`，仅静态自检；无 icpx/dpcpp / 无 Intel GPU，**未编译、未真机验证**；`verified=0`。
+  - **Metal**：`extensions/metal/myriad_metal.mm` + `myriad_metal_kernel.metal`，仅静态自检；无 Xcode/Metal，**未编译、未真机验证**；`verified=0`。
+  - **GJ-ISA/JIT/IR**：`extensions/isa_jit/{isa,jit,ir}/` 作为 opt-in 扩展接入。ISA 解释器保留为参考/校验后端；**JIT 引擎、JIT 的 VM 包装路径与 NTT 蝶形实测更慢/不划算，已回退**（不接入生产 `myriad.h` 分派、默认不编译不启用、仅留 `extensions/isa_jit/`）；GJ-IR 保留 opt-in 前端原型，不进生产 codegen。
+  - **统一回退规则**：非 CUDA 后端 `verified=0` 时 `Gpu::SelectPlan` 默认拒绝并回退 CPU，仅 `MYRIAD_GPU_ALLOW_UNVERIFIED=1` 可显式放开；任何负返回均回退 CPU。**未真机验证不得声称已测性能**；ISA/JIT 有实测基准（见 `benchmarks/bench_ext_isa_jit.cpp`），其余 GPU 扩展无 GPU 性能数字。
 - **ARM64 NEON 内核**：aarch64 + NEON 编译期探测，为 limb 级加、减、异或、左右移位提供 NEON 内核及独立分派表（阈值 `MYRIAD_NEON_MIN` / `MYRIAD_XOR_NEON_MIN` / `MYRIAD_SHIFT_NEON_MIN`），可用 `MYRIAD_FORCE_BACKEND=neon|scalar|auto` 与 `MYRIAD_DISABLE_NEON=1` 控制；ARM64 真机 CI runner 上 `test_neon_arm64` 6936 checks / 0 fail，微基准 add 1551.7→1345.8 µs（1.15×）、sub 1972.3→1374.0 µs（1.44×），xor/shl/shr 与标量基本持平；NEON 乘法核尚未实现。
 - **CPU 分档（`MYRIAD_PROFILE`）**：`auto|legacy|avx512|generic`，优先级 环境变量 > 编译期 `-D` > 档位 > legacy 回落；`config/myriad_thresholds.h` 新增 `MYRIAD_PROFILE_*` 档位段。当前 `avx512` / `generic` 档继承 legacy 数值并标注“未实测”——本机 i5-12600KF 与云主机 AMD EPYC 7Y83（Zen3）均无 AVX-512，**AVX-512 仍属只编译、未真机执行**。
 - **诚实边界**：自动选择只覆盖“当前已实现的内核 + 运行期阈值/线程自适应”，不做启动基准测试，也不宣称对其他 CPU/GPU 已经最优；CI 的强制后端矩阵验证的是分派与回退逻辑，不等于在对应硬件上的性能实测（GitHub 托管 runner 的 CPU 型号不固定，本机 i5-12600KF 无 AVX-512）。ARM64 作业自 2026-12-28 起为阻断作业，实跑 NEON 对拍与标量回退。
@@ -76,6 +83,8 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 
 2026-12-28 合并本轮修复后的 main 再次全量回归（Windows x64，Zig/clang 22，日志 `tests/logs/merged_main_full_tests_20261228.log`）：`test_regressions` 9、`test_profiles`、`test_fuzz_regressions` 24、`test_bigfloat_review` 1724、`test_fuzz_regressions_b` 289 与上表各项、`test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全部 `rc=0`，`ALL_OK=True`；`test_neon_arm64` 在 x86 上按预期 skip（ARM64 真机由 CI runner 实跑）。
 
+2026-12-29 扩展后端分支（`agent/ext-backends`，基线 main `3123d2c`）回归（Windows x64，g++ 16.2.0）：`test_basic` 15、`test_dispatch`、`test_profiles`、`test_regressions` 668、`gpu_selector_test` 15、`test_bigtypes` 95 全部 `rc=0`；`test_gpu_multivendor` 离线/注册表（默认 20 checks、stub 全开 32 checks）0 fail；`test_ext_isa_jit` `checks=952 fail=0`（g++/Zig）；`test_opencl_backend` 在云主机 PoCL CPU 上 `checks=20 fail=0 fallback=7`；`test_24h` 默认 smoke `RESULT=PASS`、`--ext-backends` 严格 opt-in 路径已分别验证通过/失败分支（见 [extensions/README.md](extensions/README.md) 与 `tests/logs/ext_backends_20261229/`）；`myriad.h --check` 通过（1,092,957 bytes，纯 ASCII，无 BOM）。`gpu_transition_test` 因本机无 libgmp 未编译（环境限制，非本轮改动）；未在本机 GPU 上执行任何新扩展后端 kernel，未做 24h 实跑。
+
 2026-12-28 新增、2026-12-29 扩展自包含 24H 测试套件 [`tests/test_24h.cpp`](tests/test_24h.cpp)（纯 ASCII，不依赖 GMP；默认 CPU 路径不需要 CUDA）。默认运行 24 小时：先跑定向边界用例，再进入分层调度的主循环（默认边界/对抗输入 ≥35%、阈值/过渡带 ≥15%、其余随机；默认开启严格比例断言，实际比例低于目标即 FAIL，汇总打印各类计数与比例）。扩展路径必须显式 opt-in：`--cuda`（或 `MYRIAD_24H_CUDA=1`，仅在 `-DMYRIAD_ENABLE_CUDA=1` 且已链接 `myriad_cuda` 后端时运行）、`--parallel`（或 `MYRIAD_24H_PARALLEL=1`）、`--backends auto,scalar,sse2,avx1,avx2,avx512`（或 `MYRIAD_24H_BACKENDS=...`，按后端顺序起子进程检查 SIMD 内核）。默认不开启扩展时只打印 `CUDA_SKIP`/`PARALLEL_SKIP`/`BACKENDS_SKIP`，绝不初始化 GPU；显式 `--cuda` 且已编入 CUDA 但实际 GPU kernel 执行次数为 0 时判 FAIL，设备不可用也判 FAIL，不静默跳过。CUDA 扩展在主循环每轮按阶段调度 GPU 运算并立即与 CPU 基准逐 limb 比对，覆盖 warp 尾巴/奇数块、shared memory 边界、NTT `maxNttLog±1`/容量回退、batch 上限与尾块、fastpath↔fallback 切换、`MYRIAD_CUDA_MIN_LIMBS` 边界；独立计数见汇总 `cuda_checks/cuda_fail/ext_ops/ext_fallbacks/...`。本仓库没有 JIT 实现，测试不伪造或声称运行 JIT。运行命令：
 
 ```powershell
@@ -84,6 +93,9 @@ g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
 .\test_24h --seconds 2 --seed 0x24c0ffee20261228
 # 可选扩展（仅用户明确要求且机器空闲时手动运行；默认 24H 不自动跑 CUDA）：
 .\test_24h --hours 24 --cuda --parallel --backends auto,scalar,sse2,avx1,avx2,avx512
+# 扩展后端 opt-in（默认不请求时打印 EXT_BACKENDS_SKIP=not_requested；请求未编译/不可用/ops==0 均判 FAIL）：
+.\test_24h --seconds 10 --ext-backends isa,jit    # 需 -DMYRIAD_24H_ENABLE_ISA_JIT=1 编译
+.\test_24h --seconds 30 --ext-backends opencl     # 需 -DMYRIAD_ENABLE_OPENCL=1 链接 myriad_opencl.cpp；未验证后端还须 MYRIAD_GPU_ALLOW_UNVERIFIED=1
 ```
 
 （Windows 下可执行文件为 `test_24h.exe`。）本机只做单进程轻量 CPU smoke：`--seconds 2` 输出 `RESULT=PASS`、checks=29680、fail=0、iterations=2130、elapsed_s=2.003，`boundary_ratio=0.350235`、`threshold_ratio=0.150235`（日志 `tests/logs/test_24h_smoke_20261229_extensions.log`）；未在本机启动 24h 实跑、未实际运行 CUDA/并行扩展测试（仅单进程语法检查 CUDA 条件编译路径）。旧通用 soak `tests/soak_24h.cpp` 保留。
@@ -159,9 +171,10 @@ g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
 | `tools/calibrate_thresholds.cpp`、`scripts/run_calibrate.ps1` | 独立阈值标定程序与运行脚本（本机结果见 `benchmarks/results/thresholds_calibration_20261227.*`）。 |
 | `.github/workflows/ci.yml` | GitHub Actions CI：Linux GCC/Clang、ASan+UBSan、Windows MinGW、ARM64（阻断作业，含 NEON 对拍与微基准），以及强制后端/阈值覆盖矩阵；macOS 作业独立在 `macos-ci.yml`（best-effort）。 |
 | `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用；含设备能力探测（`myriad_cuda_caps`）。 |
+| `extensions/` | opt-in 扩展后端：`common/myriad_gpu_backend.h`（统一 C ABI）、`opencl/`、`hip/`、`sycl/`、`metal/`、`isa_jit/{isa,jit,ir}/`，默认不编译不启用；详见 [extensions/README.md](extensions/README.md)。 |
 | `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
 | `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
-| `tests/`、`tests/logs/` | 功能/对拍/分派与 GPU 选择器测试源码及最近一次运行日志（含 `test_dispatch.cpp`、`test_profiles.cpp`、`gpu_selector_test.cpp`、`gpu_stress.cpp`、`gpu_transition_test.cpp`、`test_regressions.cpp`、`test_fuzz_regressions.cpp`、`test_fuzz_regressions_b.cpp`、`test_bigfloat_review.cpp`、`test_neon_arm64.cpp`、`soak_24h.cpp`、`test_24h.cpp`）。 |
+| `tests/`、`tests/logs/` | 功能/对拍/分派与 GPU 选择器测试源码及最近一次运行日志（含 `test_dispatch.cpp`、`test_profiles.cpp`、`gpu_selector_test.cpp`、`test_gpu_multivendor.cpp`、`test_ext_isa_jit.cpp`、`test_opencl_backend.cpp`、`gpu_stress.cpp`、`gpu_transition_test.cpp`、`test_regressions.cpp`、`test_fuzz_regressions.cpp`、`test_fuzz_regressions_b.cpp`、`test_bigfloat_review.cpp`、`test_neon_arm64.cpp`、`soak_24h.cpp`、`test_24h.cpp`）。 |
 | `benchmarks/`、`benchmarks/results/` | 基准源码、原始日志与整理后的 CSV。 |
 | `examples/quickstart.cpp` | 展示 `BigInt` / `BigRat` / `BigFloat` 的最小示例。 |
 | 归档原型（不在本分支） | 11 个早期独立原型与实验模块（汇编、HAL、并行、平台适配、IR/ISA/JIT、生成器、硬件模型、DSL 等）已从主分支移除；其冻结快照仅保留在本地 `archive/prototypes` 分支（尚未推送公开远端，公开仓库不存在该分支）。本分支不再包含这些目录，也未逐项重新验证这些目录中的测试。 |
@@ -175,7 +188,7 @@ g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
 - `BigFloat` 不提供 NaN / Infinity 特殊值；除零、非法格式和指数越界会抛出标准异常；结果精度取两操作数 `prec` 的较大值，舍入为“恰好一半时远离零”。
 - GPU 后端只覆盖乘法/平方；2 万位单次延迟不赢单核 GMP，批量吞吐偏弱；历史 2 次间歇对拍不一致（原始失败日志未留存）已按同签名复现并修复：legacy 回退路径在 NTT 长度切换后重建旋转因子表时，可分页 H2D 拷贝未与计算流同步，改为流内拷贝 + 流同步，并补充回归测试（见上）；外部评审提到的多上下文 cooperative grid 并发、pbar 超时诊断等仍属未做专项实验的边界项。
 - 运行期自适应目前限于：x86-64 指令集选择、单线程自动关闭并行分派、线程池上限跟随硬件并发，以及集中阈值/环境变量覆盖；没有自动基准搜索。ARM64 已有 NEON 加/减/xor/移位内核（add/sub 微基准约 1.15×/1.44×，xor/移位基本持平），NEON 乘法核未实现，其余运算仍走标量 C++ 路径。
-- 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA（后端抽象里 AMD/Intel/Apple 仅为占位枚举、未实现，选择器对非 NVIDIA CUDA 一律回退 CPU），自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优；`MulBatch` 目前按首批操作数估算计划。
+- 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA 且仍是唯一在真机验证过的生产 GPU 后端。多厂商扩展（`extensions/`）已提供 OpenCL/HIP/SYCL/Metal 的 opt-in 源码与统一 ABI/选择器，但 **HIP/SYCL/Metal 仅静态检查或主机桩语法检查（未编译、未真机验证）**，OpenCL 仅通过 PoCL CPU 逻辑验证（真实 GPU 未实跑）；四者 `verified=0`、默认构建不启用，选择器默认回退 CPU（仅 `MYRIAD_GPU_ALLOW_UNVERIFIED=1` 可显式放开）。GJ-ISA/JIT/IR 作为 opt-in 扩展已接入，其中 JIT 引擎/VM 包装/NTT 蝶形因实测更慢/不划算已回退，不接入生产分派。自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优；`MulBatch` 目前按首批操作数估算计划。
 - GMP 对照基线未达样本目标：冻结基线每项仅 39–46 个合格样本（目标 ≥300）；2026-12-27 晚补采 pilot（30 轮）仅 12/30 达 `cpu_frac ≥ 0.97`，未追加样本（`benchmarks/results/gmp_baseline/ADDENDUM_20261227.md`）。2026-12-28 用当前头补跑 300 轮 × 23 项（6,900 样本，`VERIFY 23 OK / 0 FAIL`），但冻结规则下每项**接受样本 0**（233 轮被 `cpu_frac` 剔除、67 轮因哨兵阈值被剔除，绑核 12 疑似 E 核）；仅得到未过冻结过滤的描述性 raw 中位：`pow_3e300k` 约 655×，`parseDec`/`toDec`/`toBase36`/`parseBase36`/`sqrt`/`divmod` 约 4.5–7.3× 需优先复核（详见 `docs/BENCHMARKS.md` 第 10 节与 `benchmarks/results/gmp_baseline_300/`）。所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
 - 长时间差分 soak（24h 对压）本地未完成：历史上云主机留存 12 份旧 soak 日志均无 `SOAK_END`（死亡点集中在多线程阶段 626.9–765.5 s，根因未唯一确定）；按用户要求本地已停止重复启动并由用户云主机执行 24h soak，**本仓库没有 24h 通过记录**。 新增的 `tests/test_24h.cpp` 提供边界定向 + 随机不变量 24H 套件（本机仅完成 `--seconds 2` smoke，未做 24h 实跑）。CI 仅覆盖 ASan+UBSan，无 TSan（BigFloat 并发读修复用 8 线程压测验收）；MSVC 原生、macOS 原生、32 位、大端、RVV 未实测；ARM64 仅有 NEON 微基准，无完整性能基准。AVX-512：本机 i5-12600KF 无 AVX-512，云主机实测为 AMD EPYC 7Y83（Zen3，无 AVX-512 flags），故 AVX-512 仍只编译未真机执行；CPU 分档机制 `MYRIAD_PROFILE=auto|legacy|avx512|generic` 已合入 main（`avx512`/`generic` 档当前继承 legacy 数值并标未实测）。
 

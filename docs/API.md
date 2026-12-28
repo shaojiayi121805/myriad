@@ -234,6 +234,23 @@ CUDA 相关编译宏：
 
 GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能与限制见 [BENCHMARKS.md](BENCHMARKS.md)。
 
+### 4.1 多厂商 GPU 扩展后端（opt-in，全部 `verified=0`）
+
+除既有 CUDA 外，分支新增 `extensions/` 下的 vendor-neutral 扩展后端，共享统一 C ABI（`extensions/common/myriad_gpu_backend.h`，`MYRIAD_GPU_ABI_VERSION=1`），由 `src/87_gpu_multivendor.h` 并入单头：
+
+| 后端 | 源文件 | 编译宏（默认 0） | `caps` 关键值 | 验证状态 |
+|---|---|---|---:|---|
+| OpenCL | `extensions/opencl/myriad_opencl.cpp` | `MYRIAD_ENABLE_OPENCL` | `api=2, vendor` 按设备名（NVIDIA=1/AMD=6/Intel=3/OTHER=5）, `maxNttLog=21`, `verified=0` | PoCL CPU 逻辑验证 `checks=20 fail=0 fallback=7`；真实 GPU 未实跑 |
+| HIP/ROCm | `extensions/hip/myriad_hip.hip` | `MYRIAD_ENABLE_HIP` | `api=3, vendor=2, verified=0, usable=0, fastPathOk=0, coopLaunch=0` | 仅静态检查 + 主机桩语法检查（无 hipcc / 无 AMD GPU） |
+| SYCL/oneAPI | `extensions/sycl/myriad_sycl.cpp` | `MYRIAD_ENABLE_SYCL` | `api=4, vendor=Intel→7 否则 5, verified=0, maxNttLog=21` | 仅静态自检（未编译 / 无 Intel GPU） |
+| Metal | `extensions/metal/myriad_metal.mm` + `myriad_metal_kernel.metal` | `MYRIAD_ENABLE_METAL` | `api=5, vendor=4(APPLE), verified=0` | 仅静态自检（无 Xcode / Metal） |
+
+- 每后端导出 6 个 `extern "C"` 符号：`myriad_<be>_caps`、`set_enabled`、`enabled`、`mul`、`batch_mul`、`release`。**任何负返回 = 回退 CPU / 下一后端**；批量路径单项失败写 `outLens[i] = -1`。
+- `Gpu::Backends()` / `Probe()` / `ActiveCaps()` 依次追加 CUDA → OpenCL → HIP → SYCL → Metal（仅追加已用对应宏编译的后端）。
+- 选择器 `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb, bool allowUnverified = false)`：非 CUDA 后端要求 `backendImplemented && backendApi != ApiNone && verified`，否则返回 `reason = "backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"` 并回退 CPU；`gpuAllowUnverified()` 读取环境变量 `MYRIAD_GPU_ALLOW_UNVERIFIED`（`"1"` 为真，只读一次）。**仅 CUDA 分支置 `verified=1`。**
+- `GpuVendor` 新增 `VendorAmdOpencl = 6`、`VendorIntelSycl = 7`；`GpuApi` 枚举 `ApiNone / ApiCuda / ApiOpencl / ApiHip / ApiSycl / ApiMetal`；`GpuCaps` 追加 `backendApi / verified / backendImplemented / maxWorkgroupSize / computeUnits`。
+- 详细构建、验证日志与回退标注见 [extensions/README.md](../extensions/README.md)。
+
 ## 5. 编译宏与运行期开关
 
 | 宏/环境变量 | 默认 | 说明 |
@@ -243,6 +260,9 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 | `GJ_DISABLE_WIN_ASM` | 未定义 | 在 Windows x86-64 上禁用 GNU 内联汇编加速路径，回退 C++ 实现 |
 | `GJ_ENABLE_EXTENDED` | `1` | 控制扩展接口（如 `egcd` / `modInverse` / 素性测试等）是否参与编译；关闭裁剪可减小体积，未做本次全覆盖测试 |
 | `MYRIAD_ENABLE_CUDA` | `0` | 是否编译 CUDA 接口（还需链接 `myriad_cuda.cu`） |
+| `MYRIAD_ENABLE_OPENCL` / `MYRIAD_ENABLE_HIP` / `MYRIAD_ENABLE_SYCL` / `MYRIAD_ENABLE_METAL` | `0` | 是否把对应扩展 GPU 后端的 C ABI 声明与探测编入（还需链接 `extensions/<be>/` 源文件）；均为未真机验证（`verified=0`） |
+| `MYRIAD_GPU_ALLOW_UNVERIFIED` | 未设置 | 置 `1` 才允许 `Gpu::SelectPlan` 选中 `verified=0` 的扩展后端；默认一律回退 CPU |
+| `MYRIAD_24H_ENABLE_ISA_JIT` | `0` | 24H 测试编译时置 1 才可 `--ext-backends isa,jit`（include `extensions/isa_jit/isa/gj_isa.h`） |
 | `MYRIAD_FORCE_BACKEND` | `auto` | x86-64 强制后端：`scalar` / `sse2` / `avx1` / `avx2` / `avx512`；不支持的目标安全回退到实际最高可用后端；旧名 `GJ_FORCE_BACKEND` 兼容 |
 | `MYRIAD_THREADS` | 硬件并发数 | 参与运算的线程数上限（`<=0` 或未设置取硬件并发，超过硬件并发被截断） |
 | `MYRIAD_MAX_THREADS` | `min(硬件并发, 64)` | 线程池线程数上限（1–256）；旧代码硬编码 16 的限制已移除 |

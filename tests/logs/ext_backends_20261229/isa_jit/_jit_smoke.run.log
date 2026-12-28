@@ -1,0 +1,8 @@
+EXIT_CODE=0
+----- stdout -----
+supported=1 arch=x86_64-win64 policy=write-then-execute (RW -> RX, never RWX)
+mul ok=1 out=1 edcba9876543210c 369d0369d0369cd2 
+addc ok=1 cout=0 out=ffffffffffffffff 123456789abcdef3 
+ntt ok=1 nu=23 nv=80
+stats calls=3 fb=0 cf=0 err=
+----- stderr -----

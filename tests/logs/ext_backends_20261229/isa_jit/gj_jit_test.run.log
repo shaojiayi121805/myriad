@@ -1,0 +1,5 @@
+EXIT_CODE=0
+----- stdout -----
+GJ_JIT arch=x86_64-win64 supported=1 policy=write-then-execute (RW -> RX, never RWX)
+GJ_JIT_V02 OK fails=0 cases=330
+----- stderr -----

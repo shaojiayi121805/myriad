@@ -1,0 +1,8 @@
+=== build ===
+=== run taskset -c 0 ===
+OPENCL_BACKEND_OK checks=20 fail=0 fallback=7
+=== exit=0 ===
+=== probe ===
+opencl caps: status=0 usable=1 verified=0 api=2 vendor=3
+  name="pthread-Intel(R) Xeon(R) Platinum 8457C" note="OpenCL backend; device: CPU; verified=0 (not verified on real GPU)"
+  computeUnits=3681841 maxWorkgroup=0 memMB=0 maxNttLog=21 fastPathOk=1
