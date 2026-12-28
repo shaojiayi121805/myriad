@@ -1,0 +1,10 @@
+
+IT=0 seed=1247389853 roll=21 na=91 nb=16 negA=0 negB=0
+GCD_OK g limbs=1 G_HEX=1
+IT=1 seed=11400714820570588338 roll=65 na=2049 nb=23 negA=0 negB=1
+GCD_OK g limbs=1 G_HEX=3
+IT=2 seed=4354685566184235207 roll=50 na=16 nb=226 negA=0 negB=0
+GCD_OK g limbs=1 G_HEX=1
+IT=3 seed=15755400385507433692 roll=29 na=223 nb=200 negA=1 negB=0
+GCD_OK g limbs=1 G_HEX=8
+

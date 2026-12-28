@@ -1,0 +1,5 @@
+arch=x86_64 cpu_threads=16 max_threads=16 backend=avx2 requested=auto caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+tuning: kara=48 ntt=2048 parMin=200 sse2Min=64 avx2Min=1024 cudaMin=16384
+force_request=auto -> active=avx2
+dispatch/tuning checks passed (backend=avx2)
+
