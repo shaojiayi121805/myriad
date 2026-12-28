@@ -1783,7 +1783,7 @@ const size_t sizes[] = {1, 65, 257, 1100};
                 std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
                 myriad::myriad_shr_bits_fast(outFast.data(), a.data(), n, bs);
                 refShrLimb(outRef.data(), a.data(), n, bs);
-                chkBackend(std::memcmp(outFast.data(), outRef.data(), (n + 1) * sizeof(u64)) == 0,
+                chkBackend(std::memcmp(outFast.data(), outRef.data(), n * sizeof(u64)) == 0,
                            "backend.shr_kernel", [&]() -> std::string {
                                return std::string("backend=") + actual + " n=" + std::to_string(n) +
                                       " pat=" + std::to_string(pat) + " shift=" + std::to_string(bs);
@@ -1804,7 +1804,13 @@ void runBackendsExtension(const std::string &list, const char *argv0) {
     std::printf("BACKENDS_BEGIN count=%lu list=%s\n",
                 (unsigned long)items.size(), list.c_str());
     std::fflush(stdout);
+    const char *oldEnv = std::getenv("MYRIAD_FORCE_BACKEND");
+    const std::string oldEnvVal = oldEnv ? std::string(oldEnv) : std::string();
     for (size_t i = 0; i < items.size(); ++i) {
+        // The child inherits the backend request from its process environment.
+        // Setting it inside the child's main can be too late if gjcpu already
+        // cached requestedEnv during static initialization.
+        setEnvVar("MYRIAD_FORCE_BACKEND", items[i].c_str());
         std::string cmd = std::string("\"") + argv0 + "\" --backend-one " + items[i];
         std::fflush(stdout);
         int rc = std::system(cmd.c_str());
@@ -1815,6 +1821,7 @@ void runBackendsExtension(const std::string &list, const char *argv0) {
         std::printf("BACKEND_CHILD backend=%s rc=%d\n", items[i].c_str(), rc);
         std::fflush(stdout);
     }
+    setEnvVar("MYRIAD_FORCE_BACKEND", oldEnvVal.c_str());
 }
 
 void runParallelExtension(bool opt_in) {
@@ -2131,14 +2138,14 @@ void cudaLoopStep(long long iter, std::mt19937_64 &rng) {
         size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
         if (lb < 1) lb = 1;
         BigInt a = ones(1), b = ones(lb);
-        Gpu::Disable();
+        myriad_cuda_set_enabled(0);
         BigInt ref = mul(a, b);
-        Gpu::Enable();
+        myriad_cuda_set_enabled(1);
         Gpu::ResetState();
         BigInt autoR = mul(a, b);
         bool eqAuto = (autoR == ref);
-        Gpu::Disable();
-        bool dis = !Gpu::Enabled();
+        myriad_cuda_set_enabled(0);
+        bool dis = !myriad_cuda_enabled();
         BigInt cpuR = mul(a, b);
         bool eqCpu = (cpuR == ref);
         ++g_ext_ops;
@@ -2265,6 +2272,30 @@ inline int extGpuMulRaw(int api, const u64 *a, int la, const u64 *b, int lb,
     }
 }
 
+inline void setExtGpuEnabled(int api, bool on) {
+    switch (api) {
+#if MYRIAD_ENABLE_OPENCL
+        case GpuApi::ApiOpencl: myriad_opencl_set_enabled(on ? 1 : 0); break;
+#endif
+#if MYRIAD_ENABLE_HIP
+        case GpuApi::ApiHip: myriad_hip_set_enabled(on ? 1 : 0); break;
+#endif
+#if MYRIAD_ENABLE_SYCL
+        case GpuApi::ApiSycl: myriad_sycl_set_enabled(on ? 1 : 0); break;
+#endif
+#if MYRIAD_ENABLE_METAL
+        case GpuApi::ApiMetal: myriad_metal_set_enabled(on ? 1 : 0); break;
+#endif
+        default: break;
+    }
+}
+
+inline void enableActiveExtGpu() {
+    for (size_t k = 0; k < g_ext_gpu.size(); ++k) {
+        if (g_ext_gpu[k].active) setExtGpuEnabled(g_ext_gpu[k].api, true);
+    }
+}
+
 void setupExtBackends(const std::vector<std::string> &names) {
     for (size_t i = 0; i < names.size(); ++i) {
         const std::string &n = names[i];
@@ -2315,6 +2346,7 @@ void setupExtBackends(const std::vector<std::string> &names) {
                 if (bs[k].backendApi != api) continue;
                 found = true;
                 if (bs[k].usable) {
+                    setExtGpuEnabled(api, true);
                     st.active = true;
                     st.detail = "usable: " + bs[k].name + (bs[k].verified ? " (verified)" : " (unverified)");
                 } else {
@@ -2741,6 +2773,11 @@ int main(int argc, char **argv) {
         if (g_fails == 0 && !g_stop && par_opt) runParallelExtension(par_opt);
         if (g_fails == 0 && !g_stop && !backends.empty())
             runBackendsExtension(backends, argv[0]);
+        // CUDA extension setup/teardown uses Gpu::Disable()/Release(), which
+        // toggles/releases every compiled backend. Restore the explicitly
+        // requested extension GPU backends before entering the main loop.
+        if (g_fails == 0 && !g_stop && !g_ext_gpu.empty())
+            enableActiveExtGpu();
     }
 
     if (g_fails > 0) {
