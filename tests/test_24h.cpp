@@ -2793,7 +2793,9 @@ int main(int argc, char **argv) {
 
     std::mt19937_64 rng(seed);
     long long iter = 0;
-    double last_progress = t0;
+    // `el` below is elapsed time since t0; initialise to 0 so PROGRESS lines
+    // actually fire every progress_s seconds.
+    double last_progress = 0.0;
     bool interrupted = false;
 
     while (true) {
