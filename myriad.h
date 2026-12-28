@@ -17835,10 +17835,17 @@ inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) 
 }
 inline size_t binHSafeKeepLen(const BinHMat &M, size_t highBound, size_t sh, size_t inputLimbs) {
     size_t bound = binHSafeApplyBound(M, highBound, sh);
-    // Truncating products to `bound` limbs is exact; near input size the
-    // truncated path has no benefit, so use the full multiply (keep=0).
-    if (bound >= inputLimbs + 2) return 0;
-    return bound;
+    // Keep two guard limbs above the positive bound.  A negative half-GCD
+    // result wraps to near B^keep and is then detected by
+    // binHApplyOverflow(); callers fall back to an exact signed apply.
+    size_t keep = bound + 2;
+    // Truncating products to `keep` limbs is only useful when it is
+    // meaningfully smaller than the full multiply.
+    if (keep >= inputLimbs + 2) return 0;
+    return keep;
+}
+inline bool binHApplyOverflow(const BigInt &x, size_t keep) {
+    return keep != 0 && x.d.size() > keep - 2;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep = 0, size_t *outBound = nullptr,
                            BigInt *outC, BigInt *outD) {
@@ -17874,6 +17881,11 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
     size_t keep = (outC || outD) ? 0 : binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
     bool signFixed = false;
+    if (keep && (binHApplyOverflow(c, keep) || binHApplyOverflow(d, keep))) {
+        c = binHApplyR0(R, a, b);
+        d = binHApplyR1(R, a, b);
+        signFixed = true;
+    }
     if (c.neg) { c.neg = false; signFixed = true; }
     if (d.neg) { d.neg = false; signFixed = true; }
     auto emitApplied = [&](const BinHMat &M, BigInt &oc, BigInt &od) {
@@ -17939,15 +17951,13 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
 }
 // Top-level half-GCD that directly reduces the full operands instead of building
 // and applying the final 2x2 matrix. Saves one full matrix multiply and one full apply.
-inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
-    if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return; }
+inline bool binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
+    if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return true; }
     int n = (int)a.d.size();
     if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         outC = binHApplyR0(M, a, b); outD = binHApplyR1(M, a, b);
-        if (outC.neg) outC.neg = false;
-        if (outD.neg) outD.neg = false;
-        return;
+        return !outC.neg && !outD.neg;
     }
     int sh = n / 2;
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
@@ -17957,27 +17967,37 @@ inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &
     size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t keep = binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
-    if (c.neg) c.neg = false;
-    if (d.neg) d.neg = false;
-    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return; }
+    if (keep && (binHApplyOverflow(c, keep) || binHApplyOverflow(d, keep))) {
+        c = binHApplyR0(R, a, b);
+        d = binHApplyR1(R, a, b);
+    }
+    // A half-GCD matrix built from the high halves can map the full pair to
+    // a negative value.  Do not take its absolute value: the caller will
+    // fall back to a plain Euclidean step.
+    if (c.neg || d.neg) { outC = std::move(c); outD = std::move(d); return false; }
+    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return true; }
     BigInt q, r;
     if (c.d.size() >= d.d.size() && c.d.size() <= d.d.size() + 2)
         divmodAbsKnuth(c, d, q, r);
     else
         divmod(c, d, q, r);
     c = std::move(d); d = std::move(r);
-    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return; }
+    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return true; }
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
     size_t sBound = 0;
     BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, 1, &sBound);
-    if (binHIsId(S)) { outC = std::move(c); outD = std::move(d); return; }
+    if (binHIsId(S)) { outC = std::move(c); outD = std::move(d); return true; }
     size_t inCD = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
     size_t keepS = binHSafeKeepLen(S, sBound, (size_t)k, inCD);
     BigInt na = binHApplyR0(S, c, d, keepS), nb = binHApplyR1(S, c, d, keepS);
-    if (na.neg) na.neg = false;
-    if (nb.neg) nb.neg = false;
+    if (keepS && (binHApplyOverflow(na, keepS) || binHApplyOverflow(nb, keepS))) {
+        na = binHApplyR0(S, c, d);
+        nb = binHApplyR1(S, c, d);
+    }
+    if (na.neg || nb.neg) { outC = std::move(na); outD = std::move(nb); return false; }
     outC = std::move(na); outD = std::move(nb);
+    return true;
 }
 inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
     BigInt a = absVal(aIn), b = absVal(bIn);
@@ -18001,7 +18021,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
                 // still paying full matrix apply cost; ~0.75*n balances the two.
                 int rt = (asize * ::myriad::tuning::hgcdOneNum()) / ::myriad::tuning::hgcdOneDen();
                 BigInt na, nb;
-                binHalfGcdTop(a, b, rt, na, nb, 0);
+                if (!binHalfGcdTop(a, b, rt, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
                 halfDone = true;
                 if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
                 if (nb.isZero()) return absVal(na);
@@ -18020,7 +18040,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             int lt = (asize * 3) / 5;
             if (lt < 64) lt = 64;
             BigInt na, nb;
-            binHalfGcdTop(a, b, lt, na, nb, 0);
+            if (!binHalfGcdTop(a, b, lt, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
             halfDone = true;
             if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
             if (nb.isZero()) return absVal(na);
@@ -18037,7 +18057,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
         int target = (asize * ::myriad::tuning::hgcdTargetNum()) / ::myriad::tuning::hgcdTargetDen();
         if (target < 64) target = 64;
         BigInt na, nb;
-        binHalfGcdTop(a, b, target, na, nb, 0);
+        if (!binHalfGcdTop(a, b, target, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
         halfDone = true;
         if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
         if (nb.isZero()) return absVal(na);
