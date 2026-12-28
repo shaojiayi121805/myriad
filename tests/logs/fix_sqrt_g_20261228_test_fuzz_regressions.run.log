@@ -1,0 +1,26 @@
+PASS: F6=2^64+1 judged composite
+PASS: F7=2^128+1 judged composite
+PASS: F8=2^256+1 judged composite
+PASS: F6 divisible by 274177
+PASS: F7 divisible by its known factor
+PASS: nextPrime(2^64-1) == 2^64+13
+PASS: prime 2
+PASS: prime 3
+PASS: prime 5
+PASS: prime 7
+PASS: prime 2^61-1
+PASS: prime 2^127-1
+PASS: prime 2^521-1
+PASS: composite 9
+PASS: composite 15
+PASS: composite 25
+PASS: Carmichael 561
+PASS: 2047=23*89
+PASS: powMod m=2^70*3
+PASS: powMod m=2^66*5
+PASS: powMod m=2^128*7
+PASS: powMod m=2^70 (pure 2-power)
+PASS: powMod m=2^64*3
+PASS: powMod m=2^65*3
+
+checks=24 failed=0
