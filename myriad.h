@@ -30885,11 +30885,33 @@ namespace myriad {
 // src/86_gpu_adaptive.h - multi-backend/vendor GPU abstraction and pure selector
 // ============================================================
 // Design:
-//   - Vendor enum: NVIDIA CUDA is the only backend with a real probe implementation; AMD/Intel/Apple are
-//     reserved placeholders returning unavailable, documented as "not implemented/not verified", not claimed supported.
-//   - SelectPlan is pure: does not link CUDA or touch devices, unit-testable offline/without GPU.
-//   - Compiles even when MYRIAD_ENABLE_CUDA=0; Backends() returns only a NONE placeholder.
+//   - Vendor/API enums describe NVIDIA CUDA (the only backend verified on real
+//     GPU hardware) plus opt-in extension backends: OpenCL (vendor neutral),
+//     HIP/ROCm (AMD), SYCL/oneAPI (Intel), Metal (Apple). Extension backends are
+//     compiled separately and enabled with -DMYRIAD_ENABLE_OPENCL=1 etc.
+//     Each extension module reports its own caps/usable/verified flags through
+//     the C ABI in extensions/common/myriad_gpu_backend.h.
+//   - SelectPlan is pure: it does not link CUDA or touch devices, so it can be
+//     unit-tested offline / without a GPU.
+//   - Unverified backends (verified == 0) are never selected by default; they
+//     require an explicit opt-in (MYRIAD_GPU_ALLOW_UNVERIFIED=1). Slower or
+//     unverified paths therefore always fall back to CPU/CUDA and are annotated.
+//   - Compiles even when all backend macros are 0; Backends() returns only a
+//     NONE placeholder. New macro defaults are defined here, once.
 // ============================================================
+#ifndef MYRIAD_ENABLE_OPENCL
+#define MYRIAD_ENABLE_OPENCL 0
+#endif
+#ifndef MYRIAD_ENABLE_HIP
+#define MYRIAD_ENABLE_HIP 0
+#endif
+#ifndef MYRIAD_ENABLE_SYCL
+#define MYRIAD_ENABLE_SYCL 0
+#endif
+#ifndef MYRIAD_ENABLE_METAL
+#define MYRIAD_ENABLE_METAL 0
+#endif
+
 #if MYRIAD_ENABLE_CUDA
 extern "C" int myriad_cuda_caps(int *ccMajor, int *ccMinor, int *smCount, int *warpSize,
     int *integrated, long long *memMB, size_t *shMem, size_t *shMemOptin,
@@ -30900,14 +30922,28 @@ namespace GpuVendor {
 enum Id {
     VendorNone = 0,
     VendorNvidiaCuda = 1,
-        VendorAmdRocm = 2,   // reserved placeholder: not implemented/not verified
-        VendorIntel = 3,     // reserved placeholder: not implemented/not verified
-        VendorApple = 4,     // reserved placeholder: not implemented/not verified
-    VendorOther = 5
+    VendorAmdRocm = 2,   // AMD ROCm/HIP (extension backend, opt-in)
+    VendorIntel = 3,     // Intel (OpenCL or SYCL extension backend, opt-in)
+    VendorApple = 4,     // Apple Metal (extension backend, opt-in)
+    VendorOther = 5,
+    VendorAmdOpencl = 6, // AMD device exposed through the generic OpenCL backend
+    VendorIntelSycl = 7  // Intel device through the SYCL/oneAPI backend
+};
+}
+
+namespace GpuApi {
+enum Id {
+    ApiNone = 0,
+    ApiCuda = 1,
+    ApiOpencl = 2,
+    ApiHip = 3,
+    ApiSycl = 4,
+    ApiMetal = 5
 };
 }
 
 struct GpuCaps {
+    // ---- existing fields (names/semantics unchanged) ----
     int vendor = GpuVendor::VendorNone;
     std::string name;
     int ccMajor = 0, ccMinor = 0;
@@ -30923,6 +30959,12 @@ struct GpuCaps {
     int fastPathOk = 0;
     int usable = 0;
     std::string note;
+    // ---- multi-vendor extension fields (appended; defaults keep old callers working) ----
+    int backendApi = GpuApi::ApiNone;   // GpuApi::Id
+    int verified = 0;                   // 1 = verified on real hardware by the project
+    int backendImplemented = 0;         // 1 = a real executable kernel implementation exists
+    int maxWorkgroupSize = 0;           // OpenCL work-group / SYCL work-group / Metal threadgroup size
+    int computeUnits = 0;               // generic compute-unit count (SM / CU / core)
 };
 
 struct GpuPlan {
@@ -30933,24 +30975,72 @@ struct GpuPlan {
 
 namespace Gpu {
 
-// Pure function: select path by device capability and task size. na/nb are operand limb counts.
-inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb) {
-        if (!c.usable) return GpuPlan{false, c.vendor, "backend/device unavailable"};
-    if (c.vendor != GpuVendor::VendorNvidiaCuda)
-                return GpuPlan{false, c.vendor, "vendor backend not implemented/not verified"};
+// Defined in src/87_gpu_multivendor.h: appends compiled extension backends.
+inline void probeMultivendorBackends(std::vector<GpuCaps> &out);
+
+// Whether unverified (not hardware-verified) backends may be selected.
+// Read once from MYRIAD_GPU_ALLOW_UNVERIFIED (truthy = allow); default 0.
+inline bool gpuAllowUnverified() {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = std::getenv("MYRIAD_GPU_ALLOW_UNVERIFIED");
+        cached = (e && *e && !(e[0] == '0' && e[1] == 0)) ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+// Pure function: select path by device capability and task size.
+// na/nb are operand limb counts.
+inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb, bool allowUnverified) {
+    if (!c.usable) return GpuPlan{false, c.vendor, "backend/device unavailable"};
+    const bool cudaLegacy = (c.vendor == GpuVendor::VendorNvidiaCuda) &&
+                            (c.backendApi == GpuApi::ApiNone || c.backendApi == GpuApi::ApiCuda);
+    if (!cudaLegacy) {
+        if (!c.backendImplemented || c.backendApi == GpuApi::ApiNone)
+            return GpuPlan{false, c.vendor, "vendor backend not implemented/not verified"};
+        if (!c.verified && !allowUnverified)
+            return GpuPlan{false, c.vendor,
+                "backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"};
+    }
     size_t needw = 2 * (na + nb) - 1;
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     if (n < (int)tuning::cudaMinLimbs())
-                return GpuPlan{false, c.vendor, "size below GPU minimum threshold"};
+        return GpuPlan{false, c.vendor, "size below GPU minimum threshold"};
     int maxN = 1 << (c.maxNttLog > 0 ? c.maxNttLog : 21);
-        if (n > maxN) return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
+    if (n > maxN) return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     if (!c.fastPathOk)
-                return GpuPlan{false, c.vendor, "device cooperative-launch/shared-memory capability insufficient; fallback to CPU"};
+        return GpuPlan{false, c.vendor, "device cooperative-launch/shared-memory capability insufficient; fallback to CPU"};
     return GpuPlan{true, c.vendor, "ok"};
 }
 
-// List detected backends. Returns only NONE placeholder when CUDA is not compiled.
+inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb) {
+    return SelectPlan(c, na, nb, gpuAllowUnverified());
+}
+
+// Pick the first backend in priority order (CUDA, OpenCL, HIP, SYCL, Metal)
+// whose plan says useGpu. Returns a CPU-fallback plan when none qualifies.
+inline GpuPlan SelectBestBackend(const std::vector<GpuCaps> &bs, size_t na, size_t nb,
+                                 int *outIndex, bool allowUnverified) {
+    const char *firstReason = "no GPU backend available";
+    for (size_t i = 0; i < bs.size(); ++i) {
+        GpuPlan p = SelectPlan(bs[i], na, nb, allowUnverified);
+        if (p.useGpu) {
+            if (outIndex) *outIndex = (int)i;
+            return p;
+        }
+        if (bs[i].usable && std::strcmp(p.reason, "ok") != 0) firstReason = p.reason;
+    }
+    if (outIndex) *outIndex = -1;
+    return GpuPlan{false, GpuVendor::VendorNone, firstReason};
+}
+
+inline GpuPlan SelectBestBackend(const std::vector<GpuCaps> &bs, size_t na, size_t nb,
+                                 int *outIndex = nullptr) {
+    return SelectBestBackend(bs, na, nb, outIndex, gpuAllowUnverified());
+}
+
+// List detected backends. Returns only a NONE placeholder when no backend is compiled.
 inline std::vector<GpuCaps> Backends() {
     std::vector<GpuCaps> out;
 #if MYRIAD_ENABLE_CUDA
@@ -30961,25 +31051,35 @@ inline std::vector<GpuCaps> Backends() {
                          &coop, &thr, &maxK, &fast, &usable) == 0) {
         GpuCaps c;
         c.vendor = GpuVendor::VendorNvidiaCuda;
+        c.backendApi = GpuApi::ApiCuda;
+        c.backendImplemented = 1;
+        c.verified = 1;
         c.ccMajor = ccM; c.ccMinor = ccm;
         c.smCount = sm; c.warpSize = warp; c.integrated = intg;
         c.totalGlobalMemMB = memMB;
         c.sharedMemPerBlock = sh; c.sharedMemPerBlockOptin = shOpt;
         c.coopLaunch = coop; c.maxThreadsPerSM = thr;
         c.maxNttLog = maxK; c.fastPathOk = fast; c.usable = usable;
-                c.note = "NVIDIA CUDA (locally measured backend)";
+        c.name = "NVIDIA CUDA";
+        c.note = "NVIDIA CUDA (locally measured backend)";
         out.push_back(c);
     } else {
-                GpuCaps c; c.usable = 0; c.note = "CUDA probe failed: no usable NVIDIA device";
+        GpuCaps c;
+        c.vendor = GpuVendor::VendorNvidiaCuda;
+        c.backendApi = GpuApi::ApiCuda;
+        c.backendImplemented = 1;
+        c.usable = 0;
+        c.note = "CUDA probe failed: no usable NVIDIA device";
         out.push_back(c);
     }
 #else
     GpuCaps c;
     c.vendor = GpuVendor::VendorNone;
     c.usable = 0;
-        c.note = "CUDA backend not compiled (MYRIAD_ENABLE_CUDA=0); other vendor backends not implemented";
+    c.note = "CUDA backend not compiled (MYRIAD_ENABLE_CUDA=0)";
     out.push_back(c);
 #endif
+    probeMultivendorBackends(out);
     return out;
 }
 
@@ -30995,7 +31095,7 @@ inline GpuCaps ActiveCaps() {
     std::vector<GpuCaps> bs = Backends();
     for (size_t i = 0; i < bs.size(); ++i) if (bs[i].usable) return bs[i];
     GpuCaps none;
-        none.note = "no usable GPU backend";
+    none.note = "no usable GPU backend";
     return none;
 }
 
@@ -31006,57 +31106,341 @@ inline GpuCaps ActiveCaps() {
 namespace myriad {
 
 // ============================================================
-// src/85_gpu_runtime.h - GPU runtime interface dispatch (controlled by MYRIAD_ENABLE_CUDA)
+// src/87_gpu_multivendor.h - opt-in extension GPU backend registry
 // ============================================================
+// Extension backends (OpenCL / HIP / SYCL / Metal) are separate translation
+// units compiled in by the user, each exporting the C ABI described in
+// extensions/common/myriad_gpu_backend.h. They are enabled at compile time:
+//   -DMYRIAD_ENABLE_OPENCL=1   link extensions/opencl/myriad_opencl.cpp
+//   -DMYRIAD_ENABLE_HIP=1      link extensions/hip/myriad_hip.hip
+//   -DMYRIAD_ENABLE_SYCL=1     link extensions/sycl/myriad_sycl.cpp
+//   -DMYRIAD_ENABLE_METAL=1    link extensions/metal/myriad_metal.mm
+// (defaults are 0, defined in src/86_gpu_adaptive.h)
+//
+// Priority order appended after CUDA: OpenCL, HIP, SYCL, Metal.
+// Selection/verification policy lives in Gpu::SelectPlan (src/86):
+// a backend is only selected when usable AND hardware-verified (verified==1),
+// unless MYRIAD_GPU_ALLOW_UNVERIFIED=1 is set; otherwise CPU fallback.
 // ============================================================
-//  GPU runtime interface (controlled by MYRIAD_ENABLE_CUDA, disabled by default)
-//    Compile time: -DMYRIAD_ENABLE_CUDA=1 and compile/link myriad_cuda.cu.
-//    Runtime: off by default; when Enabled() is false all normal operations use CPU;
-//            after Enable(), multiply/square reaching MYRIAD_CUDA_MIN_LIMBS auto-dispatch to GPU;
-//            Disable() switches back to CPU immediately.
-//    Explicit Gpu::Mul / Gpu::MulBatch calls are not affected by auto switch (as long as enabled).
-// ============================================================
-#if MYRIAD_ENABLE_CUDA
+#ifndef MYRIAD_GPU_CAPS_C_DEFINED
+#define MYRIAD_GPU_CAPS_C_DEFINED
+typedef struct MyriadGpuCapsC {
+    int abiVersion;
+    int api;
+    int vendor;
+    int ccMajor;
+    int ccMinor;
+    int computeUnits;
+    int smCount;
+    int warpSize;
+    int integrated;
+    long long totalGlobalMemMB;
+    int maxThreadsPerSM;
+    int maxWorkgroupSize;
+    int maxNttLog;
+    int coopLaunch;
+    int fastPathOk;
+    int usable;
+    int verified;
+    char name[128];
+    char note[192];
+} MyriadGpuCapsC;
+#endif
+
+#if MYRIAD_ENABLE_OPENCL || MYRIAD_ENABLE_HIP || MYRIAD_ENABLE_SYCL || MYRIAD_ENABLE_METAL
+extern "C" {
+#if MYRIAD_ENABLE_OPENCL
+int  myriad_opencl_caps(MyriadGpuCapsC *out);
+int  myriad_opencl_set_enabled(int on);
+int  myriad_opencl_enabled(void);
+int  myriad_opencl_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
+                       uint64_t *out, int *outLen, int square);
+int  myriad_opencl_batch_mul(const uint64_t *a, const int *la, const uint64_t *b, const int *lb,
+                             int jobs, int lda, int ldb, int n, int squareHint,
+                             uint64_t *out, int ldo, int *outLens);
+void myriad_opencl_release(void);
+#endif
+#if MYRIAD_ENABLE_HIP
+int  myriad_hip_caps(MyriadGpuCapsC *out);
+int  myriad_hip_set_enabled(int on);
+int  myriad_hip_enabled(void);
+int  myriad_hip_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
+                    uint64_t *out, int *outLen, int square);
+int  myriad_hip_batch_mul(const uint64_t *a, const int *la, const uint64_t *b, const int *lb,
+                          int jobs, int lda, int ldb, int n, int squareHint,
+                          uint64_t *out, int ldo, int *outLens);
+void myriad_hip_release(void);
+#endif
+#if MYRIAD_ENABLE_SYCL
+int  myriad_sycl_caps(MyriadGpuCapsC *out);
+int  myriad_sycl_set_enabled(int on);
+int  myriad_sycl_enabled(void);
+int  myriad_sycl_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
+                     uint64_t *out, int *outLen, int square);
+int  myriad_sycl_batch_mul(const uint64_t *a, const int *la, const uint64_t *b, const int *lb,
+                           int jobs, int lda, int ldb, int n, int squareHint,
+                           uint64_t *out, int ldo, int *outLens);
+void myriad_sycl_release(void);
+#endif
+#if MYRIAD_ENABLE_METAL
+int  myriad_metal_caps(MyriadGpuCapsC *out);
+int  myriad_metal_set_enabled(int on);
+int  myriad_metal_enabled(void);
+int  myriad_metal_mul(const uint64_t *a, int la, const uint64_t *b, int lb,
+                      uint64_t *out, int *outLen, int square);
+int  myriad_metal_batch_mul(const uint64_t *a, const int *la, const uint64_t *b, const int *lb,
+                            int jobs, int lda, int ldb, int n, int squareHint,
+                            uint64_t *out, int ldo, int *outLens);
+void myriad_metal_release(void);
+#endif
+}
+#endif
+
 namespace Gpu {
 
-// If no usable NVIDIA device exists, CUDA is not initialized or occupied.
-inline bool Available() { return myriad_cuda_probe() == 0; }
-// Whether auto-dispatch is enabled now, default false; after calling, defaults to GPU.
-inline bool Enabled() { return myriad_cuda_enabled() != 0; }
-// Manual switch
-inline void SetEnabled(bool on) { myriad_cuda_set_enabled(on ? 1 : 0); gpu_detail::resetState(); }
-inline void Enable() { myriad_cuda_set_enabled(1); gpu_detail::resetState(); }
-inline void Disable() { myriad_cuda_set_enabled(0); gpu_detail::resetState(); }
-inline void ResetState() { gpu_detail::resetState(); }
-// Release GPU memory held by this thread (context + twiddle tables); rebuilt on next call
-inline void Release() { myriad_cuda_release(); gpu_detail::resetState(); }
+inline const char *gpuApiName(int api) {
+    switch (api) {
+        case GpuApi::ApiCuda: return "cuda";
+        case GpuApi::ApiOpencl: return "opencl";
+        case GpuApi::ApiHip: return "hip";
+        case GpuApi::ApiSycl: return "sycl";
+        case GpuApi::ApiMetal: return "metal";
+        default: return "none";
+    }
+}
 
-// Unified device/GPU query; returns "GPU: none" when no usable GPU
+// Convert a C ABI caps report into GpuCaps and append it to out.
+inline void gpuAppendExtCaps(std::vector<GpuCaps> &out, int expectApi,
+                             const MyriadGpuCapsC &rc, int rcStatus) {
+    GpuCaps c;
+    c.backendApi = expectApi;
+    c.vendor = rc.vendor >= 0 ? rc.vendor : GpuVendor::VendorOther;
+    c.name = rc.name[0] ? std::string(rc.name) : std::string("unknown device");
+    c.note = rc.note;
+    c.ccMajor = rc.ccMajor;
+    c.ccMinor = rc.ccMinor;
+    c.smCount = rc.smCount > 0 ? rc.smCount : rc.computeUnits;
+    c.warpSize = rc.warpSize;
+    c.integrated = rc.integrated;
+    c.totalGlobalMemMB = rc.totalGlobalMemMB;
+    c.sharedMemPerBlock = (size_t)0;
+    c.sharedMemPerBlockOptin = (size_t)0;
+    c.coopLaunch = rc.coopLaunch;
+    c.maxThreadsPerSM = rc.maxThreadsPerSM;
+    c.maxWorkgroupSize = rc.maxWorkgroupSize;
+    c.maxNttLog = rc.maxNttLog;
+    c.fastPathOk = rc.fastPathOk;
+    c.usable = (rcStatus == 0 && rc.usable && rc.abiVersion == 1) ? 1 : 0;
+    c.verified = rc.verified ? 1 : 0;
+    c.backendImplemented = 1;
+    if (rc.abiVersion != 1 && c.note.empty())
+        c.note = "extension backend ABI version mismatch";
+    out.push_back(c);
+}
+
+inline void probeMultivendorBackends(std::vector<GpuCaps> &out) {
+#if MYRIAD_ENABLE_OPENCL
+    {
+        MyriadGpuCapsC rc;
+        std::memset(&rc, 0, sizeof(rc));
+        int st = myriad_opencl_caps(&rc);
+        gpuAppendExtCaps(out, GpuApi::ApiOpencl, rc, st);
+    }
+#endif
+#if MYRIAD_ENABLE_HIP
+    {
+        MyriadGpuCapsC rc;
+        std::memset(&rc, 0, sizeof(rc));
+        int st = myriad_hip_caps(&rc);
+        gpuAppendExtCaps(out, GpuApi::ApiHip, rc, st);
+    }
+#endif
+#if MYRIAD_ENABLE_SYCL
+    {
+        MyriadGpuCapsC rc;
+        std::memset(&rc, 0, sizeof(rc));
+        int st = myriad_sycl_caps(&rc);
+        gpuAppendExtCaps(out, GpuApi::ApiSycl, rc, st);
+    }
+#endif
+#if MYRIAD_ENABLE_METAL
+    {
+        MyriadGpuCapsC rc;
+        std::memset(&rc, 0, sizeof(rc));
+        int st = myriad_metal_caps(&rc);
+        gpuAppendExtCaps(out, GpuApi::ApiMetal, rc, st);
+    }
+#endif
+}
+
+} // namespace Gpu
+
+} // namespace myriad
+
+namespace myriad {
+
+// ============================================================
+// src/85_gpu_runtime.h - GPU runtime interface dispatch
+//   (MYRIAD_ENABLE_CUDA, plus opt-in extension backends OPENCL/HIP/SYCL/METAL)
+// ============================================================
+// Compile time: -DMYRIAD_ENABLE_CUDA=1 and compile/link myriad_cuda.cu, and/or
+//               -DMYRIAD_ENABLE_OPENCL=1 etc. and link the matching extension
+//               module from extensions/<be>/.
+// Runtime: auto-dispatch is off by default; when Enabled() is false all normal
+//          operations use CPU. After Enable(), multiply/square reaching the
+//          threshold may auto-dispatch to GPU (CUDA path in mulAbs; extension
+//          backends are reachable through the explicit Gpu::Mul / MulBatch API).
+//          Disable() switches back to CPU immediately.
+// Backend priority: CUDA, OpenCL, HIP, SYCL, Metal. Selection policy
+// (Gpu::SelectPlan) sends unverified backends back to CPU unless the user sets
+// MYRIAD_GPU_ALLOW_UNVERIFIED=1. Every backend failure falls back to CPU.
+// ============================================================
+#if MYRIAD_ENABLE_CUDA || MYRIAD_ENABLE_OPENCL || MYRIAD_ENABLE_HIP || MYRIAD_ENABLE_SYCL || MYRIAD_ENABLE_METAL
+namespace Gpu {
+
+// If no usable GPU device exists, no backend is initialized or occupied.
+inline bool Available() { return Probe(); }
+
+// Whether auto-dispatch is enabled now (default false).
+inline bool Enabled() {
+#if MYRIAD_ENABLE_CUDA
+    if (myriad_cuda_enabled()) return true;
+#endif
+#if MYRIAD_ENABLE_OPENCL
+    if (myriad_opencl_enabled()) return true;
+#endif
+#if MYRIAD_ENABLE_HIP
+    if (myriad_hip_enabled()) return true;
+#endif
+#if MYRIAD_ENABLE_SYCL
+    if (myriad_sycl_enabled()) return true;
+#endif
+#if MYRIAD_ENABLE_METAL
+    if (myriad_metal_enabled()) return true;
+#endif
+    return false;
+}
+
+// Manual switch: toggles every compiled backend.
+inline void SetEnabled(bool on) {
+#if MYRIAD_ENABLE_CUDA
+    myriad_cuda_set_enabled(on ? 1 : 0); gpu_detail::resetState();
+#endif
+#if MYRIAD_ENABLE_OPENCL
+    myriad_opencl_set_enabled(on ? 1 : 0);
+#endif
+#if MYRIAD_ENABLE_HIP
+    myriad_hip_set_enabled(on ? 1 : 0);
+#endif
+#if MYRIAD_ENABLE_SYCL
+    myriad_sycl_set_enabled(on ? 1 : 0);
+#endif
+#if MYRIAD_ENABLE_METAL
+    myriad_metal_set_enabled(on ? 1 : 0);
+#endif
+}
+inline void Enable() { SetEnabled(true); }
+inline void Disable() { SetEnabled(false); }
+inline void ResetState() {
+#if MYRIAD_ENABLE_CUDA
+    gpu_detail::resetState();
+#endif
+}
+// Release GPU memory held by this thread; rebuilt on next call.
+inline void Release() {
+#if MYRIAD_ENABLE_CUDA
+    myriad_cuda_release(); gpu_detail::resetState();
+#endif
+#if MYRIAD_ENABLE_OPENCL
+    myriad_opencl_release();
+#endif
+#if MYRIAD_ENABLE_HIP
+    myriad_hip_release();
+#endif
+#if MYRIAD_ENABLE_SYCL
+    myriad_sycl_release();
+#endif
+#if MYRIAD_ENABLE_METAL
+    myriad_metal_release();
+#endif
+}
+
+// Unified device/GPU query; returns "GPU: none" when no usable GPU.
 inline std::string Info() {
-    char name[160] = {0};
-    int sm = 0, ccM = 0, ccM2 = 0, thr = 0;
-    long long memMB = 0;
-    if (myriad_cuda_info(name, 160, &sm, &memMB, &ccM, &ccM2, &thr) != 0)
-        return std::string("GPU: none");
-    char buf[768];
-    std::snprintf(buf, sizeof(buf), "%s | SM %d | %lld MB | sm_%d%d | %d threads/SM",
-                  name, sm, memMB, ccM, ccM2, thr);
-    return std::string(buf);
+    std::vector<GpuCaps> bs = Backends();
+    std::string s;
+    for (size_t i = 0; i < bs.size(); ++i) {
+        if (!bs[i].usable) continue;
+        if (!s.empty()) s += " ; ";
+        s += bs[i].name;
+        s += " [";
+        s += gpuApiName(bs[i].backendApi);
+        s += bs[i].verified ? ", verified]" : ", unverified]";
+    }
+    if (s.empty()) return std::string("GPU: none");
+    return s;
 }
 
-// Real GPU multiply: on success returns true and writes out (negative); on failure false, caller falls back to CPU.
+// Real GPU multiply: on success returns true and writes out (signed result);
+// on failure returns false and the caller falls back to CPU.
 inline bool Mul(const BigInt &a, const BigInt &b, BigInt &out) {
-    if (!gpu_detail::deviceOk()) return false;
-    GpuPlan plan = SelectPlan(ActiveCaps(), a.d.size(), b.d.size());
-    if (!plan.useGpu) return false;
+    size_t la = a.d.size(), lb = b.d.size();
+    if (la == 0 || lb == 0) return false;
+    std::vector<GpuCaps> bs = Backends();
+    int idx = -1;
+    GpuPlan plan = SelectBestBackend(bs, la, lb, &idx);
+    if (!plan.useGpu || idx < 0) return false;
+    const GpuCaps &c = bs[(size_t)idx];
     bool square = (&a == &b);
-    BigInt r;
-    if (!gpu_detail::callMul(a, b, square, true, r)) return false;
-    r.neg = (a.neg != b.neg) && !r.isZero();
-    out = r;
-    return true;
+#if MYRIAD_ENABLE_CUDA
+    if (c.backendApi == GpuApi::ApiCuda) {
+        if (!gpu_detail::deviceOk()) return false;
+        BigInt r;
+        if (!gpu_detail::callMul(a, b, square, true, r)) return false;
+        r.neg = (a.neg != b.neg) && !r.isZero();
+        out = r;
+        return true;
+    }
+#endif
+#if MYRIAD_ENABLE_OPENCL || MYRIAD_ENABLE_HIP || MYRIAD_ENABLE_SYCL || MYRIAD_ENABLE_METAL
+    {
+        size_t need = la + lb + 4;
+        GjVec od(need, 0);
+        int outLen = 0;
+        int rc = -1;
+        int sq = square ? 1 : 0;
+#if MYRIAD_ENABLE_OPENCL
+        if (c.backendApi == GpuApi::ApiOpencl)
+            rc = myriad_opencl_mul(a.d.data(), (int)la, b.d.data(), (int)lb, od.data(), &outLen, sq);
+#endif
+#if MYRIAD_ENABLE_HIP
+        if (c.backendApi == GpuApi::ApiHip)
+            rc = myriad_hip_mul(a.d.data(), (int)la, b.d.data(), (int)lb, od.data(), &outLen, sq);
+#endif
+#if MYRIAD_ENABLE_SYCL
+        if (c.backendApi == GpuApi::ApiSycl)
+            rc = myriad_sycl_mul(a.d.data(), (int)la, b.d.data(), (int)lb, od.data(), &outLen, sq);
+#endif
+#if MYRIAD_ENABLE_METAL
+        if (c.backendApi == GpuApi::ApiMetal)
+            rc = myriad_metal_mul(a.d.data(), (int)la, b.d.data(), (int)lb, od.data(), &outLen, sq);
+#endif
+        if (rc == 0 && outLen >= 0 && (size_t)outLen <= need) {
+            BigInt r;
+            r.d.assign(od.begin(), od.begin() + outLen);
+            r.norm();
+            r.neg = (a.neg != b.neg) && !r.isZero();
+            out = r;
+            return true;
+        }
+    }
+#else
+    (void)c;
+#endif
+    return false;
 }
-// Real GPU multiply: fallback return; failure automatically falls back to CPU for correctness.
+
+// Real GPU multiply: fallback return; failure automatically falls back to CPU.
 inline BigInt Mul(const BigInt &a, const BigInt &b) {
     BigInt r;
     if (Mul(a, b, r)) return r;
@@ -31064,82 +31448,102 @@ inline BigInt Mul(const BigInt &a, const BigInt &b) {
 }
 
 // One multiply: out[i] = A[i] * B[i], i < min(A.size(), B.size())
-//   Bucket by transform length then call myriad_cuda_batch_mul; failed GPU results are handled by CPU fallback.
+//   CUDA: bucket by transform length then call myriad_cuda_batch_mul.
+//   Other backends: per-item Gpu::Mul (with CPU fallback).
 //   Returns success count; negative item -1 means empty result.
 inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
                     std::vector<BigInt> &out, int maxJobs = 0) {
     int m = (int)(A.size() < B.size() ? A.size() : B.size());
     if (m <= 0) return -1;
     out.resize((size_t)m);
-    int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
-    if (chunk < 1) chunk = 1;
-    if (chunk > 64) chunk = 64;
-    const bool gpu = gpu_detail::deviceOk() &&
-        SelectPlan(ActiveCaps(), A[0].d.size(), B[0].d.size()).useGpu;
-
-        // Group by transform length n
-    std::vector<int> ns(m, 0), ids;
-    std::vector<int> uniq;
-    std::vector<char> got((size_t)m, 0);
-    for (int i = 0; i < m; i++) {
-        if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) { out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue; }
-        int la = (int)A[(size_t)i].d.size(), lb = (int)B[(size_t)i].d.size();
-        int n = gpu_detail::transformLen((size_t)la, (size_t)lb);
-        if (n > (1 << 21)) continue;
-        ns[(size_t)i] = n;
-        bool seen = false;
-        for (size_t j = 0; j < uniq.size(); j++) if (uniq[j] == n) { seen = true; break; }
-        if (!seen) uniq.push_back(n);
-    }
-    for (size_t g = 0; g < uniq.size(); g++) {
-        std::vector<int> pick;
-        for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
-        for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
-            size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
-            int jobs = (int)(end - base);
-            int lda = 1, ldb = 1, n = uniq[g];
-            for (size_t t = base; t < end; t++) {
-                int i2 = pick[t];
-                int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                if (la > lda) lda = la;
-                if (lb > ldb) ldb = lb;
+#if MYRIAD_ENABLE_CUDA
+    {
+        std::vector<GpuCaps> bs = Backends();
+        int idx = -1;
+        GpuPlan plan = SelectBestBackend(bs, A[0].d.size(), B[0].d.size(), &idx);
+        if (plan.useGpu && idx >= 0 && bs[(size_t)idx].backendApi == GpuApi::ApiCuda &&
+            gpu_detail::deviceOk()) {
+            // ---- original CUDA batched path (unchanged) ----
+            int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
+            if (chunk < 1) chunk = 1;
+            if (chunk > 64) chunk = 64;
+            const bool gpu = true;
+            std::vector<int> ns(m, 0), ids;
+            std::vector<int> uniq;
+            std::vector<char> got((size_t)m, 0);
+            for (int i = 0; i < m; i++) {
+                if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) { out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue; }
+                int la = (int)A[(size_t)i].d.size(), lb = (int)B[(size_t)i].d.size();
+                int n = gpu_detail::transformLen((size_t)la, (size_t)lb);
+                if (n > (1 << 21)) continue;
+                ns[(size_t)i] = n;
+                bool seen = false;
+                for (size_t j = 0; j < uniq.size(); j++) if (uniq[j] == n) { seen = true; break; }
+                if (!seen) uniq.push_back(n);
             }
-            GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
-            std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
-            for (int j = 0; j < jobs; j++) {
-                int i2 = pick[(size_t)(base + (size_t)j)];
-                int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                las[(size_t)j] = la; lbs[(size_t)j] = lb;
-                std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
-                std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
-            }
-            int ldo = n + 4;
-            GjVec po((size_t)ldo * jobs, 0);
-            std::vector<int> olens((size_t)jobs, 0);
-            int rc = -1;
-            if (gpu)
-                rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
-                                          jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
-            if (rc == 0) {
-                for (int j = 0; j < jobs; j++) {
-                    int i2 = pick[(size_t)(base + (size_t)j)];
-                    if (olens[(size_t)j] < 0) continue;
-                    BigInt r;
-                    r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
-                    r.norm();
-                    r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
-                    out[(size_t)i2] = r;
-                    got[(size_t)i2] = 1;
+            for (size_t g = 0; g < uniq.size(); g++) {
+                std::vector<int> pick;
+                for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
+                for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
+                    size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
+                    int jobs = (int)(end - base);
+                    int lda = 1, ldb = 1, n = uniq[g];
+                    for (size_t t = base; t < end; t++) {
+                        int i2 = pick[t];
+                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                        if (la > lda) lda = la;
+                        if (lb > ldb) ldb = lb;
+                    }
+                    GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
+                    std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
+                    for (int j = 0; j < jobs; j++) {
+                        int i2 = pick[(size_t)(base + (size_t)j)];
+                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                        las[(size_t)j] = la; lbs[(size_t)j] = lb;
+                        std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
+                        std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
+                    }
+                    int ldo = n + 4;
+                    GjVec po((size_t)ldo * jobs, 0);
+                    std::vector<int> olens((size_t)jobs, 0);
+                    int rc = -1;
+                    if (gpu)
+                        rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
+                                                  jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
+                    if (rc == 0) {
+                        for (int j = 0; j < jobs; j++) {
+                            int i2 = pick[(size_t)(base + (size_t)j)];
+                            if (olens[(size_t)j] < 0) continue;
+                            BigInt r;
+                            r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
+                            r.norm();
+                            r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
+                            out[(size_t)i2] = r;
+                            got[(size_t)i2] = 1;
+                        }
+                    }
                 }
             }
+            // Fallback: zero, trailing zeros, infinite modulus, and failed GPU results are all computed on CPU
+            for (int i = 0; i < m; i++) {
+                if (got[(size_t)i]) continue;
+                out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
+            }
+            return m;
         }
     }
-        // Fallback: zero, trailing zeros, infinite modulus, and failed GPU results are all computed on CPU
+#endif
+#if MYRIAD_ENABLE_OPENCL || MYRIAD_ENABLE_HIP || MYRIAD_ENABLE_SYCL || MYRIAD_ENABLE_METAL
     for (int i = 0; i < m; i++) {
-        if (got[(size_t)i]) continue;
-        out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
+        BigInt r;
+        if (!Mul(A[(size_t)i], B[(size_t)i], r)) r = mul(A[(size_t)i], B[(size_t)i]);
+        out[(size_t)i] = r;
     }
     return m;
+#else
+    for (int i = 0; i < m; i++) out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
+    return m;
+#endif
 }
 
 } // namespace Gpu
