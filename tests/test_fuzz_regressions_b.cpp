@@ -303,12 +303,109 @@ static void bugG_randomSoak() {
     gmp_randclear(rs);
 }
 
+// ---------- BUG H: gcd 不平衡 A≫B 触发 BZ arena 溢出 ----------
+// 24h 云测 2026-12-28 20:24:00，mode=gcd seed=1247389853 campaign iter=1 稳定抛
+// "MYRIAD: BZ arena overflow" (rc=134)。该例 A=2049 limbs 交替 FF/00，B=23 limbs
+// 随机负数，gcd=3。下方按 fuzzer 的 Rng/genBig 流程确定性复刻该对；核心断言不依赖
+// GMP（仅校验不抛异常且结果为 3），另附 GMP 对拍。
+static const uint64_t H_GOLD = 0x9e3779b97f4a7c15ULL;
+static const size_t H_BOUND[] = {
+    1,2,3,4,5,7,8,9,15,16,17,23,24,25,31,32,33,47,48,49,55,56,57,63,64,65,
+    79,80,95,96,97,111,112,113,127,128,129,143,144,159,160,191,192,193,199,
+    200,201,223,224,225,239,240,255,256,257,263,264,271,272,319,320,383,384,
+    385,447,448,449,479,480,511,512,513,559,560,561,639,640,671,672,767,768,
+    769,799,800,895,896,959,960,961,1023,1024,1025,1151,1152,1200,1296,1535,
+    1536,1537,1919,1920,2047,2048,2049,2299,2300,2301,2400,2559,2560,3071,
+    3072,4095,4096,4097,5191,5192,6144,8191,8192,8193};
+static const size_t H_NBOUND = sizeof(H_BOUND) / sizeof(H_BOUND[0]);
+
+struct H_Rng {
+    uint64_t s;
+    explicit H_Rng(uint64_t seed) : s(seed ? seed : 0xabcdef123456789ULL) {}
+    uint64_t next() {
+        s += H_GOLD;
+        uint64_t z = s;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    }
+    uint64_t below(uint64_t n) { return n ? next() % n : 0; }
+    bool coin(unsigned pct) { return (next() % 100) < pct; }
+};
+
+static size_t h_pickLimbs(H_Rng &r, size_t maxRand, size_t cap) {
+    size_t n;
+    if (r.coin(65)) {
+        std::vector<size_t> ok;
+        for (size_t i = 0; i < H_NBOUND; i++) if (H_BOUND[i] <= cap) ok.push_back(H_BOUND[i]);
+        n = ok[r.below(ok.size())];
+    } else n = 1 + (size_t)r.below(maxRand > cap ? cap : maxRand);
+    if (n > cap) n = cap;
+    return n;
+}
+
+static BigInt h_genBig(H_Rng &r, size_t n, int pat) {
+    if (n == 0) return BigInt(0);
+    if (pat < 0) pat = (int)r.below(10);
+    BigInt x; x.neg = false; x.d.resize(n, 0);
+    switch (pat) {
+    case 0: for (size_t i = 0; i < n; i++) x.d[i] = r.next(); break;
+    case 1: for (size_t i = 0; i < n; i++) x.d[i] = ~0ULL; break;
+    case 2: {
+        for (size_t i = 0; i < n; i++) x.d[i] = 0;
+        int bits = 1 + (int)r.below(5);
+        for (int k = 0; k < bits; k++) { size_t p = (size_t)r.below(n * 64); x.d[p >> 6] |= 1ULL << (p & 63); }
+        break; }
+    case 3: for (size_t i = 0; i < n; i++) x.d[i] = r.next(); x.d[n-1] = ~0ULL; if (n > 1) x.d[0] = r.next() >> (r.below(32)); break;
+    case 4: for (size_t i = 0; i < n; i++) x.d[i] = r.next(); x.d[0] = ~0ULL; if (n > 1) x.d[n-1] |= (1ULL << (63 - r.below(32))); break;
+    case 5: for (size_t i = 0; i < n; i++) x.d[i] = (i & 1) ? 0 : ~0ULL; break;
+    case 6: for (size_t i = 0; i < n; i++) x.d[i] = r.coin(30) ? r.next() : 0; break;
+    case 7: x.d[n-1] = 1ULL << r.below(64); break;
+    case 8: for (size_t i = 0; i < n; i++) x.d[i] = ~0ULL; { size_t sh = (size_t)r.below(64); if (sh) { for (size_t i = 0; i < n; i++) x.d[i] = ~0ULL; x.d[0] &= ~((1ULL << sh) - 1); } } break;
+    default: for (size_t i = 0; i < n; i++) x.d[i] = r.below(1000000007ULL) * (r.below(1000) + 1); break;
+    }
+    if (x.d[n-1] == 0) x.d[n-1] = 1 + r.below(0xFFFFFFFFFFFFFFFFULL);
+    x.norm();
+    if (r.coin(45) && !x.isZero()) x.neg = true;
+    return x;
+}
+
+static void bugH_gcdArena() {
+    std::printf("== BUG H: gcd A>>B BZ arena (seed 1247389853 iter=1) ==\n");
+    H_Rng r(1247389853ULL + 1 * H_GOLD);
+    int roll = (int)r.below(100);
+    size_t na, nb;
+    if (roll < 55) { na = h_pickLimbs(r, 240, 400);  nb = h_pickLimbs(r, 240, 400); }
+    else if (roll < 90) { na = h_pickLimbs(r, 900, 2300); nb = h_pickLimbs(r, 900, 2300); }
+    else { na = 2290 + r.below(40); nb = 2280 + r.below(60); }
+    BigInt a = h_genBig(r, na, (int)r.below(10));
+    BigInt b = h_genBig(r, nb, (int)r.below(10));
+    if (r.coin(40)) a.neg = false;
+    if (r.coin(40)) b.neg = false;
+    std::printf("  roll=%d na=%zu nb=%zu negA=%d negB=%d\n", roll, na, nb, (int)a.neg, (int)b.neg);
+
+    bool threw = false;
+    BigInt g;
+    try { g = gcd(a, b); } catch (...) { threw = true; }
+    check(!threw, "gcd crash pair no-throw");
+    if (!threw) {
+        check(g.d.size() == 1 && g.d[0] == 3, "gcd crash pair result == 3");
+        mpz_t A, B, G;
+        mpz_init(A); mpz_init(B); mpz_init(G);
+        toMpz(a, A); toMpz(b, B);
+        mpz_gcd(G, A, B);
+        check(sameBig(g, fromMpz(G)), "gcd crash pair vs GMP");
+        mpz_clear(A); mpz_clear(B); mpz_clear(G);
+    }
+}
+
 int main() {
     bugC_mul();
     bugD_divmod();
     bugE_gcd();
     bugF_egcd();
     bugG_randomSoak();
+    bugH_gcdArena();
     if (g_fails == 0) {
         std::printf("all fuzz-regression-B checks passed (%d checks)\n", g_checks);
         return 0;
