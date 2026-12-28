@@ -1,5 +1,5 @@
 // ============================================================
-// src/92_radix.h — GJ_Radix<BASE> 进制适配与 ToBase/FromBase
+// src/92_radix.h - GJ_Radix<BASE> radix adapter and ToBase/FromBase
 // ============================================================
 // ============================================================
 // K3: GJ_Radix<BASE> -- thin character/chunk/I/O adapter over
@@ -24,7 +24,7 @@ inline const signed char *digitTable() {
 }
 inline int digitOf(char c) { return digitTable()[(unsigned char)c]; }
 inline char charOf(int d) { return d < 10 ? (char)('0' + d) : (char)('a' + d - 10); }
-// 两位查表：base*base 个有序数对 (高位数字, 低位数字)，按 base 惰性缓存。
+// Two-digit lookup table: base*base ordered pairs (high digit, low digit), lazily cached per base.
 struct DigitPair { char hi, lo; };
 inline const DigitPair *pairTable(int base) {
     struct PairCache {
@@ -64,8 +64,8 @@ inline int floorLog2Base(int base) {
     if (base < 32) return 4;
     return 5;
 }
-// 通用基数 2..36 的块幂缓存: P[j] = (base^K)^(2^j)，P[0] 为单 limb 块基。
-// 十进制仍走 BigInt 自身的十进制分治路径；2 的幂基数走直接位打包，不走此缓存。
+// General radix 2..36 block-power cache: P[j] = (base^K)^(2^j), P[0] is single-limb block base.
+// Decimal still uses BigInt's decimal divide-and-conquer path; power-of-two radices use direct bit packing, not this cache.
 struct BasePowCache {
     std::mutex mu;
     std::deque<BigInt> v;
@@ -96,8 +96,8 @@ inline const BigInt &basePow(int base, int level, int &K, u64 &M) {
     K = c.K; M = c.M;
     return c.v[level];
 }
-// 非 2 的幂基数解析：叶节点覆盖 2^5=32 个基块（与十进制 parseRecArr 叶=6 同思路），
-// 用顺序小乘替代低层 Karatsuba 节点；格式化方向叶阈值保持 4（见 formatBaseRec）。
+// Non-power-of-two radix parsing: leaf covers 2^5=32 base blocks (same idea as decimal parseRecArr leaf=6),
+// replacing lower Karatsuba nodes with sequential small multiplies; format direction keeps leaf threshold 4 (see formatBaseRec).
 inline BigInt parseBaseRec(const u64 *ch, int k, int base, int &K, u64 &M) {
     if (k <= 5) {
         BigInt r;
@@ -310,7 +310,7 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     const DigitPair *tab = pairTable(base);
     const u64 base2 = (u64)base * (u64)base;
 
-    // 顶层块的实际位数（其余块固定 K 位）
+        // Actual digits of top block (other blocks fixed K digits)
     u64 vTop = parts[top - 1];
     size_t dnTop = 1;
     for (u64 t = vTop; t >= (u64)base; t /= (u64)base) dnTop++;
@@ -322,7 +322,7 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     size_t pos = signLen + total;
     if (neg) out[0] = '-';
 
-    // 把 v 按 base 两位一组反向往前写。
+        // Write v backwards two digits per base group.
     auto writeBack = [&](u64 v) {
         if (v == 0) { out[--pos] = '0'; return; }
         while (v >= base2) {
@@ -336,11 +336,11 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
         }
     };
 
-    // 反向填充：低位块先写（靠右），高位块最后写（靠左）。
+        // Fill backwards: low block first (right), high block last (left).
     for (size_t idx = 0; idx < top - 1; idx++) {
         size_t before = pos;
         writeBack(parts[idx]);
-        while (pos > before - (size_t)K) out[--pos] = '0'; // 补足 K 位前导零
+                while (pos > before - (size_t)K) out[--pos] = '0'; // pad to K digits with leading zeros
     }
     writeBack(vTop);
     return out;
@@ -401,8 +401,8 @@ inline std::string base_to_dec(const std::string &s, int base) {
     try { return FromBase(s, base).toDec(); } catch (const std::exception &e) { return std::string("ERR: ") + e.what(); }
 }
 
-// 十进制/二进制内部判定与转换：ParseAuto/FromAuto 自动识别 0b/0x/0o 前缀。
-// 开关可调：编译期 -DGJ_AUTO_BASE_DETECT=0，或运行时 GjSetAutoBaseDetect(false)。
+// Decimal/binary internal detection and conversion: ParseAuto/FromAuto auto-detect 0b/0x/0o prefixes.
+// Controllable: compile-time -DGJ_AUTO_BASE_DETECT=0 or runtime GjSetAutoBaseDetect(false).
 inline bool &gjAutoBaseDetectFlag() { static bool on = (GJ_AUTO_BASE_DETECT != 0); return on; }
 inline bool GjAutoBaseDetectOn() { return gjAutoBaseDetectFlag(); }
 inline bool GjSetAutoBaseDetect(bool on) { bool old = gjAutoBaseDetectFlag(); gjAutoBaseDetectFlag() = on; return old; }

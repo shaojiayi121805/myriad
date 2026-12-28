@@ -1,8 +1,8 @@
 // ============================================================
-// src/75_prime.h — Miller-Rabin / BPSW 素数判定与素因数分解
+// src/75_prime.h - Miller-Rabin / BPSW primality test and prime factorization
 // ============================================================
 // ------------------------------------------------------------
-//  素数判定 / 素因数分解
+//  Primality test / prime factorization
 // ------------------------------------------------------------
 inline const std::vector<unsigned> &smallTrialPrimes() {
     static std::vector<unsigned> sp;
@@ -37,7 +37,7 @@ inline bool mrPassOne(const MontCtx &ctx, const BigInt &n, const BigInt &d, int 
     return false;
 }
 
-// ---------- BPSW 强 Lucas 素数测试 (n 为奇数且大于小素数范围) ----------
+// ---------- BPSW strong Lucas probable prime test (n odd and above small prime range) ----------
 inline int jacobiU64(u64 a, u64 n) {
     int res = 1;
     a %= n;
@@ -217,7 +217,7 @@ inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     const bool qOne = (Q == 1);
     const bool qNegOne = (Q == -1);
     const bool qTrivial = qOne || qNegOne;
-    int qSign = 1; // Q==-1 时用当前 Q^k 的符号
+        int qSign = 1; // when Q==-1, use sign of current Q^k
     GjVec U((size_t)nn, 0), V = ctx.oneM, Qk = ctx.oneM;
     V = twoM;
     GjVec U2((size_t)nn, 0), V2((size_t)nn, 0), Qk2((size_t)nn, 0);
@@ -272,14 +272,14 @@ inline bool strongLucasPass(const MontCtx &ctx, const BigInt &n) {
     return false;
 }
 
-// 小素数试除: 用若干素数的乘积 P 压在一个 u64，每轮只需一次 n mod P，
-// 再检查余数是否被其中一个素数整除；比逐个取模快约 15-20 次迭代。
+// Small-prime trial division: pack product P of several primes into one u64; each round needs one n mod P,
+// then check whether remainder is divisible by any prime; ~15-20 iterations faster than one-by-one modulo.
 inline bool hasSmallPrimeFactor(const BigInt &n) {
     const std::vector<unsigned> &sp = smallTrialPrimes();
-    // 试除只到 2000 以下；2000 以上的素数由 nextPrime 的筛法使用。
+        // Trial division only up to 2000; primes above 2000 are used by nextPrime sieve.
     size_t iEnd = 1;
     while (iEnd < sp.size() && sp[iEnd] <= 2000u) iEnd++;
-    size_t i = 1; // 从 2 开始，跳过偶数
+        size_t i = 1; // start from 2, skip even
     while (i < iEnd) {
         u64 P = 1;
         size_t j = i;
@@ -298,11 +298,11 @@ inline bool hasSmallPrimeFactor(const BigInt &n) {
     return false;
 }
 
-// 对 c+2k (k=0..B-1) 做小素数筛，bad[k]!=0 表示有小素数因子。
+// Sieve c+2k (k=0..B-1) by small primes; bad[k]!=0 means a small prime factor.
 inline void sieveSmallPrimeOffsets(const BigInt &c, const std::vector<unsigned> &sp,
                                    int B, unsigned char *bad) {
     std::memset(bad, 0, (size_t)B);
-    size_t i = 1; // 跳过 2，从奇数开始
+        size_t i = 1; // skip 2, start from odd
     while (i < sp.size()) {
         u64 P = 1;
         size_t j = i;
@@ -365,7 +365,7 @@ inline bool isProbablePrime(const BigInt &nIn, int rounds = 25) {
     int s = (int)tz;
     BigInt d = nm1; d.shrBitsInPlace((size_t)s);
 
-    // BPSW：base-2 MR + 强 Lucas；轮数 rounds>24 时再补 rounds-24 轮 MR（与 GMP 一致）
+        // BPSW: base-2 MR + strong Lucas; when rounds>24 add rounds-24 MR rounds (matches GMP)
     int extra = rounds > 24 ? rounds - 24 : 0;
     const unsigned extra_b[] = {3,5,7,11,13,17,19,23,29,31,37};
     std::vector<BigInt> bases;
@@ -399,14 +399,14 @@ inline bool isProbablePrime(const BigInt &nIn, int rounds = 25) {
             borrow = b1 | b2;
         }
         if (borrow) {
-            // oneM==0 表示 n 为合数; 否则做 Montgomery 转换 nm1
+                        // oneM==0 means n is composite; otherwise do Montgomery conversion nm1
             GjVec tmp((size_t)(2 * nn + 8), 0), nm((size_t)nn, 0);
             toLimbsN(nm1, nm.data(), nn);
             montMulRaw(ctx, nm.data(), ctx.R2.data(), negOneM.data(), tmp.data());
         }
     }
     int nMR = (int)bases.size();
-    // 小/中规模批量判定: 线程池一次可覆盖约 60-85us，适合 256/512/1024 位分块批量。
+        // Small/medium batch testing: thread pool covers ~60-85us per batch, good for 256/512/1024-bit chunks.
     if (n.d.size() < 64) {
         for (int i = 0; i < nMR; i++) {
             if (!mrPassOne(ctx, n, d, s, bases[(size_t)i], negOneM)) return false;
@@ -433,7 +433,7 @@ inline BigInt nextPrime(const BigInt &nIn) {
     if (n.d.empty() || (n.d.size() == 1 && n.d[0] < 2)) return BigInt(2ULL);
     BigInt c = addSmall(n, 1);
     if (c.isEven()) c = addSmall(c, 1);
-    // 对每个候选小素数/素数，先用筛法筛掉候选，避免大量重复试除。
+        // For each small candidate prime, sieve candidates first to avoid repeated trial division.
     if (c.d.size() <= 1 && c.d[0] <= 5000ULL) {
         while (!isProbablePrime(c, 20)) c = addSmall(c, 2);
         return c;
@@ -525,7 +525,7 @@ inline BigInt nextPrime(const BigInt &nIn) {
     }
 }
 
-// 筛选表
+// Sieve table
 inline BigInt PowMod(const BigInt &a, const BigInt &e, const BigInt &m) {
     return powMod(a, e, m);
 }

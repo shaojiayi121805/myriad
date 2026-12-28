@@ -1,8 +1,8 @@
 // ============================================================
-// src/20_bigint.h — BigInt 类定义、构造/规范化、十进制辅助与移位
+// src/20_bigint.h - BigInt class definition, construction/normalization, decimal helpers, shifts
 // ============================================================
 // ------------------------------------------------------------
-//  BigInt: 无符号绝对值 d (little-endian)
+//  BigInt: unsigned magnitude d (little-endian)
 // ------------------------------------------------------------
 class BigInt;
 inline void parallelFor(int total, const std::function<void(int, int)> &f);
@@ -207,7 +207,7 @@ public:
         }
         if (carry) d.push_back(carry);
     }
-    // 用于非负绝对值: *this += b
+        // used for non-negative magnitude: *this += b
     void addAbsInPlace(const BigInt &b) {
         size_t na = d.size(), nb = b.d.size();
         if (na == nb) {
@@ -244,7 +244,7 @@ public:
         }
         neg = false;
     }
-    // 用于非负绝对值: *this >= b 时 *this -= b
+        // used for non-negative magnitude: when *this >= b, *this -= b
     void subAbsInPlace(const BigInt &b) {
         u64 borrow = 0;
         for (size_t i = 0; i < d.size(); i++) {
@@ -293,7 +293,7 @@ public:
         }
         return out;
     }
-    std::string toDec() const;      // 实现基于 divmod 的分治十进制转换
+        std::string toDec() const;      // divide-and-conquer decimal conversion based on divmod
     std::string str() const { return toDec(); }
     friend std::ostream &operator<<(std::ostream &os, const BigInt &x) { return os << x.toDec(); }
     friend bool operator==(const BigInt &a, const BigInt &b) { return a.neg == b.neg && a.d == b.d; }
@@ -301,7 +301,7 @@ public:
 };
 
 // ------------------------------------------------------------
-//  十进制数值辅助
+//  Decimal numeric helpers
 // ------------------------------------------------------------
 inline int cmpAbs(const BigInt &a, const BigInt &b) {
     if (a.d.size() != b.d.size()) return a.d.size() < b.d.size() ? -1 : 1;
@@ -339,7 +339,7 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
         }
 #endif
         if (carry) r.d[na] = 1; else r.d.pop_back();
-        return r;   // 预分配 na+1 消除 carry 触发的二次分配
+                return r;   // preallocate na+1 to eliminate second allocation on carry
     }
     size_t n = na < nb ? na : nb, m = na < nb ? nb : na;
     r.d.resize(m + 1); r.d[m] = 0;
@@ -363,7 +363,7 @@ __attribute__((always_inline)) inline BigInt addAbs(const BigInt &a, const BigIn
         r.d[n] = v; n++;
     }
     if (carry) r.d[m] = 1; else r.d.pop_back();
-    // 加法：两个正数之和必大于任一操作数（按 limb 相加），最后 norm
+        // addition: sum of two positives exceeds either operand (limb-wise add), then norm
     return r;
 }
 // require |a| >= |b|
@@ -415,7 +415,7 @@ __attribute__((always_inline)) inline BigInt subAbs(const BigInt &a, const BigIn
 inline BigInt add(const BigInt &a, const BigInt &b) {
     if (a.neg == b.neg) {
         BigInt r = addAbs(a, b);
-        r.neg = a.neg;   // 同号且二者均规范，结果非负时 neg=false
+                r.neg = a.neg;   // same sign and both normalized; neg=false when result is non-negative
         return r;
     }
     int c = cmpAbs(a, b);

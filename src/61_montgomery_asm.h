@@ -1,5 +1,5 @@
 // ============================================================
-// src/61_montgomery_asm.h — x86-64 Montgomery 内联汇编内核
+// src/61_montgomery_asm.h - x86-64 Montgomery inline assembly kernels
 // ============================================================
 #if defined(__x86_64__) && defined(__GNUC__)
 #if GJ_WIN64_GNU_ASM

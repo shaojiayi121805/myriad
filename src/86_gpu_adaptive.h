@@ -1,11 +1,11 @@
 // ============================================================
-// src/86_gpu_adaptive.h — 多后端/多厂商 GPU 抽象与纯函数选择器
+// src/86_gpu_adaptive.h - multi-backend/vendor GPU abstraction and pure selector
 // ============================================================
-// 设计：
-//   - Vendor 枚举：NVIDIA CUDA 是唯一有真实探测实现的后端；AMD/Intel/Apple 为
-//     预留占位，一律返回 unavailable，文档明写"未实现/未验证"，不宣称已支持。
-//   - SelectPlan 为纯函数：不链接 CUDA、不触碰设备，可在离线/无 GPU 环境单测。
-//   - MYRIAD_ENABLE_CUDA=0 时本模块仍可编译；Backends() 仅返回 NONE 占位。
+// Design:
+//   - Vendor enum: NVIDIA CUDA is the only backend with a real probe implementation; AMD/Intel/Apple are
+//     reserved placeholders returning unavailable, documented as "not implemented/not verified", not claimed supported.
+//   - SelectPlan is pure: does not link CUDA or touch devices, unit-testable offline/without GPU.
+//   - Compiles even when MYRIAD_ENABLE_CUDA=0; Backends() returns only a NONE placeholder.
 // ============================================================
 #if MYRIAD_ENABLE_CUDA
 extern "C" int myriad_cuda_caps(int *ccMajor, int *ccMinor, int *smCount, int *warpSize,
@@ -17,9 +17,9 @@ namespace GpuVendor {
 enum Id {
     VendorNone = 0,
     VendorNvidiaCuda = 1,
-    VendorAmdRocm = 2,   // 预留占位：未实现/未验证
-    VendorIntel = 3,     // 预留占位：未实现/未验证
-    VendorApple = 4,     // 预留占位：未实现/未验证
+        VendorAmdRocm = 2,   // reserved placeholder: not implemented/not verified
+        VendorIntel = 3,     // reserved placeholder: not implemented/not verified
+        VendorApple = 4,     // reserved placeholder: not implemented/not verified
     VendorOther = 5
 };
 }
@@ -50,24 +50,24 @@ struct GpuPlan {
 
 namespace Gpu {
 
-// 纯函数：按设备能力与任务规模选择路径。na/nb 为两操作数 limb 数。
+// Pure function: select path by device capability and task size. na/nb are operand limb counts.
 inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb) {
-    if (!c.usable) return GpuPlan{false, c.vendor, "后端/设备不可用"};
+        if (!c.usable) return GpuPlan{false, c.vendor, "backend/device unavailable"};
     if (c.vendor != GpuVendor::VendorNvidiaCuda)
-        return GpuPlan{false, c.vendor, "厂商后端未实现/未验证"};
+                return GpuPlan{false, c.vendor, "vendor backend not implemented/not verified"};
     size_t needw = 2 * (na + nb) - 1;
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     if (n < (int)tuning::cudaMinLimbs())
-        return GpuPlan{false, c.vendor, "规模小于 GPU 最小阈值"};
+                return GpuPlan{false, c.vendor, "size below GPU minimum threshold"};
     int maxN = 1 << (c.maxNttLog > 0 ? c.maxNttLog : 21);
-    if (n > maxN) return GpuPlan{false, c.vendor, "超出设备 NTT 容量上限"};
+        if (n > maxN) return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     if (!c.fastPathOk)
-        return GpuPlan{false, c.vendor, "设备协作启动/共享内存能力不足，回退 CPU"};
+                return GpuPlan{false, c.vendor, "device cooperative-launch/shared-memory capability insufficient; fallback to CPU"};
     return GpuPlan{true, c.vendor, "ok"};
 }
 
-// 列出已探测到的后端。CUDA 未编译时仅返回 NONE 占位。
+// List detected backends. Returns only NONE placeholder when CUDA is not compiled.
 inline std::vector<GpuCaps> Backends() {
     std::vector<GpuCaps> out;
 #if MYRIAD_ENABLE_CUDA
@@ -84,35 +84,35 @@ inline std::vector<GpuCaps> Backends() {
         c.sharedMemPerBlock = sh; c.sharedMemPerBlockOptin = shOpt;
         c.coopLaunch = coop; c.maxThreadsPerSM = thr;
         c.maxNttLog = maxK; c.fastPathOk = fast; c.usable = usable;
-        c.note = "NVIDIA CUDA（本机实测后端）";
+                c.note = "NVIDIA CUDA (locally measured backend)";
         out.push_back(c);
     } else {
-        GpuCaps c; c.usable = 0; c.note = "CUDA 探测失败：无可用 NVIDIA 设备";
+                GpuCaps c; c.usable = 0; c.note = "CUDA probe failed: no usable NVIDIA device";
         out.push_back(c);
     }
 #else
     GpuCaps c;
     c.vendor = GpuVendor::VendorNone;
     c.usable = 0;
-    c.note = "CUDA 后端未编译（MYRIAD_ENABLE_CUDA=0）；其它厂商后端未实现";
+        c.note = "CUDA backend not compiled (MYRIAD_ENABLE_CUDA=0); other vendor backends not implemented";
     out.push_back(c);
 #endif
     return out;
 }
 
-// 是否存在任一可用后端。
+// Whether any usable backend exists.
 inline bool Probe() {
     std::vector<GpuCaps> bs = Backends();
     for (size_t i = 0; i < bs.size(); ++i) if (bs[i].usable) return true;
     return false;
 }
 
-// 首个可用后端的能力；无可用后端时返回 NONE 占位。
+// Capability of first usable backend; returns NONE placeholder when no usable backend.
 inline GpuCaps ActiveCaps() {
     std::vector<GpuCaps> bs = Backends();
     for (size_t i = 0; i < bs.size(); ++i) if (bs[i].usable) return bs[i];
     GpuCaps none;
-    none.note = "无可用 GPU 后端";
+        none.note = "no usable GPU backend";
     return none;
 }
 

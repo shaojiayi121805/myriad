@@ -1,9 +1,9 @@
 // ============================================================
-// src/35_mul_fast.h — Karatsuba / Toom / NTT / FFT 快速乘法与 mul() 分派
+// src/35_mul_fast.h - Karatsuba / Toom / NTT / FFT fast multiplication and mul() dispatch
 // ============================================================
 // ------------------------------------------------------------
-//  Karatsuba (中等规模) + NTT 三模卷积 (大规模)
-//  limb 为 2^64 进制数；NTT 时拆成 32 位字，3 模数 CRT 还原
+//  Karatsuba (medium) + 3-prime NTT convolution (large)
+//  Limbs are base 2^64 digits; NTT splits into 32-bit words and reconstructs via 3-prime CRT
 // ------------------------------------------------------------
 // Build-time hard switch: when set to 1 no worker threads are created and all
 // parallel dispatch helpers take their serial path. Unlike tuning PAR_MIN,
@@ -21,8 +21,8 @@
 #define MYRIAD_HAVE_FFT_AVX2 0
 #endif
 
-// 递归分派需要：当规模超过单次 NTT 的模数长度上限时，Toom/Karatsuba 的子树
-// 在降到可覆盖长度后直接改走 NTT，而不是一直回退到 mulRaw。
+// Recursive dispatch: when size exceeds a single NTT's modulus length limit, Toom/Karatsuba subtrees
+// switch directly to NTT once reduced to a coverable length, instead of falling back to mulRaw forever.
 namespace gjntt {
 inline bool nttWins(size_t na, size_t nb, bool square);
 inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square);
@@ -30,8 +30,8 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
 
 namespace gjmul {
 
-// 运行期节点判定：当前子问题是否直接用 NTT。若长度超出模数支持的 3*2^21，
-// nttWins 会返回 false，调用方继续按 Toom/Karatsuba 拆分，直到子树落入范围。
+// Runtime node check: whether current subproblem uses NTT directly. If length exceeds 3*2^21 support,
+// nttWins returns false and the caller keeps splitting with Toom/Karatsuba until the subtree fits.
 inline bool tryNttNode(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, bool square) {
     if (na < ::myriad::tuning::nttThresh() || nb < ::myriad::tuning::nttThresh()) return false;
     if (!gjntt::nttWins(na, nb, square)) return false;
@@ -71,7 +71,7 @@ inline void addInto(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #endif
 }
 
-// dst[0..dn) -= src[0..sn)   (假定 dst >= src)
+// dst[0..dn) -= src[0..sn)   (assumes dst >= src)
 inline void subFrom(u64 *dst, size_t dn, const u64 *src, size_t sn) {
 #if GJ_WIN64_GNU_ASM
     if (sn) {
@@ -126,8 +126,8 @@ inline void sumHalvesP(const u64 *x, size_t h, size_t t, u64 *out) {
 #endif
 }
 
-// ---- arena 版 Karatsuba: 所有中间结果都从调用方给的 sc 缓冲入，递归不再 new ----
-// 内存布局：每层占用 2h + 2t + (2m+2) + 2m (约 4n + m)，递归深度 log2 => 约 8*min(na,nb)+256 limb
+// ---- Arena-based Karatsuba: all intermediates come from caller-provided sc buffer; recursion does not allocate ----
+// Memory layout: each level uses 2h + 2t + (2m+2) + 2m (~4n + m); depth log2 => ~8*min(na,nb)+256 limbs
 inline void karaEqParImpl(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc);
 #if !GJ_WIN64_GNU_ASM
 extern "C" void myriad_kara_a26(const u64 *a, const u64 *b, u64 *r, u64 *sc) {
@@ -171,7 +171,7 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
     if (n >= ::myriad::tuning::nttThresh() && tryNttNode(a, n, b, n, r, false)) return;
     size_t h = n >> 1, t = n - h;
     size_t m = t + 1;
-    // 算出的两个子积 p0/p2，低位直接写 r[0..2h)，高位直接写 r[2h..2n)
+        // Sub-products p0/p2: low part written to r[0..2h), high part to r[2h..2n)
     u64 *p1 = sc;
     u64 *sa = p1 + 2 * m + 2;
     u64 *sb = sa + m;
@@ -194,7 +194,7 @@ inline void karaEqA(const u64 *a, const u64 *b, size_t n, u64 *r, u64 *sc) {
 }
 
 
-// ---- Toom-3 (0, 1, -1, 2, ∞) 乘法/平方, 递归处理; 全部缓冲由调用方 sc 提供 ----
+// ---- Toom-3 (0, 1, -1, 2, infinity) multiply/square, recursive; all buffers supplied by caller sc ----
 inline void tvZero(u64 *p, size_t L) { std::memset(p, 0, L * sizeof(u64)); }
 inline int tvCmpMag(const u64 *x, const u64 *y, size_t L) {
     for (size_t i = L; i-- > 0;) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
@@ -295,7 +295,7 @@ inline void tvLoadPart(const u64 *a, size_t na, size_t t, int idx, u64 *out, siz
         if (cnt) std::memcpy(out, a + st, cnt * sizeof(u64));
     }
 }
-// 对 a 在 point {0,1,-1,2,4} 处求值，写到 out(EL limbs)，sign 处理符号
+// Evaluate a at points {0,1,-1,2,4}, write to out (EL limbs), sign handles sign
 inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_t EL,
                    u64 *tmp1, u64 *tmp2, bool &neg) {
     neg = false;
@@ -403,7 +403,7 @@ inline void tvEval(const u64 *a, size_t na, size_t t, int point, u64 *out, size_
         out[i] = (u64)s; carry = (u64)(s >> 64);
     }
 }
-// 插值: p[0..4] 为 W limb 的乘积(由调用方算)，拼接回 r[0..rlen)
+// Interpolate: p[0..4] are W-limb products (computed by caller), assemble back into r[0..rlen)
 inline void toomInterp(u64 **P, bool pm1neg, size_t W, size_t t, size_t rlen, u64 *r, u64 *sc) {
     u64 *w2 = sc; sc += W;
     u64 *u1 = sc; sc += W;
@@ -510,6 +510,7 @@ struct SpinPool {
     int cpuCnt;
     static int pickCpus(GjCpuMask *out) {
 #if defined(_WIN32)
+#if defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0601)
         int cnt = 0;
         DWORD cur = GetCurrentProcessorNumber();
         DWORD len = 0;
@@ -533,6 +534,29 @@ struct SpinPool {
             p += q->Size;
         }
         return cnt;
+#elif defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0501)
+        int cnt = 0;
+        DWORD cur = GetCurrentProcessorNumber();
+        DWORD len = 0;
+        GetLogicalProcessorInformation(nullptr, &len);
+        if (len == 0) return 0;
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buf(
+            len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) + 1);
+        if (!GetLogicalProcessorInformation(buf.data(), &len)) return 0;
+        size_t n = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+        for (size_t i = 0; i < n; i++) {
+            if (buf[i].Relationship != RelationProcessorCore) continue;
+            ULONG_PTR mask = buf[i].ProcessorMask;
+            if (cur < 64 && (mask & ((ULONG_PTR)1 << cur))) continue;
+            for (int b = 0; b < 64; b++) if (mask & ((ULONG_PTR)1 << b)) {
+                if (cnt < MAXW) out[cnt++] = ((GjCpuMask)1 << b);
+                break;
+            }
+        }
+        return cnt;
+#else
+        (void)out; return 0;
+#endif
 #else
         (void)out; return 0;
 #endif
@@ -738,7 +762,7 @@ inline void toom3MulA(const u64 *a, size_t n, const u64 *b, u64 *r, u64 *sc) {
         toomInterp(c.P, pm1neg, W, t, 2 * n, r, save);
         return;
     }
-    // 等长 n>=threshold, r[0..2n)
+        // Equal-length n>=threshold, r[0..2n)
     size_t t = (n + 2) / 3;
     size_t EL = t + 2;
     size_t W = 2 * EL + 4;
@@ -1238,13 +1262,13 @@ inline void sqrKaraA(const u64 *a, size_t n, u64 *r, u64 *sc) {
     addInto(r + h, 2 * n - h, p1, 2 * m);
 }
 
-// 每个线程一份该用的递归缓冲 (只读共享, 调用者不再分配)
+// One recursive buffer per thread (read-only shared; caller does not allocate)
 inline GjVec &karaScratch() {
     static GjTlsSlot<GjVec> slot;
     return slot.get();
 }
 
-// a: na, b: nb -> r: na+nb (Karatsuba 包装: 递归缓冲取当前线程复用缓冲)
+// a: na, b: nb -> r: na+nb (Karatsuba wrapper: recursion buffer reuses current thread's buffer)
 // Size-calibrated Toom-3 selection: measured on i5-12600KF, a 300..380 limb
 // equal product wins ~15% from Toom-3 (its ~1/3 children land on the fast
 // <=32-limb Karatsuba leaves); 430..530 loses because those children then
@@ -1331,7 +1355,7 @@ inline void mulChunksParTask(int i, void *vp) {
             c->base + c->outOff[i]);
 }
 inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
-    // na < nb, 2..4 个 na 的小分块；每块用独立递归缓冲，算完再合并非递归。
+        // na < nb, 2..4 small chunks of na; each chunk uses independent recursion buffer, merged non-recursively after
     size_t k = (nb + na - 1) / na;
     MulChunksParCtx ctx;
     ctx.a = a; ctx.na = na; ctx.b = b; ctx.nb = nb;
@@ -1344,8 +1368,8 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
         ctx.scOff[i] = scTotal; scTotal += mulKaraNeed(na, c) + 16;
     }
     (void)scTotal;
-    // 拆分后各块：最终内部调用 mulKara，使用当前线程 TLS 递归缓冲。
-    // 并且每个线程调用 karaScratch()，返回本次顶层 ctx.base。
+        // After split, each chunk eventually calls mulKara using current thread's TLS recursion buffer.
+        // And each thread calling karaScratch() returns this top-level ctx.base.
     GjVec outv(outTotal, 0);
     ctx.base = outv.data();
     ctx.scratchBase = nullptr;
@@ -1358,8 +1382,8 @@ inline void mulKaraChunksPar(const u64 *a, size_t na, const u64 *b, size_t nb, u
 inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     if (na > nb) { std::swap(a, b); std::swap(na, nb); }
     if (na <= ::myriad::tuning::karaThresh()) { mulRaw(a, na, b, nb, r); return; }
-    // 拆分后若小内核 130x131，则各块直接走该更小的等长 Karatsuba 路径。
-    // 块长不等，分别用 memset/addInto 合并递归。
+        // After split, small kernel 130x131: each chunk uses the smaller equal-length Karatsuba path directly.
+        // Chunk lengths differ; merge recursion results with memset/addInto respectively.
     if (nb > na && nb <= na + (na >> 2)) {
         size_t eqNeed = mulKaraNeed(nb, nb);
         size_t total = nb + 2 * nb + eqNeed + 8;
@@ -1391,7 +1415,7 @@ inline void mulKara(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r) {
     mulKaraA(a, na, b, nb, r, sc.data());
 }
 
-// 平方的 Karatsuba 版 (arena, 递归缓冲复用)
+// Squaring, Karatsuba version (arena, recursive buffer reuse)
 inline void sqrKara(const u64 *a, size_t n, u64 *r) {
     if (n <= ::myriad::tuning::sqrKaraThresh()) { sqrRaw(a, n, r); return; }
     size_t need = sqrKaraNeed(n);
@@ -1420,7 +1444,7 @@ inline u32 modPow32(u64 a, u64 e, u32 p) {
     return (u32)r;
 }
 
-// Montgomery 32-bit 常量 (R = 2^32)，与 NTT 内核专用常量对应
+// Montgomery 32-bit constants (R = 2^32), matching NTT kernel constants
 template<u32 P, u32 NP, u32 R2>
 struct Mont32 {
     static inline u32 mul(u32 a, u32 b) {
@@ -1550,7 +1574,7 @@ static size_t gj_ntt_avx2_pointwise_block(u32 *fa, const u32 *fb, size_t n, u32 
 }
 #endif
 
-// 线程局部旋转因子表缓存键: fwd/inv 两种 Montgomery 形式 (w^j * R mod P)
+// Thread-local twiddle-table cache key: fwd/inv Montgomery forms (w^j * R mod P)
 template<u32 P, u32 NP, u32 R2>
 struct NttTwMont {
     std::vector<u32> fwd, inv;
@@ -1595,7 +1619,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
     NttTwMont<P, NP, R2> &tw = *twp;
 
     if (!inv) {
-        // DIF 正向自然序输入 -> 位逆序输出
+                // DIF forward: natural-order input -> bit-reversed output
         for (size_t len = n; len >= 2; len >>= 1) {
             size_t half = len >> 1;
             const u32 *w = tw.fwd.data() + half;
@@ -1615,7 +1639,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
             }
         }
     } else {
-        // DIT 逆向位逆序输入 -> 自然序输出
+                // DIT inverse: bit-reversed input -> natural-order output
         for (size_t len = 2; len <= n; len <<= 1) {
             size_t half = len >> 1;
             const u32 *w = tw.inv.data() + half;
@@ -1634,7 +1658,7 @@ inline void ntt(std::vector<u32> &a, bool inv, u32 root, u32 invLenOverride = 0)
                 }
             }
         }
-        u32 ninv = invLenOverride ? invLenOverride : modPow32((u64)n, P - 2, P);   // 普通域 n^-1，不是 Montgomery 域逆元
+                u32 ninv = invLenOverride ? invLenOverride : modPow32((u64)n, P - 2, P);   // normal-domain n^-1, not Montgomery inverse
         size_t i = 0;
 #if GJ_WIN64_GNU_ASM
         if (gjcpu::hasAvx2()) i = gj_ntt_avx2_scale_block(a.data(), n, ninv, P, NP);
@@ -1963,8 +1987,8 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     size_t m = 1;
     size_t mneed = (need + 2) / 3;
     while (m < mneed) m <<= 1;
-    // 模数只支持 2^21 及 3*2^21 长度：当 n 超过 2^21 时必须走混合基 3*m，
-    // 即使 3*m 不小于 n（零填充到 3*m，仍 >= need，不会回卷）。
+        // Moduli support only 2^21 and 3*2^21 lengths: when n exceeds 2^21, use mixed radix 3*m,
+        // even if 3*m is not smaller than n (zero-pad to 3*m, still >= need, no wraparound).
     bool mixed = (n > ((size_t)1 << 21)) || (3 * m < n);   // avoid >25% padding waste with a 3*2^k transform
     static GjTlsSlot<std::vector<u32> > ASlot, BSlot, C1Slot, C2Slot, C3Slot;
     static GjTlsSlot<std::vector<u128> > XSlot;
@@ -2021,15 +2045,15 @@ inline void nttMulRaw(const u64 *a, size_t na, const u64 *b, size_t nb, u64 *r, 
     if ((widx & 1) && ((widx - 1) >> 1) < outn) r[(widx - 1) >> 1] = lo;
 }
 
-// 实测代价模型(标定于本机 i5-12600KF, AVX2 Montgomery + 三级融合 NTT):
-//   变换阶段：混合基长度 L（非混合 L=n，混合 L=m），每模数方向 1 次或 3 次
-//   L 点 NTT，共 (square?6:9) 次（混合基再 ×3）。单次 L 点变换实测
-//   ~7.3e-4 * L * log2(L) us（含 AVX2 Montgomery 迭代）。
-//   还原阶段：实测 3^100000000 规模 need=3.32M/4.95M 时
-//   CRT 3^21 还原 14.8/29.5 ms（单线程 19.6/28.4 ms），进位打包
-//   5.2/8.6 ms（单线程 5.4/6.9 ms），合计约 0.0075 us/need 项；
-//   旧模型只计 0.004*need，低估了约 1.9 倍。
-//   Toom/Karatsuba 对比项 ~ 1.05e-3 * hi * lo^0.585 us（平方 ×0.9）。
+// Measured cost model (calibrated on local i5-12600KF, AVX2 Montgomery + 3-level fused NTT):
+//   Transform phase: mixed-radix length L (pure-power L=n, mixed L=m), 1 or 3 transforms per modulus
+//   per direction, (square?6:9) transforms total (mixed-radix x3). Measured single L-point transform
+//   ~7.3e-4 * L * log2(L) us (including AVX2 Montgomery iterations).
+//   Reconstruct phase: measured at 3^100000000 scale need=3.32M/4.95M:
+//   CRT 3x 2^21 reconstruction 14.8/29.5 ms (single-thread 19.6/28.4 ms), carry packing
+//   5.2/8.6 ms (single-thread 5.4/6.9 ms), total ~0.0075 us/need item;
+//   old model counted only 0.004*need, underestimating by ~1.9x.
+//   Toom/Karatsuba comparison term ~ 1.05e-3 * hi * lo^0.585 us (square x0.9).
 inline double nttCostUs(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
     if (hi > 8 * lo) return 1e300;
@@ -2038,7 +2062,7 @@ inline double nttCostUs(size_t na, size_t nb, bool square) {
     size_t n = 1; while (n < need) n <<= 1;
     size_t m = 1, mneed = (need + 2) / 3;
     while (m < mneed) m <<= 1;
-    // 与 nttMulRaw 相同的混合基选择：n>2^21 时模数不支持纯 2 的幂长度。
+        // Same mixed-radix choice as nttMulRaw: when n>2^21, moduli do not support pure power-of-two length.
     bool mixed = (n > ((size_t)1 << 21)) || (3 * m < n);
     size_t L = mixed ? m : n;
     unsigned lg = 0; for (size_t t = L; t > 1; t >>= 1) lg++;
@@ -2048,8 +2072,8 @@ inline double nttCostUs(size_t na, size_t nb, bool square) {
 #if MYRIAD_DISABLE_PAR
     const double parScale = 1.0;
 #else
-    // 默认 MT：3 个模数并行 + CRT/进位 3 段并行，实测相对单线程约 0.58..0.71；
-    // 取 0.62 作为路由比较用的中位并行因子（i5-12600KF）。
+        // Default MT: 3 moduli in parallel + CRT/carry in 3 parallel segments; measured ~0.58..0.71 vs single-thread;
+        // use 0.62 as median parallel factor for routing comparison (i5-12600KF).
     const double parScale = 0.62;
 #endif
     return (trans + recon) * parScale;
@@ -3701,7 +3725,7 @@ inline bool deviceOk() {
     return s.usable != 0;
 }
 
-// 自动探测开关，类似"运行时 Enable"，与设备无关
+// Auto-probe switch, like runtime Enable; device-independent
 inline bool usable() {
     CudaState &s = state();
     if (!myriad_cuda_enabled()) {
@@ -3728,7 +3752,7 @@ inline bool autoWants(size_t na, size_t nb) {
     return n >= (int)::myriad::tuning::cudaMinLimbs() && n <= (1 << 21);
 }
 
-// 若 GPU 第一次乘法就 direct=true 时，可能快速关闭；Gpu::Mul 显式调用时覆盖
+// If GPU direct=true on first multiply, it may quickly disable; explicit Gpu::Mul overrides
 inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, BigInt &out) {
     int la = (int)a.d.size(), lb = (int)b.d.size();
     if (la <= 0 || lb <= 0) return false;
@@ -3742,7 +3766,7 @@ inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, 
         : myriad_cuda_mul(a.d.data(), la, b.d.data(), lb, od.data(), &outLen, square ? 1 : 0);
     CudaState &st = state();
     if (rc != 0 || outLen < 0 || outLen > need) {
-        if (++st.fails >= 3) st.usable = 0;      // 连续失败 3 次就熄灭，全部回退 CPU
+                if (++st.fails >= 3) st.usable = 0;      // three consecutive failures disable; all fall back to CPU
         return false;
     }
     st.fails = 0;
@@ -3760,7 +3784,7 @@ inline BigInt mulAbs(const BigInt &a, const BigInt &b) {
     size_t na = a.d.size(), nb = b.d.size();
     size_t lo = na < nb ? na : nb;
     bool same = (&a == &b);
-    // 不同对象但数值相等时同样走平方专用路径；mulAbs 只算绝对值，符号无关。
+        // Distinct objects with equal values still use dedicated square path; mulAbs uses magnitudes only, sign-independent.
     if (!same && na == nb && std::memcmp(a.d.data(), b.d.data(), na * sizeof(u64)) == 0) same = true;
 #if MYRIAD_ENABLE_CUDA
     if (gpu_detail::autoWants(na, nb)) {

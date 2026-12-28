@@ -1,0 +1,39 @@
+2026-12-28 Myriad old-MinGW compatibility + pure-ASCII single header verification (lightweight, single-process only)
+
+Header: myriad.h
+- bytes: 1078548
+- SHA256: 0c25a85354b787597db15cd7bfaafe821654914e23f4e01dbfca95279334f8f8
+- first 3 bytes: 2F 2F 20 ("// "), no UTF-8 BOM
+- pure ASCII: yes (build_single_header.py enforces ascii encoding)
+- build_single_header.py --check: rc=0, "myriad.h is up to date (1078548 bytes, pure ASCII, no BOM)"
+
+Compilers:
+- Old: D:\练习\Dev-Cpp\MinGW64\bin\g++.exe -> g++.exe (tdm64-1) 4.9.2, default _WIN32_WINNT=0x0502
+- Current: g++ (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r3) 16.2.0
+
+Smoke source: temp\myriad_ascii_smoke\smoke_gbk.cpp (GBK-encoded, contains Chinese comment) and
+smoke_utf8.cpp (UTF-8-encoded, same Chinese comment); body includes "myriad.h", calls
+myriad::Pow("2","1000") via using namespace myriad; expects 302-digit result.
+
+1) Old g++ 4.9.2, -O2 -std=c++11 -finput-charset=GBK   smoke_gbk.cpp  -> compile rc=0, run rc=0, output length=302
+   (only warning: -Wpsabi "AVX vector return without AVX enabled changes the ABI" from the library's AVX types)
+2) Old g++ 4.9.2, -O2 -std=c++11 -finput-charset=UTF-8 smoke_utf8.cpp -> compile rc=0, run rc=0, output length=302
+   (same -Wpsabi warning)
+3) Current g++ 16.2.0, -O2 -std=c++11 -finput-charset=GBK   smoke_gbk.cpp  -> compile rc=0, run rc=0, output length=302
+4) Current g++ 16.2.0, -O2 -std=c++11 -finput-charset=UTF-8 smoke_utf8.cpp -> compile rc=0, run rc=0, output length=302
+
+GPU selector offline test (updated expected reason substrings to ASCII):
+   current g++ -O2 -std=c++11 tests/gpu_selector_test.cpp -> compile rc=0, run rc=0,
+   "=== SELECTOR_TEST checks=15 fail=0 ==="
+
+Compatibility changes:
+- src/00_prelude.h: FLS (FlsAlloc/FlsGetValue/FlsSetValue/FlsFree) used only when _WIN32_WINNT >= 0x0600;
+  otherwise GjTlsSlot falls back to TlsAlloc/TlsGetValue/TlsSetValue/TlsFree (no thread-exit destructor callback).
+- src/35_mul_fast.h, src/45_decimal_io.h: GetLogicalProcessorInformationEx / EfficiencyClass used only when
+  _WIN32_WINNT >= 0x0601; falls back to GetLogicalProcessorInformation when _WIN32_WINNT >= 0x0501, else 0.
+- Single-header comments and runtime message strings translated to ASCII English in src/ and config/.
+- scripts/build_single_header.py emits pure ASCII without BOM and fails on any non-ASCII character;
+  --check rejects non-ASCII or BOM.
+
+Not rerun: full regression suite. Per user request (avoid heavy load), no full/parallel/multi-process build was started
+after these changes. Last full baseline remains tests/logs/merged_fix_ghcrash_tests_20261228.log (before ASCII edits).

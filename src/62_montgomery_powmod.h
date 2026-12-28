@@ -1,7 +1,7 @@
 // ============================================================
-// src/62_montgomery_powmod.h — Montgomery 乘法/平方、CIOS 与模幂 powMod
+// src/62_montgomery_powmod.h - Montgomery multiply/square, CIOS and modular exponentiation powMod
 // ============================================================
-// 16 limb (1024-bit) 专用 CIOS，展开优化
+// Dedicated 16-limb (1024-bit) CIOS, unrolled
 template<int N>
 inline void montMulCIOS(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out) {
     u64 t[N + 2];
@@ -56,7 +56,7 @@ inline void montMulCIOS(const MontCtx &ctx, const u64 *a, const u64 *b, u64 *out
     for (int i = 0; i < N; i++) out[i] = t[i];
 }
 
-// 16-limb 对称平方 + SOS Montgomery 约减 (a == b 时使用)
+// 16-limb symmetric squaring + SOS Montgomery reduction (used when a == b)
 inline void montSqr16(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 prod[2 * 16 + 2];
@@ -137,7 +137,7 @@ inline void montSqr16(const MontCtx &ctx, const u64 *a, u64 *out) {
     for (int i = 0; i < N; i++) out[i] = prod[N + i];
 }
 
-// 16-limb 对称平方 + SOS Montgomery 约减公式、进位翻转 + 对角线平方汇总
+// 16-limb symmetric squaring + SOS Montgomery reduction formula, carry flip + diagonal square sum
 inline void montSqr16b(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 p[2 * N + 2];
@@ -351,17 +351,17 @@ inline void montReduceRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) 
     for (int i = 0; i < n; i++) out[i] = tmp[n + i];
 }
 
-// 对 BigInt 取 mod n 的 limb（固定长度）
+// Limb array of BigInt mod n (fixed length)
 inline void toLimbsN(const BigInt &x, u64 *out, int n) {
     for (int i = 0; i < n; i++) out[i] = (size_t)i < x.d.size() ? x.d[(size_t)i] : 0;
 }
 
-// 16 limb 专用平方：对称乘法（120+16 mulq）+ 约减 REDC（256 mulq）= 392 mulq
+// Dedicated 16-limb squaring: symmetric multiplication (120+16 mulq) + REDC reduction (256 mulq) = 392 mulq
 inline void montSqr16sos(const MontCtx &ctx, const u64 *a, u64 *out) {
     const int N = 16;
     u64 t[36];
     for (int i = 0; i < 36; i++) t[i] = 0;
-    for (int i = 0; i < N; i++) {                       // 累加非对角，避免重复
+        for (int i = 0; i < N; i++) {                       // accumulate off-diagonal to avoid duplication
         u64 ai = a[i];
         u64 carry = 0;
         for (int j = i + 1; j < N; j++) {
@@ -377,13 +377,13 @@ inline void montSqr16sos(const MontCtx &ctx, const u64 *a, u64 *out) {
             k++;
         }
     }
-    u64 sh = 0;                                         // 进位差 2
+        u64 sh = 0;                                         // carry difference 2
     for (int i = 0; i < 2 * N; i++) {
         u64 v = t[i];
         t[i] = (v << 1) | sh;
         sh = v >> 63;
     }
-    for (int i = 0; i < N; i++) {                       // 加上对角项 a[i]^2
+        for (int i = 0; i < N; i++) {                       // add diagonal terms a[i]^2
         u128 p = (u128)a[i] * a[i];
         u128 u = (u128)t[2 * i] + (u64)p;
         t[2 * i] = (u64)u;
@@ -461,7 +461,7 @@ inline void montSqrRaw(const MontCtx &ctx, const u64 *a, u64 *out, u64 *tmp) {
     montMulRaw(ctx, a, a, out, tmp);
 }
 
-// 偶数模数模幂, 先用 Montgomery 处理 (奇数 n)
+// Even-modulus modular exponentiation: handle with Montgomery first (odd n)
 inline GjVec powModMontVec(const BigInt &base, const BigInt &exp,
                                       const MontCtx &ctx, const BigInt &m) {
     const int n = ctx.n;
@@ -554,9 +554,9 @@ inline void powModWithCtxTo(BigInt &out, const BigInt &base, const BigInt &exp,
         u64 *pcur = cur, *pbuf = buf;
         if (ebits0 > 96) {
             const int W = 6, TS = 1 << (W - 1);
-            // 窗口表按行存放：每行 32 个 limb（n <= 32 由外层守卫保证）。
-            // 二维布局让编译器逐行做边界分析，避免一维扁平下标在静态分析下
-            // 被误判为跨对象越界（-Wstringop-overread 误报）；行为与原实现一致。
+                        // Window table stored row-wise: 32 limbs per row (n <= 32 guaranteed by outer guard).
+                        // 2D layout lets compiler bound-check per row and avoids 1D flat indexing being
+                        // misdiagnosed as cross-object overflow under static analysis (-Wstringop-overread false positive); behavior unchanged.
             u64 tab[TS][32];
             u64 a2[32];
             for (int k = 0; k < n; k++) tab[0][k] = aM[k];
@@ -580,8 +580,8 @@ inline void powModWithCtxTo(BigInt &out, const BigInt &base, const BigInt &exp,
                 unsigned val = 0;
                 for (int k = i; k >= l; k--) val = (val << 1) | (unsigned)((ew[(size_t)(k >> 6)] >> (k & 63)) & 1ULL);
                 int len = i - l + 1;
-                // val 由 W=6 位窗口构造且最低位对应置位比特，恒为奇数；
-                // 故 slot=(val-1)/2 必然落在 [0, TS-1]。
+                                // val is built from W=6 bit window with lowest set bit set, always odd;
+                                // thus slot=(val-1)/2 always falls in [0, TS-1].
                 unsigned slot = (val - 1U) >> 1;
                 if (slot >= (unsigned)TS) slot = (unsigned)TS - 1;
                 if (!winStarted) {
@@ -703,7 +703,7 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         // 4-slot ring keyed by modulus; TLS per-thread, covers a few alternating moduli.
         return powModWithCtx(base, exp, gjPowMontCtx(m), m);
     }
-    // 偶数模数: 拆成 2^k * odd，分别处理再 CRT
+        // Even modulus: split into 2^k * odd, handle separately then CRT
     u64 k = m.ctz();
     BigInt odd = m;
     odd.shrBitsInPlace((size_t)k);
@@ -714,10 +714,10 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         ctx.init(odd);
         rOdd = powModWithCtx(base, exp, ctx, odd);
     }
-    // mod 2^k: base/exp; 取低位截断
+        // mod 2^k: base/exp; take low-bit truncation
     if (k == 0) return rOdd;
     if (k >= 64) {
-        // 通用二分平方乘, 模 2^k (只保留低 k 位)
+                // Generic binary square-and-multiply mod 2^k (keep only low k bits)
         BigInt bm = modPos(base, m);
         BigInt res(1ULL);
         size_t ebits = exp.bitLength();
@@ -735,7 +735,7 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
         }
         BigInt mod2k(1ULL); mod2k.shlBitsInPlace((size_t)k);
         BigInt r2k = modPos(res, mod2k);
-        // CRT: x ≡ rOdd (mod odd), x ≡ r2k (mod 2^k)
+                // CRT: x = rOdd (mod odd), x = r2k (mod 2^k)
         BigInt inv, tmp;
         // inv = odd^{-1} mod 2^k
         if (k == 64) {
@@ -744,9 +744,9 @@ inline BigInt powMod(const BigInt &base, const BigInt &exp, const BigInt &m) {
             for (int it = 0; it < 6; it++) x *= 2ULL - od * x;
             inv = BigInt(x);
         } else {
-            // 由逆元算出另一项系数; odd 为奇数
+                        // Compute other coefficient from inverse; odd is odd
             BigInt modpow2(1ULL); modpow2.shlBitsInPlace((size_t)k);
-            // 注: modInverse 对偶数模递归; 如果参数不是奇数 BigInt 会失败
+                        // Note: modInverse recurses on even moduli; if parameter is not odd BigInt it fails
             BigInt x(1ULL);
             int iter = 1;
             while (iter < (int)k) {

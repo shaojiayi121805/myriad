@@ -10,6 +10,22 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+def payload(text: str) -> bytes:
+    """Single-header bytes: strictly pure ASCII, no BOM.
+
+    Pure ASCII decodes identically under UTF-8, GBK and the compiler default
+    input charset, so including myriad.h never triggers a charset conversion
+    error regardless of the caller's source encoding (same approach as GMP).
+    """
+    try:
+        return text.encode("ascii")
+    except UnicodeEncodeError as e:
+        line = text.count("\n", 0, e.start) + 1
+        snippet = text[e.start:e.start + 40].splitlines()[0]
+        raise SystemExit(
+            "error: generated myriad.h contains non-ASCII character at output line %d: %r "
+            "(single header must be pure ASCII; translate it in src/ or config/)" % (line, snippet)
+        )
 
 MODULES = [
     "05_tuning.h",
@@ -58,19 +74,23 @@ def main() -> int:
     ap.add_argument("--output", default=str(ROOT / "myriad.h"), help="output path (ignored with --check)")
     args = ap.parse_args()
     text = build()
+    data = payload(text)
     out = Path(args.output)
     if args.check:
         if not out.exists():
             print("missing: " + str(out), file=sys.stderr)
             return 1
-        current = out.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if current != text:
+        current = out.read_bytes().replace(b"\r\n", b"\n")
+        if not current.isascii() or current.startswith(b"\xef\xbb\xbf"):
+            print("myriad.h must be pure ASCII with no BOM; run scripts/build_single_header.py", file=sys.stderr)
+            return 1
+        if current != data:
             print("myriad.h is out of date; run scripts/build_single_header.py", file=sys.stderr)
             return 1
-        print("myriad.h is up to date (%d bytes)" % len(text.encode("utf-8")))
+        print("myriad.h is up to date (%d bytes, pure ASCII, no BOM)" % len(data))
         return 0
-    out.write_text(text, encoding="utf-8", newline="\n")
-    print("wrote %s (%d bytes)" % (out, len(text.encode("utf-8"))))
+    out.write_bytes(data)
+    print("wrote %s (%d bytes, pure ASCII, no BOM)" % (out, len(data)))
     return 0
 
 

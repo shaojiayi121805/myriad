@@ -1,9 +1,9 @@
 // ============================================================
-// src/40_divmod.h — Knuth 除法、Burnikel-Ziegler 分治除法与 div/mod/divmod
+// src/40_divmod.h - Knuth division, Burnikel-Ziegler divide-and-conquer division and div/mod/divmod
 // ============================================================
 // ------------------------------------------------------------
-//  无符号除法: Knuth Algorithm D (base 2^64)
-//  仅提供 Knuth 除法内核用于对齐/非常小规模
+//  Unsigned division: Knuth Algorithm D (base 2^64)
+//  Knuth division kernel only for alignment / very small sizes
 // ------------------------------------------------------------
 // 4-limb block reduction by a single-limb divisor (precomputed reciprocal blocks).
 // Struct layout is part of the assembly ABI: D, s, inv, C1..C5.
@@ -593,8 +593,8 @@ inline void divmodAbsKnuth(const BigInt &a, const BigInt &b, BigInt &q, BigInt &
 
 
 // ------------------------------------------------------------
-//  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb 实现
-//    前提: 除数的最高 limb 的 bit63 必须为 1 (规格化); 否则在调用者处先做移位规格化
+//  gjdiv: Divide-and-conquer division (Burnikel-Ziegler), raw limb implementation
+//    Requirement: top limb bit63 of divisor must be 1 (normalized); otherwise shift-normalize at caller
 // ------------------------------------------------------------
 namespace gjdiv {
 
@@ -628,7 +628,7 @@ inline GjVec vAddG(const GjVec &a, const GjVec &b) {
     return r;
 }
 
-// a - b (要求 a >= b)
+// a - b (requires a >= b)
 inline GjVec vSubG(const GjVec &a, const GjVec &b) {
     size_t n = a.size(), m = b.size();
     GjVec r(n, 0);
@@ -726,7 +726,7 @@ inline GjVec shrVG(const GjVec &v, unsigned s) {
     return r;
 }
 
-// 调用版 Knuth D (raw), 要求 b 已规格化 (b.back() bit63=1)
+// Callable Knuth D (raw), requires b normalized (b.back() bit63=1)
 inline void knuthRawG(const GjVec &a, const GjVec &b,
                       GjVec &q, GjVec &r) {
     if (vCmpG(a, b) < 0) { q.clear(); r = a; trimG(r); return; }
@@ -802,7 +802,7 @@ static const size_t BZ_BASE = ::myriad::tuning::bzBase();
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R);
 
-// X: <= 3m limb (trimmed), B: 2m limb trimmed 且规格化, 前提 X < B*beta^m
+// X: <= 3m limbs (trimmed), B: 2m limbs trimmed and normalized; requires X < B*beta^m
 inline void div3n2nG(const GjVec &X, const GjVec &B, size_t m,
                      GjVec &Q, GjVec &R) {
     GjVec b0 = vBlkG(B, 0, m), b1 = vBlkG(B, m, m);
@@ -829,12 +829,12 @@ inline void div3n2nG(const GjVec &X, const GjVec &B, size_t m,
     }
 }
 
-// A: trimmed, A < B*beta^n; B 恰 n limb, trimmed, 规格化
+// A: trimmed, A < B*beta^n; B exactly n limbs, trimmed, normalized
 inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
                      GjVec &Q, GjVec &R) {
     if (vCmpG(A, B) < 0) { Q.clear(); R = A; trimG(R); return; }
     if (n & 1) {
-        // 低端补一个 0 digit (即 beta), n+1 保证对齐
+                // Add one low 0 digit (i.e. beta), n+1 ensures alignment
         GjVec A2(A.size() + 1, 0), B2(B.size() + 1, 0);
         for (size_t i = 0; i < A.size(); i++) A2[i + 1] = A[i];
         for (size_t i = 0; i < B.size(); i++) B2[i + 1] = B[i];
@@ -859,7 +859,7 @@ inline void div2n1nG(const GjVec &A, const GjVec &B, size_t n,
 }
 
 
-// ---- BZ 递归: 所有中间结果由线程复用 arena, 递归不再 new ----
+// ---- BZ recursion: all intermediates from thread-reused arena; recursion does not allocate ----
 struct BzV { u64 *p; size_t n; };
 struct BzA {
     u64 *base; size_t used, cap;
@@ -923,7 +923,7 @@ inline BzV bzAdd(BzV a, BzV b, BzA &ar) {
     p[n] = c;
     return bzTrim(p, n + 1);
 }
-inline BzV bzSub(BzV a, BzV b, BzA &ar) { // 要求 a >= b
+inline BzV bzSub(BzV a, BzV b, BzA &ar) { // requires a >= b
     size_t n = a.n, m = b.n;
     u64 *p = ar.alloc(n);
     u64 br = 0;
@@ -975,7 +975,7 @@ inline BzV bzInc(BzV v, BzA &ar) {
     if (i == v.n) p[v.n] = 1;
     return bzTrim(p, v.n + 1);
 }
-// ---- 预归一 3/2 周期递归 (Moller-Granlund / GMP sbpi1 思路) ----
+// ---- Pre-normalized 3/2 periodic recursion (Moller-Granlund / GMP sbpi1 approach) ----
 inline void gjdiv_umul(u64 &hi, u64 &lo, u64 a, u64 b) {
     u128 p = (u128)a * b; hi = (u64)(p >> 64); lo = (u64)p;
 }
@@ -1188,7 +1188,7 @@ inline void bzDiv2n1n(BzV A, BzV B, size_t n, BzV &Q, BzV &R, BzA &ar) {
     Q = bzCat(Q1, Q2, m, ar);
     R = R2;
 }
-// ---- 专用近似商除法 (GMP dcpi1_divappr_q 思路): 递归只算上半个精确商 ----
+// ---- Dedicated approximate-quotient division (GMP dcpi1_divappr_q approach): recursion computes only upper half of exact quotient ----
 inline u64 bzSubPad(u64 *dst, const u64 *src, size_t n, size_t sn) {
     u64 br = 0;
     if (sn) { if (sn > n) sn = n; br = myriad_sub_n(dst, dst, src, sn); }
@@ -1204,7 +1204,7 @@ inline u64 bzDecLimbs(u64 *p, size_t n) {
     return 1;
 }
 inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, BzA &ar) {
-    // np[0..2n) 可被原地修改; dp[0..n) 的 limb 已归一化; qp 得到 n limbs, qhOut 为商高位
+        // np[0..2n) may be modified in place; dp[0..n) limbs normalized; qp gets n limbs, qhOut is high quotient
     if (n <= BZ_BASE) {
         (void)ar;
         size_t nn = 2 * n;
@@ -1317,7 +1317,7 @@ inline void bzDivApprN(u64 *np, const u64 *dp, size_t n, u64 *qp, u64 &qhOut, Bz
     qhOut = qh;
 }
 inline GjVec &bzArenaVec();
-// 调用: 输入 trimmed a,b; 输出 q; 返回一位已调整的 limb，最终结果 +1 调整
+// Call: inputs trimmed a,b; output q; returns one limb already adjusted, final result +1 adjust
 inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, GjVec &q, u64 *guardOut = nullptr) {
 
     if (na < nb || nb < 3 || na > 2 * nb) return false;
@@ -1337,7 +1337,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
         for (size_t i = 0; i < n; i++) { u64 v = bpn[i]; bn[i] = (v << s) | carry; carry = v >> (64 - s); }
         bpn = bn;
     }
-    // 取一个 A 的第 i 个 limb，与低位拼接，忽略最高位
+        // Take limb i of A, concatenate with low part, ignore top bit
     auto getA = [&](size_t i) -> u64 {
         if (i >= naN || i >= na + 1) return 0;
         if (i > na) return 0;
@@ -1346,7 +1346,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
         u64 hi = (i && i - 1 < na) ? (ap[i - 1] >> (64 - s)) : 0;
         return lo | hi;
     };
-    // A_shift = A * B0 (左移一个 limb); 高位 Ah = limbs [n..2n] (n+1 limbs) 与 B 做 qtop(1 limb)+Rh
+        // A_shift = A * B0 (left shift one limb); high part Ah = limbs [n..2n] (n+1 limbs), compute qtop(1 limb)+Rh with B
     u64 *Ah = ar.alloc(n + 1);
     for (size_t i = 0; i <= n; i++) Ah[i] = getA(n - 1 + i);
     BzV Qtop, Rh;
@@ -1355,7 +1355,7 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
     bzSbpi1Leaf({Ah, ahN}, {(u64*)bpn, n}, Qtop, Rh, ar);
     if (Qtop.n > 1) return false;
     u64 qtop = Qtop.n ? Qtop.p[0] : 0;
-    // R = Rh * B^n + (A<<limb 低 n limbs)
+        // R = Rh * B^n + (A<<limb low n limbs)
     u64 *R = ar.alloc(2 * n);
     R[0] = 0;
     for (size_t i = 1; i < n; i++) R[i] = getA(i - 1);
@@ -1395,7 +1395,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
     size_t rem = na - full * n;
     size_t ci = full;
     if (rem) {
-        // 最高位比 B 短，直接作为起始调整
+                // Top part shorter than B; use directly as initial adjustment
         Rhold.assign(aN.begin() + full * n, aN.end());
         while (!Rhold.empty() && Rhold.back() == 0) Rhold.pop_back();
     } else if (full) {
@@ -1442,7 +1442,7 @@ inline void bzDivmodStream(const GjVec &aN, const GjVec &bN, unsigned s,
         while (!rOut.empty() && rOut.back() == 0) rOut.pop_back();
     }
 }
-// 调用: a, b 均为 trimmed 正数; 输出 q、r (trimmed)
+// Call: a, b trimmed positives; output q, r (trimmed)
 inline void divmodVecG(const GjVec &a, const GjVec &b,
                        GjVec &q, GjVec &r) {
     if (b.empty()) throw std::runtime_error("MYRIAD: division by zero");
@@ -1500,8 +1500,8 @@ inline void modVecExactG(const GjVec &a, const GjVec &b, GjVec &r) {
     GjVec dummy;
     bzDivmodStream(aN, bN, s, nullptr, r, false);
 }
-// 小规模(nb <= BZ_BASE)走指针精确除法，否则大者都分配线程 arena。
-// 使用 GjVec 的 Av/Bv 避免逐次分配；返回的 Q/R 指向 arena，有效到下次 arena 复用！
+// Small (nb <= BZ_BASE) uses pointer exact division; otherwise allocate thread arena.
+// Uses GjVec Av/Bv to avoid per-call allocation; returned Q/R point into arena, valid until next arena reuse!
 inline void divmodRawBzG(const u64 *A, size_t na, const u64 *B, size_t nb, BzV &Q, BzV &R) {
     while (na && A[na - 1] == 0) na--;
     while (nb && B[nb - 1] == 0) nb--;
@@ -1601,7 +1601,7 @@ inline BigInt mod(const BigInt &a, const BigInt &b) {
     BigInt q, r; divmod(a, b, q, r); return r;
 }
 inline BigInt modPos(const BigInt &a, const BigInt &m) {
-    if (!a.neg && cmpAbs(a, m) < 0) return a;   // 落在 [0, m) 内，不必再取模
+        if (!a.neg && cmpAbs(a, m) < 0) return a;   // inside [0, m), no need for another modulo
     BigInt r = mod(a, m);
     if (r.isNeg()) r = add(r, m);
     return r;

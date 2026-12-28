@@ -66,7 +66,7 @@ int main() {
     expectGpu(mockNvidia(12, 0, 1), 20000, 20000, "sm120-mid");
 
     // 2. 共享内存过小（fastPathOk=0）→ 回退 CPU。
-    expectCpu(mockNvidia(12, 0, 0, 8192), 20000, 20000, "small-shmem", "能力不足");
+    expectCpu(mockNvidia(12, 0, 0, 8192), 20000, 20000, "small-shmem", "insufficient");
 
     // 3. warp 尺寸非 32：选择器不按 warp 尺寸判死，仅记录；能力满足仍走 GPU。
     expectGpu(mockNvidia(8, 6, 1, 48 * 1024, 21, 64), 20000, 20000, "warp64-mid");
@@ -75,18 +75,18 @@ int main() {
     GpuCaps amd;
     amd.vendor = GpuVendor::VendorAmdRocm; amd.usable = 1;
     amd.fastPathOk = 1; amd.maxNttLog = 21;
-    expectCpu(amd, 20000, 20000, "unknown-vendor", "未实现");
+    expectCpu(amd, 20000, 20000, "unknown-vendor", "not implemented");
 
     // 5. 零能力 / 不可用后端 → 回退 CPU。
     GpuCaps none;
-    expectCpu(none, 20000, 20000, "zero-caps", "不可用");
-    expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 21, 32, 0), 20000, 20000, "unusable", "不可用");
+    expectCpu(none, 20000, 20000, "zero-caps", "unavailable");
+    expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 21, 32, 0), 20000, 20000, "unusable", "unavailable");
 
     // 6. 超小规模：低于 GPU 最小阈值 → 回退 CPU。
-    expectCpu(mockNvidia(12, 0, 1), 100, 100, "tiny", "阈值");
+    expectCpu(mockNvidia(12, 0, 1), 100, 100, "tiny", "threshold");
 
     // 7. 超大规模：n 超出设备 maxNttLog → 回退 CPU。
-    expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 15), 200000, 200000, "oversized", "容量");
+    expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 15), 200000, 200000, "oversized", "capacity");
 
     // 8. 不等长混合：能力满足时走 GPU。
     expectGpu(mockNvidia(12, 0, 1), 12000, 26000, "unequal-len");

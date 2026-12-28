@@ -1,8 +1,8 @@
 // ============================================================
-// src/60_montgomery_ctx.h — Montgomery 上下文 MontCtx
+// src/60_montgomery_ctx.h - Montgomery context MontCtx
 // ============================================================
 // ------------------------------------------------------------
-//  Montgomery 常量 (适用于奇数模)
+//  Montgomery constants (for odd modulus)
 // ------------------------------------------------------------
 struct MontCtx {
     int n;

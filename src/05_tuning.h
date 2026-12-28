@@ -1,42 +1,42 @@
 // ============================================================
-// src/05_tuning.h — 运行期硬件自适应与阈值覆盖
+// src/05_tuning.h - runtime hardware adaptation and threshold overrides
 // ============================================================
-// 设计目标：
-//   1. 所有阈值以 config/myriad_thresholds.h 的编译期默认值为基准（单头构建时
-//      该配置头会被内联），不再把某一个 CPU 的实测值写死在调用点。
-//   2. 首次使用时读取一次环境覆盖（变量名与宏同名，例如 MYRIAD_NTT_THRESH=4096），
-//      之后编译期常量热路径直接读缓存的 RuntimeConfig，不做启动基准测试。
-//   3. 根据当前进程可用 CPU 线程数做保守自适应：单线程/单核自动关闭并行分派，
-//      线程池上限跟随硬件（旧代码硬编码 16，会浪费 32/64 核机器）。
-//   4. SIMD 后端由 gjcpu 运行期 CPUID/XGETBV（x86）或编译期架构判定（ARM64）
-//      选最高可用指令集，并可用 MYRIAD_FORCE_BACKEND（兼容 GJ_FORCE_BACKEND）
-//      =scalar|sse2|avx1|avx2|avx512|neon 强制降级；不支持的目标会安全回退到
-//      实际可用最高后端。
-//   注意：ARM64 仅实现了 NEON 基础 limb 原语（加/减/xor/移位）；未实现 SVE、
-//   NEON 乘法内联核与高层 NTT/FFT 的 ARM 特化，其余路径走标量 C++。
+// Design goals:
+//   1. All thresholds are based on compile-time defaults in config/myriad_thresholds.h
+//      (inlined into the single header); no per-CPU measured values are hard-coded at call sites.
+//   2. On first use, read environment overrides once (same name as macro, e.g. MYRIAD_NTT_THRESH=4096);
+//      compile-time constant hot paths read the cached RuntimeConfig, with no startup benchmark.
+//   3. Conservatively adapt to available CPU threads: single-thread/single-core disables parallel dispatch,
+//      and the thread-pool cap follows hardware (old code hard-coded 16, wasting 32/64-core machines).
+//   4. SIMD backend is chosen at runtime via gjcpu CPUID/XGETBV (x86) or compile-time arch (ARM64),
+//      selecting the highest usable ISA; MYRIAD_FORCE_BACKEND (compat GJ_FORCE_BACKEND)
+//      =scalar|sse2|avx1|avx2|avx512|neon forces downgrade; unsupported targets safely fall back
+//      to the highest actually available backend.
+//   Note: ARM64 implements only basic NEON limb primitives (add/sub/xor/shift); no SVE,
+//   NEON inline multiply kernel, or ARM specialization of high-level NTT/FFT; other paths use scalar C++.
 namespace tuning {
 
 struct RuntimeConfig {
-    // 乘法 / NTT / FFT
+        // multiplication / NTT / FFT
     size_t karaThresh, sqrKaraThresh, toomThresh, toomMulThresh, toom4Thresh;
     size_t kparMin, kparMax, nttThresh, fftThresh, fftMaxN;
     size_t gjNttThreshold, gjMpnKaraTh;
-    // 除法
+        // division
     size_t gjBzThreshold, gjBzBase, bzBase, gjDivNewtonMin, divDcMin;
-    // GCD / 扩展 GCD
+        // GCD / extended GCD
     size_t egcdHalfStop, egcdHalfMin, egcdHalfNum, egcdHalfDen;
     size_t hgcdBase, hgcdOneStepMin, hgcdFixedSwitch, hgcdOneNum, hgcdOneDen;
     size_t hgcdTargetNum, hgcdTargetDen, gcdFixedMax;
-    // 并行 / 进制 / BigFloat 快路径
+        // parallel / radix / BigFloat fast path
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
     size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
-    // SIMD 分派阈值
+        // SIMD dispatch thresholds
     size_t sse2Min, avx2Min, avx512Min, neonMin;
     size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
     size_t shiftSse2Min, shiftAvx2Min, shiftAvx512Min, shiftNeonMin;
-    // CUDA 自动分流 / 批量
+        // CUDA auto-dispatch / batching
     size_t gjCudaMinLimbs, gjCudaBatchMax, cudaMinLimbs, cudaBatchMax;
-    // 运行环境
+        // runtime environment
     unsigned cpuThreads;
     int maxThreads;
     const char *cpuArch;
@@ -80,8 +80,8 @@ inline const char *archName() {
 #endif
 }
 
-// ---- 按 CPU 特征分档（profile）----
-// 档位：legacy（x86 AVX2/未细分）、avx512（x86 探测到 AVX-512）、generic（其他架构）。
+// ---- CPU-feature profile tiers ----
+// Tiers: legacy (x86 AVX2/untuned), avx512 (x86 with AVX-512 detected), generic (other arches).
 enum ProfileId { PROFILE_LEGACY = 0, PROFILE_AVX512 = 1, PROFILE_GENERIC = 2 };
 
 inline const char *profileName(ProfileId p) {
@@ -92,7 +92,7 @@ inline const char *profileName(ProfileId p) {
     }
 }
 
-// MYRIAD_PROFILE=auto|legacy|avx512|generic；非法值安全回退 auto（按探测结果选档）。
+// MYRIAD_PROFILE=auto|legacy|avx512|generic; invalid values safely fall back to auto (probe-based).
 inline ProfileId resolveProfile() {
     const char *e = std::getenv("MYRIAD_PROFILE");
     if (e && *e) {
@@ -108,7 +108,7 @@ inline ProfileId resolveProfile() {
 #endif
 }
 
-// 档位取值解析：同名环境变量优先；否则按档位取覆盖值，档位未覆盖则回落 legacy。
+// Tier value resolution: same-name env var first; otherwise tier override; uncovered falls back to legacy.
 inline size_t tierValue(const char *envName, size_t legacy, size_t tierAvx512,
                         size_t tierGeneric, ProfileId p) {
     unsigned long long v = 0;
@@ -191,8 +191,8 @@ c.avx512Min = tierValue("MYRIAD_AVX512_MIN", (size_t)(MYRIAD_AVX512_MIN),
     c.cpuArch = archName();
     c.profile = profileName(profile);
 
-    // 运行期自适应：单核/单线程（含 MYRIAD_THREADS=1）自动关闭并行分派，
-    // 避免在无并行收益的环境里为线程池调度付出开销；显式环境覆盖优先。
+        // Runtime adaptation: single-core/single-thread (including MYRIAD_THREADS=1) disables parallel dispatch
+        // to avoid thread-pool overhead when parallel gives no benefit; explicit env overrides win.
     if (hc <= 1) {
         const size_t off = (size_t)1 << 30;
         if (!envPresent("MYRIAD_PAR_MIN")) c.parMin = off;

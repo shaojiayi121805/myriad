@@ -1,9 +1,9 @@
 // ============================================================
-// src/90_compat.h — 旧版常用写法与十进制版 API 对等包装
+// src/90_compat.h - legacy common spellings and decimal-API compatibility wrappers
 // ============================================================
 // ============================================================
-//  兼容旧版常用写法 / 便捷包装接口
-//    全部只是包装或直接转换，头文件内实现，不引入新逻辑。
+//  Compatible with legacy common spellings / convenience wrapper interfaces
+//    All are wrappers or direct conversions implemented in-header; no new logic.
 // ============================================================
 inline bool IsZero(const BigInt &x) { return x.isZero(); }
 inline bool IsOne(const BigInt &x) { return x.isOne(); }
@@ -40,9 +40,9 @@ inline BigInt Isqrt(const BigInt &n) {
 }
 
 // ============================================================
-// 十进制版 API 对等包装（二进制内核）
-// Pow / Plus / Sub / Mul / Div / Mod / DivMod 及拼音别名。
-// 字符串版统一捕获异常返回 "ERR: ..."；BigInt 版失败时抛异常。
+// Decimal-API compatibility wrappers (binary kernel)
+// Pow / Plus / Sub / Mul / Div / Mod / DivMod and pinyin aliases.
+// String versions catch exceptions and return "ERR: ..."; BigInt versions throw on failure.
 // ============================================================
 inline BigInt ParseAuto(const std::string &s);
 inline BigInt Plus(const BigInt &a, const BigInt &b) { return add(a, b); }
@@ -61,7 +61,7 @@ inline BigInt Pow(const BigInt &base, const BigInt &exp) {
     if (exp.d.size() > 1 || exp.d[0] > 4000000000ULL)
         throw std::runtime_error("MYRIAD: exponent too large");
     u64 e = exp.d[0];
-    // 滑动窗口快速幂：小底数用 W=9，大底数用 W=4，避免预计算表占用过多内存。
+        // Sliding-window fast power: W=9 for small base, W=4 for large base, limiting precompute table memory.
     int nb = 0;
     for (u64 t = e; t; t >>= 1) nb++;
     int W = (base.d.size() <= 2 && nb >= 20) ? 9 : 4;

@@ -1,24 +1,24 @@
 // ============================================================
-// src/80_expr.h — 表达式求值 Eval / EvalStr / EvalFrac
+// src/80_expr.h - expression evaluation Eval / EvalStr / EvalFrac
 // ============================================================
 // ============================================================
-//  表达式求值  Eval / EvalStr / EvalFrac
+//  Expression evaluation  Eval / EvalStr / EvalFrac
 // ------------------------------------------------------------
-//  Eval("2^100 * 3! - gcd(12,18)")   -> BigInt  (支持全部运算符, 失败抛异常)
-//  EvalStr("(2^100 + 1) / 3")        -> string  (小数, 默认 50 位, 失败返回 "ERR: ...")
-//  EvalFrac("1/3 + 1/6")             -> "1/2"   (分数化简, 失败抛异常)
+//  Eval("2^100 * 3! - gcd(12,18)")   -> BigInt  (supports all operators; throws on failure)
+//  EvalStr("(2^100 + 1) / 3")        -> string  (decimal, 50 digits default; returns "ERR: ..." on failure)
+//  EvalFrac("1/3 + 1/6")             -> "1/2"   (fraction reduced; throws on failure)
 //
-//  语法 (由低到高):
+//  Grammar (low to high):
 //    expr    := add
 //    add     := mul (('+'|'-') mul)*
 //    mul     := unary (('*'|'/'|'%') unary)*
 //    unary   := ('+'|'-') unary | power
-//    power   := postfix (('^'|'**') unary)?     右结合: 2^3^2 = 2^9
+//    power   := postfix (('^'|'**') unary)?     right-associative: 2^3^2 = 2^9
 //    postfix := primary ('!' | '!!')*
-//    primary := 数字 | 函数(...) | '(' expr ')'
-//  数字: 十进制可带下划线; 0x 十六进制 / 0b 二进制 / 0o 八进制; 中间可带 '_'
-//  函数: gcd lcm pow fac comb isqrt sqrt abs min max mod div powmod isprime digits
-//  运算符: div 整数除法, % 取余（与除法同优先级）; 全部大小写不敏感，统一为 ASCII
+//    primary := number | function(...) | '(' expr ')'
+//  Numbers: decimal may contain underscores; 0x hex / 0b binary / 0o octal; '_' allowed inside
+//  Functions: gcd lcm pow fac comb isqrt sqrt abs min max mod div powmod isprime digits
+//  Operators: div integer division, % remainder (same precedence as division); case-insensitive, ASCII only
 // ============================================================
 namespace expr {
 
@@ -93,7 +93,7 @@ inline bool ratIsInt(const Rat &a) { return a.d.isOne(); }
 inline int ratCmp(const Rat &a, const Rat &b) { return cmp(mul(a.n, b.d), mul(b.n, a.d)); }
 
 inline Rat ratMod(const Rat &a, const Rat &b) {
-    if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("MYRIAD Eval: % 只接受整数取余");
+        if (!ratIsInt(a) || !ratIsInt(b)) throw std::runtime_error("MYRIAD Eval: % requires integer remainder");
     if (b.n.isZero()) throw std::runtime_error("MYRIAD Eval: division by zero");
     BigInt q, rr; divmod(a.n, b.n, q, rr);
     return ratInt(rr);
@@ -212,9 +212,9 @@ inline BigInt powU(const BigInt &b, u64 e) {
     }
     if (!b.isZero() && b.bitLength() > 1) {
         double est = (double)b.bitLength() * (double)e;
-        if (est > 6.0e7) throw std::runtime_error("MYRIAD Eval: 结果太大");
+                if (est > 6.0e7) throw std::runtime_error("MYRIAD Eval: result too large");
     }
-    // 2 的幂（含 -2^k）可直接构造单个高位 limb；2^1000000 避免逐次平方乘
+        // Powers of two (including -2^k) can directly build one high limb; 2^1000000 avoids repeated squaring
     if (b.d.size() == 1 && (b.d[0] & (b.d[0] - 1ULL)) == 0) {
         u64 bit = (u64)ctz64(b.d[0]);
         u64 total = bit * e;
@@ -227,8 +227,8 @@ inline BigInt powU(const BigInt &b, u64 e) {
         if (b.neg && (e & 1ULL)) r.neg = true;
         return r;
     }
-    // 先提出基数中的 2 因子：b = 2^tz * odd，只需计算 odd^e，最后整体左移 tz*e 位。
-    // 例如 10^50000 化为 5^50000 << 50000，平方规模按位长约降到 0.57 倍。
+        // Factor out powers of 2 from base: b = 2^tz * odd; only compute odd^e, then shift left by tz*e bits.
+        // E.g. 10^50000 becomes 5^50000 << 50000, reducing squaring size to ~0.57x in bit length.
     BigInt base = absVal(b);
     size_t tz = 0;
     for (size_t i = 0; i < base.d.size(); i++) {
@@ -256,8 +256,8 @@ inline BigInt powU(const BigInt &b, u64 e) {
     int top = 63 - (int)clz64(e);
     int nbits = top + 1;
     BigInt r;
-    // 滑动窗口只在能减少整乘次数时启用：先算二进制幂的整乘次数，再比较各窗口宽度的
-    // 预计算 + 窗口乘次数，否则退回二进制，避免高稀疏指数反被预计算拖慢。
+        // Sliding window is used only when it reduces total full multiplications: first count binary-power
+        // multiplications, then compare each window width's precompute + window multiplications; otherwise binary, avoiding slowdown on sparse exponents.
     int winW = 0;
     if (!smallBase && nbits > 16) {
         int binMul = __builtin_popcountll(e) - 1;
@@ -278,7 +278,7 @@ inline BigInt powU(const BigInt &b, u64 e) {
         }
     }
     if (smallBase || winW == 0) {
-        // 单 limb 基数走 mulSmallInPlace（O(n)），短指数或高稀疏指数直接二进制幂
+                // Single-limb base uses mulSmallInPlace (O(n)); short or sparse exponents use binary power directly
         r = base;
         for (int k = top - 1; k >= 0; k--) {
             r = mul(r, r);
@@ -288,7 +288,7 @@ inline BigInt powU(const BigInt &b, u64 e) {
             }
         }
     } else {
-        // 左到右滑动窗口：预计算 base^1, base^3, ...，把约一半比特的整乘换成更少次数。
+                // Left-to-right sliding window: precompute base^1, base^3, ...; replace about half the bit multiplications with fewer operations.
         int w = winW;
         size_t no = (size_t)1 << (w - 1);
         std::vector<BigInt> odd(no);
@@ -334,8 +334,8 @@ inline void sqrtDivRaw(const u64 *A, size_t na, const u64 *B, size_t nb,
     while (!Bv.empty() && Bv.back() == 0) Bv.pop_back();
     gjdiv::divmodVecG(Av, Bv, Q, R);
 }
-// GMP dc_sqrtrem 思路：np 指向 2n 个 limb，最高 limb >= B/4；
-// 求 floor(sqrt) 写入 sp[0..n)，余数 n limb 写入 np[0..n)，返回余数的高 limb。
+// GMP dc_sqrtrem idea: np points to 2n limbs, top limb >= B/4;
+// compute floor(sqrt) into sp[0..n), remainder n limbs into np[0..n), return high limb of remainder.
 inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     if (n == 1) {
         u128 V = ((u128)np[1] << 64) | (u128)np[0];
@@ -420,8 +420,8 @@ inline u64 dcSqrtrem(u64 *sp, u64 *np, size_t n) {
     }
     return (u64)c;
 }
-// 按二进制版本（递归平方根时省去最后一个 l^2 平方运算）
-// 当输入不足 n 位时 l = n/2 < h，可直接递归求精确 floor(sqrt)。
+// Binary version (saves final l^2 squaring during recursive square root)
+// When input has fewer than n bits, l = n/2 < h; recurse directly for exact floor(sqrt).
 inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     size_t l = n / 2, h = n - l;
     u64 q = dcSqrtrem(sp + l, np + 2 * l, h);
@@ -462,8 +462,8 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     }
     sp[l - 1] |= (qtop & 1ULL) << 63;
     u64 qcarry = qtop >> 1;
-    // 快速符号筛选：近似商路径不额外做大乘法求余，只用 guard 给出的余数区间
-    // 判断候选 S 是否已经满足 S^2 <= N；不确定或偏大时回落精确余数+平方校正。
+        // Fast sign screening: approximate-quotient path avoids extra big multiply for remainder, using guard remainder interval
+        // to judge whether candidate S already satisfies S^2 <= N; if uncertain or too large, fall back to exact remainder + square correction.
     if (approxOk && !haveRem && l >= 4 && qcarry == 0 &&
         guard >= 32 && guard <= ~0ULL - 64) {
         const u64 MARGIN = 16;
@@ -478,7 +478,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
                 cy = (u64)(t >> 64);
             }
             out[h] = cy;
-            // 原地化成 (b*B + Rex 区间端点)：S = (P >> 1) + c*B
+                        // In-place convert to (b*B + Rex interval endpoint): S = (P >> 1) + c*B
             cy = 0;
             for (size_t i = 0; i < h; i++) {
                 u128 v = (u128)out[i + 1] + (c ? (u128)sp[l + i] : (u128)0) + cy;
@@ -514,7 +514,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
             sq128(tlo, thi, sqLo);
             sq128(lo1, hi1, sqUp);
             size_t off = 2 * l - 4;
-            // 只从最高 limb 向下比较到 l（其下只有 np 低位，只会往正方向加，不影响 >/< 判定）
+                        // Compare from top limb down to l (below is only np low part, only adds positively, does not affect >/< decision)
             auto cmpTop = [&](const GjVec &P, const u64 *sq) -> int {
                 for (size_t pos = n;; pos--) {
                     u64 x = P[pos - l];
@@ -583,7 +583,7 @@ inline void dcSqrtTopFast(u64 *sp, u64 *np, size_t n) {
     }
 }
 inline BigInt isqrtBig(const BigInt &n) {
-    if (n.isNeg()) throw std::runtime_error("MYRIAD Eval: 负数不能开平方");
+        if (n.isNeg()) throw std::runtime_error("MYRIAD Eval: cannot take square root of negative number");
     if (n.isZero()) return BigInt();
     size_t nn = n.d.size();
     size_t tn = (nn + 1) / 2;
@@ -607,7 +607,7 @@ inline BigInt isqrtBig(const BigInt &n) {
     size_t k = off * 32 + c;
     if (k) {
         size_t ls = k / 64, bs = k % 64;
-        // 原地复制：从高位写到目标下标，源下标 >= 目标下标，尚未被覆盖
+                // In-place copy: write from high to target index; source index >= target index, not yet overwritten
         for (size_t i = 0; i < tn; i++) {
             size_t src = i + ls;
             u64 lo = (src < tn) ? sp[src] : 0;
@@ -624,17 +624,17 @@ inline BigInt isqrtBig(const BigInt &n) {
 }
 
 inline Rat ratPow(const Rat &base, const Rat &e) {
-    if (!ratIsInt(e)) throw std::runtime_error("MYRIAD Eval: 指数必须是非负整数");
+        if (!ratIsInt(e)) throw std::runtime_error("MYRIAD Eval: exponent must be a non-negative integer");
     bool negE = e.n.isNeg();
     BigInt ea = absVal(e.n);
-    if (ea.bitLength() > 24) throw std::runtime_error("MYRIAD Eval: 指数太大");
+        if (ea.bitLength() > 24) throw std::runtime_error("MYRIAD Eval: exponent too large");
     u64 k = ea.d.empty() ? 0 : ea.d[0];
-    if (k > 10000000ULL) throw std::runtime_error("MYRIAD Eval: 指数太大");
+        if (k > 10000000ULL) throw std::runtime_error("MYRIAD Eval: exponent too large");
     if (!negE && base.d.isOne()) return ratInt(powU(base.n, k));
     BigInt num = powU(base.n, k);
     BigInt den = powU(base.d, k);
     if (negE) {
-        if (num.isZero()) throw std::runtime_error("MYRIAD Eval: 0 没有负指数");
+                if (num.isZero()) throw std::runtime_error("MYRIAD Eval: 0 has no negative exponent");
         return ratMake(den, num);
     }
     return ratMake(num, den);
@@ -841,8 +841,8 @@ inline void addPrimePower(FacCollector &C, unsigned p, unsigned e) {
                 b *= b;
             }
         }
-        // r 只校验过 u128 不溢出，仍可能落在 (u64max, u128max]；
-        // addSmall 仅接受 u64，超出时必须走大整数路径，避免高位被截断。
+                // r only checked to not overflow u128; may still land in (u64max, u128max];
+                // addSmall accepts only u64; must use big-integer path when exceeding, avoiding high-bit truncation.
         if (ok && (r >> 64) == 0U) { C.addSmall((u64)r); return; }
         if (ok) {
             BigInt f;
@@ -897,8 +897,8 @@ inline BigInt facSwingU(unsigned n) {
     if (n <= 4096U) return facSmallTable()[n];
     BigInt s = swingProdU(n);
     BigInt h = facSwingU(n / 2U);
-    // 数学上等于 s * h^2；结合为 (s*h)*h 可避开末尾的大平方 + 严重不平衡乘法，
-    // 让两次乘法都落在 FFT 更高效的尺寸区间（s*h 为不平衡 FFT，(s*h)*h 为近平衡）。
+        // Mathematically equals s * h^2; grouping as (s*h)*h avoids final large square + very unbalanced multiply,
+        // putting both multiplies in FFT-efficient size ranges (s*h is unbalanced FFT, (s*h)*h near-balanced).
     BigInt sh = mul(s, h);
     return mul(sh, h);
 }
@@ -1013,7 +1013,7 @@ public:
     Rat run() {
         Rat v = parseAdd();
         skipWs();
-        if (i_ < s_.size()) fail("表达式末尾有多余字符");
+                if (i_ < s_.size()) fail("unexpected trailing characters at end of expression");
         return v;
     }
 private:
@@ -1029,7 +1029,7 @@ private:
         }
     }
     void fail(const std::string &msg) {
-        throw std::runtime_error("MYRIAD Eval: " + msg + " (第 " + std::to_string((long long)i_ + 1) + " 个字符处)");
+                throw std::runtime_error("MYRIAD Eval: " + msg + " (at character " + std::to_string((long long)i_ + 1) + ")");
     }
     static int digitVal(char c) {
         if (c >= '0' && c <= '9') return c - '0';
@@ -1082,17 +1082,17 @@ private:
             skipWs();
             if (i_ + 1 < s_.size() && s_[i_] == '!' && s_[i_ + 1] == '!') {
                 i_ += 2;
-                if (!ratIsInt(v) || v.n.isNeg()) fail("!! 只对非负整数有效");
-                if (v.n.bitLength() > 24) fail("!! 的参数太大");
+                                if (!ratIsInt(v) || v.n.isNeg()) fail("!! only valid for non-negative integers");
+                                if (v.n.bitLength() > 24) fail("!! argument too large");
                 u64 n = v.n.d.empty() ? 0 : v.n.d[0];
-                if (n > 20000ULL) fail("!! 的参数太大");
+                                if (n > 20000ULL) fail("!! argument too large");
                 v = ratInt(doubleFacU(n));
             } else if (i_ < s_.size() && s_[i_] == '!') {
                 i_++;
-                if (!ratIsInt(v) || v.n.isNeg()) fail("! 只对非负整数有效");
-                if (v.n.bitLength() > 24) fail("阶乘参数太大");
+                                if (!ratIsInt(v) || v.n.isNeg()) fail("! only valid for non-negative integers");
+                                if (v.n.bitLength() > 24) fail("factorial argument too large");
                 u64 n = v.n.d.empty() ? 0 : v.n.d[0];
-                if (n > 20000ULL) fail("阶乘参数太大");
+                                if (n > 20000ULL) fail("factorial argument too large");
                 v = ratInt(facU(n));
             } else break;
         }
@@ -1120,7 +1120,7 @@ private:
             any = true;
             i_++;
         }
-        if (!any) { i_ = st; fail("数字格式错误"); }
+                if (!any) { i_ = st; fail("invalid number format"); }
         if (base == 10 && i_ < s_.size() && s_[i_] == '.') {
             i_++;
             BigInt fr(0), pw(1ULL);
@@ -1137,27 +1137,27 @@ private:
                 any2 = true;
                 i_++;
             }
-            if (!any2) fail("小数点两边都需要数字");
+                        if (!any2) fail("decimal point needs digits on both sides");
             return ratMake(add(mul(v, pw), fr), pw);
         }
         return ratInt(v);
     }
     Rat parsePrimary() {
         skipWs();
-        if (i_ >= s_.size()) fail("表达式不完整");
+                if (i_ >= s_.size()) fail("incomplete expression");
         char c = s_[i_];
         if (c == '(' || c == '[' || c == '{') {
             char close = (c == '(') ? ')' : ((c == '[') ? ']' : '}');
             i_++;
             Rat v = parseAdd();
             skipWs();
-            if (i_ >= s_.size() || s_[i_] != close) fail("括号不匹配");
+                        if (i_ >= s_.size() || s_[i_] != close) fail("unmatched parentheses");
             i_++;
             return v;
         }
         if ((c >= '0' && c <= '9') || c == '.') return parseNumber();
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') return parseCall();
-        fail("变量名只允许字母、数字和下划线");
+                fail("identifier may contain only letters, digits and underscore");
         return Rat();
     }
     Rat parseCall() {
@@ -1170,7 +1170,7 @@ private:
             } else break;
         }
         skipWs();
-        if (i_ >= s_.size() || s_[i_] != '(') fail("函数 " + name + " 后面需要左括号");
+                if (i_ >= s_.size() || s_[i_] != '(') fail("function " + name + " needs '(' after name");
         i_++;
         std::vector<Rat> args;
         skipWs();
@@ -1181,32 +1181,32 @@ private:
                 skipWs();
                 if (i_ < s_.size() && s_[i_] == ',') { i_++; continue; }
                 if (i_ < s_.size() && s_[i_] == ')') { i_++; break; }
-                fail("函数参数列表没有写完");
+                                fail("unfinished function argument list");
             }
         }
         return callFunc(name, args);
     }
     BigInt wantInt(const Rat &v, const std::string &fn) {
-        if (!ratIsInt(v)) fail(fn + " 的参数必须是整数");
+                if (!ratIsInt(v)) fail(fn + " argument must be an integer");
         return v.n;
     }
     u64 wantSmall(const Rat &v, const std::string &fn) {
-        if (!ratIsInt(v)) fail(fn + " 的参数必须是整数");
+                if (!ratIsInt(v)) fail(fn + " argument must be an integer");
         const BigInt &x = v.n;
-        if (x.isNeg()) fail(fn + " 的参数太大");
-        if (x.d.size() > 1 || (!x.d.empty() && x.d[0] >= (1ULL << 24))) fail(fn + " 的参数太大");
+                if (x.isNeg()) fail(fn + " argument too large");
+                if (x.d.size() > 1 || (!x.d.empty() && x.d[0] >= (1ULL << 24))) fail(fn + " argument too large");
         return x.d.empty() ? 0ULL : x.d[0];
     }
     Rat callFunc(const std::string &name, const std::vector<Rat> &a) {
         if (name == "gcd" || name == "lcm" || name == "pow" || name == "powmod") {
-            if (a.size() != 2 && a.size() != 3) fail(name + " 需要 2 个或 3 个参数");
+                        if (a.size() != 2 && a.size() != 3) fail(name + " needs 2 or 3 arguments");
         } else if (name == "min" || name == "max" || name == "mod" || name == "div" || name == "comb") {
-            if (a.size() != 2) fail(name + " 需要 2 个参数");
+                        if (a.size() != 2) fail(name + " needs 2 arguments");
         } else if (name == "fac" || name == "isqrt" || name == "sqrt" || name == "abs" ||
                    name == "isprime" || name == "digits") {
-            if (a.size() != 1) fail(name + " 需要 1 个参数");
+                        if (a.size() != 1) fail(name + " needs 1 argument");
         } else {
-            fail("未识别的函数 " + name);
+                        fail("unknown function " + name);
         }
         if (name == "gcd") {
             BigInt g = gcd(wantInt(a[0], name), wantInt(a[1], name));
@@ -1221,26 +1221,26 @@ private:
         }
         if (name == "pow") return ratPow(a[0], a[1]);
         if (name == "powmod") {
-            if (a.size() != 3) fail("powmod 需要 3 个参数");
+                        if (a.size() != 3) fail("powmod needs 3 arguments");
             BigInt b = wantInt(a[0], name), e = wantInt(a[1], name), m = wantInt(a[2], name);
-            if (e.isNeg()) fail("powmod 的指数不能为负");
-            if (m.isZero() || m.isNeg()) fail("powmod 的模数不能为负");
+                        if (e.isNeg()) fail("powmod exponent must be non-negative");
+                        if (m.isZero() || m.isNeg()) fail("powmod modulus must be non-negative");
             return ratInt(powMod(b, e, m));
         }
         if (name == "fac") {
             u64 n = wantSmall(a[0], name);
-            if (n > 20000ULL) fail("阶乘参数太大");
+                        if (n > 20000ULL) fail("factorial argument too large");
             return ratInt(facU(n));
         }
         if (name == "comb") {
             u64 n = wantSmall(a[0], name), k = wantSmall(a[1], name);
-            if (n > 1000000ULL) fail("comb 的参数太大");
+                        if (n > 1000000ULL) fail("comb argument too large");
             return ratInt(combU(n, k));
         }
         if (name == "isqrt") return ratInt(isqrtBig(wantInt(a[0], name)));
         if (name == "sqrt") {
             BigInt x = wantInt(a[0], name);
-            if (x.isNeg()) fail("sqrt 的参数不能为负");
+                        if (x.isNeg()) fail("sqrt argument must be non-negative");
             BigInt r = isqrtBig(x);
             if (mul(r, r) == x) return ratInt(r);
             const int prec = maxDec_ > 0 ? maxDec_ : 25;
@@ -1254,7 +1254,7 @@ private:
         if (name == "mod") return ratMod(a[0], a[1]);
         if (name == "div") {
             BigInt x = wantInt(a[0], name), y = wantInt(a[1], name);
-            if (y.isZero()) fail("div 的除数不能为 0");
+                        if (y.isZero()) fail("div divisor cannot be 0");
             BigInt q, rr; divmod(x, y, q, rr);
             return ratInt(q);
         }
@@ -1266,7 +1266,7 @@ private:
             BigInt x = absVal(wantInt(a[0], name));
             return ratInt(BigInt((u64)x.toDec().size()));
         }
-        fail("未识别的函数 " + name);
+                fail("unknown function " + name);
         return Rat();
     }
 };
@@ -1445,7 +1445,7 @@ inline Rat smallQToRat(const SmallQ &q) {
 
 } // namespace expr
 
-// 表达式求值接口，失败抛 std::runtime_error
+// Expression evaluation interface; throws std::runtime_error on failure
 inline bool exprPlainAscii(const std::string &s) {
     for (size_t i = 0; i < s.size(); i++) if ((unsigned char)s[i] >= 0x80) return false;
     return true;
@@ -1458,12 +1458,12 @@ inline BigInt Eval(const std::string &expression) {
     expr::Parser p(*sp, 50);
     expr::Rat v = p.run();
     if (!expr::ratIsInt(v))
-        throw std::runtime_error("MYRIAD Eval: 结果不是有理数，请用 EvalStr 取小数或 EvalFrac 取分数");
+                throw std::runtime_error("MYRIAD Eval: result is not rational; use EvalStr for decimal or EvalFrac for fraction");
     return std::move(v.n);
 }
 inline BigInt Eval(const char *expression) { return Eval(std::string(expression ? expression : "")); }
 
-// 小数形式 (默认 50 位), 失败返回 "ERR: ..."
+// Decimal form (50 digits default); returns "ERR: ..." on failure
 inline std::string EvalStr(const std::string &expression, int maxDec) {
     try {
         std::string norm;
@@ -1482,7 +1482,7 @@ inline std::string EvalStr(const std::string &expression, int maxDec) {
 inline std::string EvalStr(const std::string &expression) { return EvalStr(expression, 50); }
 inline std::string EvalStr(const char *expression) { return EvalStr(std::string(expression ? expression : ""), 50); }
 
-// 分数形式（"3" 或 "-1/2"），失败返回 "ERR: ..."
+// Fraction form ("3" or "-1/2"); returns "ERR: ..." on failure
 inline std::string EvalFrac(const std::string &expression) {
     try {
         std::string norm;

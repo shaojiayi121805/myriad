@@ -1,8 +1,8 @@
 // ============================================================
-// src/70_worker_pool.h — 并行分治线程池 WorkerPool / parallelFor
+// src/70_worker_pool.h - parallel divide-and-conquer thread pool WorkerPool / parallelFor
 // ============================================================
 // ------------------------------------------------------------
-//  并行分治线程池 (任务 fn(tid, nt))
+//  Parallel divide-and-conquer thread pool (task fn(tid, nt))
 // ------------------------------------------------------------
 inline bool &inPoolFlag() { static GjTlsSlot<bool> slot; return slot.get(); }
 
@@ -22,7 +22,7 @@ public:
         int n = gjThreadTarget();
         int cap = ::myriad::tuning::maxThreads();
         if (n > cap) n = cap;
-        // 一个任务一个线程处理, 避免创建全部
+                // one thread handles one task, avoiding creating all
         for (int t = 1; t < n; t++) ws.emplace_back([this, t]() { workerLoop(t); });
     }
     ~WorkerPool() {
@@ -61,7 +61,7 @@ public:
         std::lock_guard<std::mutex> runLk(runMu);
         int maxw = (int)ws.size() + 1;
         int waves = (total + maxw - 1) / maxw;
-        int n = (total + waves - 1) / waves; // 按波次均摊任务，避免线程过多争抢
+                int n = (total + waves - 1) / waves; // spread tasks per wave to avoid excessive contention
         if (n > maxw) n = maxw;
         if (n < 1) n = 1;
         {

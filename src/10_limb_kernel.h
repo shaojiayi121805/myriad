@@ -1,5 +1,5 @@
 // ============================================================
-// src/10_limb_kernel.h — 底层 limb 原语、平台分派与 SIMD 整数内核
+// src/10_limb_kernel.h - low-level limb primitives, platform dispatch and SIMD integer kernels
 // ============================================================
 typedef uint64_t u64;
 typedef uint32_t u32;
@@ -303,12 +303,12 @@ extern "C" int myriad_lehmer2_add_eq(u64 *ox, u64 *oy, const u64 *x, const u64 *
 
 #if 1
 // ============================================================
-// GJ_PORT_P1/P2: 多版本整数内核 + 运行期分派表
-//   add/sub: scalar -> sse2 -> avx2 -> avx512f（AVX1 不硬套 256 位整数加）
-//   xor:     scalar -> sse2 -> avx1(浮点域 vxorps) -> avx2 -> avx512f
-//   shl/shr: scalar -> avx2 -> avx512f（SSE2/AVX1 无 64 位逐 lane 可变移位）
-// 所有 SIMD 核以 __attribute__((target(...))) 单独编译，基线代码不抬 ISA。
-// 返回值 ~0ULL 表示块内出现进位/借位传播候选，分派器回退到下一层（安全）。
+// GJ_PORT_P1/P2: multi-version integer kernels + runtime dispatch table
+//   add/sub: scalar -> sse2 -> avx2 -> avx512f (AVX1 is not forced for 256-bit integer add)
+//   xor:     scalar -> sse2 -> avx1 (FP-domain vxorps) -> avx2 -> avx512f
+//   shl/shr: scalar -> avx2 -> avx512f (SSE2/AVX1 lack per-lane variable 64-bit shifts)
+// All SIMD kernels compile separately with __attribute__((target(...))); baseline code does not raise ISA.
+// Return value ~0ULL means a carry/borrow propagation candidate in the block; dispatcher safely falls back to next tier.
 // ============================================================
 
 static inline u64 myriad_scalar_add_n(u64 *r, const u64 *a, const u64 *b, size_t n) {
@@ -352,7 +352,7 @@ static inline void myriad_scalar_shr_bits(u64 *dst, const u64 *src, size_t n, in
     dst[n - 1] = src[n - 1] >> bs;
 }
 
-// ---- ARM64 NEON 基础原语（编译期架构判定；MYRIAD_DISABLE_NEON=1 可整体回标量）----
+// ---- ARM64 NEON basic primitives (compile-time arch check; MYRIAD_DISABLE_NEON=1 disables all) ----
 #if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(MYRIAD_DISABLE_NEON)
 #define MYRIAD_HAVE_NEON 1
 #include <arm_neon.h>
@@ -366,7 +366,7 @@ alignas(16) static const u64 GJ_CV16[4][2] = {
 };
 __attribute__((target("sse2"), noinline, unused))
 static __m128i gj_sse2_lt64(__m128i x, __m128i y) {
-    // SSE2 无 64 位有符号比较(pcmpgtq 属 SSE4.2)：拆成 32 位无符号比较
+        // SSE2 lacks signed 64-bit compare (pcmpgtq is SSE4.2): split into unsigned 32-bit compares
     const __m128i s = _mm_set1_epi32((int)0x80000000u);
     __m128i xh = _mm_xor_si128(_mm_shuffle_epi32(x, _MM_SHUFFLE(3, 3, 1, 1)), s);
     __m128i yh = _mm_xor_si128(_mm_shuffle_epi32(y, _MM_SHUFFLE(3, 3, 1, 1)), s);
@@ -655,9 +655,9 @@ static void myriad_shr_bits_avx512_core(u64 *dst, const u64 *src, size_t n, int 
 #endif // x86_64 SIMD
 
 #if MYRIAD_HAVE_NEON
-// NEON 每个 uint64x2_t 处理 2 个 limb。进位/借位按 lane 用无符号比较提取，
-// 再以与 x86 路径相同的小查表做块内进位传播；任一 lane 出现全 1（可能掩盖
-// 进位）时返回 ~0ULL，由分派器安全回退标量重算（与 SSE2/AVX2 核同一保守策略）。
+// NEON processes 2 limbs per uint64x2_t. Carry/borrow is extracted per lane via unsigned compare,
+// then the same small lookup table as x86 propagates carries within the block; any lane equal to all-ones
+// (carry may be hidden) returns ~0ULL, so the dispatcher safely falls back to scalar (same conservative policy as SSE2/AVX2).
 alignas(16) static const u64 GJ_CV16_NEON[4][2] = {
     {0, 0}, {1, 0}, {0, 1}, {1, 1}
 };
@@ -676,7 +676,7 @@ static u64 myriad_add_n_neon_core(u64 *r, const u64 *a, const u64 *b, size_t n) 
         uint64x2_t va = vld1q_u64(a + i);
         uint64x2_t vb = vld1q_u64(b + i);
         uint64x2_t sv = vaddq_u64(va, vb);
-        // 溢出：a+b 回绕后 sv < va
+                // overflow: a+b wraps and sv < va
         uint64x2_t gv = vcltq_u64(sv, va);
         pacc = vorrq_u64(pacc, vceqq_u64(sv, ones));
         unsigned gm = gj_neon_carry_mask(gv);
@@ -701,7 +701,7 @@ static u64 myriad_sub_n_neon_core(u64 *r, const u64 *a, const u64 *b, size_t n) 
         uint64x2_t va = vld1q_u64(a + i);
         uint64x2_t vb = vld1q_u64(b + i);
         uint64x2_t dv = vsubq_u64(va, vb);
-        // 借位：va < vb
+                // borrow: va < vb
         uint64x2_t gv = vcltq_u64(va, vb);
         pacc = vorrq_u64(pacc, vceqq_u64(dv, zero));
         unsigned gm = gj_neon_carry_mask(gv);
@@ -738,7 +738,7 @@ static void myriad_shl_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     for (; i + 2 <= n; i += 2) {
         uint64x2_t v = vld1q_u64(src + i);
         uint64x2_t p = vld1q_u64(src + i - 1);
-        // 右移 64-bs：本头文件的 NEON 内联无向量计数 vshrq_u64，用负计数 USHL 等价实现。
+                // right shift 64-bs: NEON in this header lacks vector-count vshrq_u64; use negative-count USHL.
         uint64x2_t o = vorrq_u64(vshlq_u64(v, vbs), vshlq_u64(p, vnegq_s64(vrb)));
         vst1q_u64(dst + i, o);
     }
@@ -754,7 +754,7 @@ static void myriad_shr_neon_core(u64 *dst, const u64 *src, size_t n, int bs) {
     for (; i + 2 < n; i += 2) {
         uint64x2_t v = vld1q_u64(src + i);
         uint64x2_t hi = vld1q_u64(src + i + 1);
-        // 右移 bs：负计数 USHL；左移 64-bs。
+                // right shift bs: negative-count USHL; left shift 64-bs.
         uint64x2_t o = vorrq_u64(vshlq_u64(v, vnegq_s64(vbs)), vshlq_u64(hi, vrb));
         vst1q_u64(dst + i, o);
     }
@@ -862,14 +862,14 @@ static inline u64 myriad_small_sub_n(u64 *r, const u64 *a, const u64 *b, size_t 
 }
 static inline u64 myriad_add_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n) {
 #if GJ_WIN64_GNU_ASM
-    // Win64 小 limb 走宿主内联快路径，避开 extern 汇编调用边界；n>=8 仍由 extern asm 胜出。
+        // Win64 small limbs use host inline fast path, avoiding extern asm call overhead; n>=8 still favors extern asm.
     if (n <= 4) return myriad_small_add_n(r, a, b, n);
     return myriad_add_n(r, a, b, n);
 #else
     const int be = gjcpu::activeBackend();
     size_t lo = (be == gjcpu::BE_NEON) ? ::myriad::tuning::neonMin() : ::myriad::tuning::sse2Min();
     if (n <= lo) return myriad_scalar_add_n(r, a, b, n);
-    // SIMD 核在进位传播回退时会先写 r 再重算；r 与输入完全重合时直接走标量，避免重算读到已改写的输入。
+        // SIMD kernels may write r before carry-propagation fallback; if r aliases input exactly, use scalar to avoid reading overwritten input.
     if (r == a || r == b) return myriad_scalar_add_n(r, a, b, n);
     for (size_t k = 0; k < sizeof(GJ_ADD_TABLE) / sizeof(GJ_ADD_TABLE[0]); k++) {
         const MyriadBinAddSubDesc &e = GJ_ADD_TABLE[k];
@@ -888,7 +888,7 @@ static inline u64 myriad_sub_n_fast(u64 *r, const u64 *a, const u64 *b, size_t n
     const int be = gjcpu::activeBackend();
     size_t lo = (be == gjcpu::BE_NEON) ? ::myriad::tuning::neonMin() : ::myriad::tuning::sse2Min();
     if (n <= lo) return myriad_scalar_sub_n(r, a, b, n);
-    // 同上：SIMD 核回退前可能已写 r，输出与输入完全同址时直接走标量。
+        // Same as above: SIMD fallback may have written r; if output aliases input exactly, use scalar.
     if (r == a || r == b) return myriad_scalar_sub_n(r, a, b, n);
     for (size_t k = 0; k < sizeof(GJ_SUB_TABLE) / sizeof(GJ_SUB_TABLE[0]); k++) {
         const MyriadBinAddSubDesc &e = GJ_SUB_TABLE[k];
@@ -943,7 +943,7 @@ inline int clz64(u64 x) {
 #endif
 }
 
-// 128/64 无符号除法：用 hi < d 避免 divq 的 #DE（除零）异常，商和余数正常返回。
+// 128/64 unsigned division: check hi < d to avoid divq #DE (divide error); quotient/remainder returned normally.
 inline u64 div128by64(u64 hi, u64 lo, u64 d, u64 &rem) {
 #if (defined(__x86_64__) || defined(__amd64__)) && (defined(__GNUC__) || defined(__clang__))
     u64 q;
@@ -955,7 +955,7 @@ inline u64 div128by64(u64 hi, u64 lo, u64 d, u64 &rem) {
     return (u64)(cur / d);
 #endif
 }
-// 判断 q * b <= a（q<2^64, b<2^128, a<2^128），用 64 位分块乘法比较 128 位结果。
+// Test q * b <= a (q<2^64, b<2^128, a<2^128) using 64-bit chunk multiplication and 128-bit compare.
 inline bool mul64x128Le(u64 q, u128 b, u128 a) {
     u64 b0 = (u64)b, b1 = (u64)(b >> 64);
     u128 p0 = (u128)b0 * q;
@@ -970,7 +970,7 @@ inline bool mul64x128Le(u64 q, u128 b, u128 a) {
     if (r1 != ah) return r1 < ah;
     return lo0 <= al;
 }
-// 64 位小商除法：当前 n/d < 8，使用 3 位分支处理。
+// 64-bit small-quotient division: current n/d < 8; use 3-bit branch handling.
 static inline u64 div1Small(u64 n, u64 d, u64 &rem) {
     u64 r = n, q = 0, m;
     m = 0 - (u64)((r >> 2) >= d); r -= (d << 2) & m; q |= 4 & m;
@@ -978,8 +978,8 @@ static inline u64 div1Small(u64 n, u64 d, u64 &rem) {
     m = 0 - (u64)(r >= d);        r -= d & m;        q |= 1 & m;
     rem = r; return q;
 }
-// GMP hgcd2 风格的 128/128 位除法：计算 q=floor(n/d)，n 为被除数。
-// 前提 n>=d，n、d 的 64 位高位不全为 0（均 < 2^64）。
+// GMP hgcd2-style 128/128 division: compute q=floor(n/d), n is dividend.
+// Requires n>=d and the 64-bit high halves of n,d are not all zero (both < 2^64).
 static inline u64 div2_rem128(u128 &n, u128 d) {
     u64 n1 = (u64)(n >> 64), n0 = (u64)n;
     u64 d1 = (u64)(d >> 64), d0 = (u64)d;
@@ -1008,14 +1008,14 @@ static inline u64 div2_rem128(u128 &n, u128 d) {
     n = ((u128)n1 << 64) | n0;
     return q;
 }
-// 64x64 -> 有符号 128 位（q 无符号，m 有符号）
+// 64x64 -> signed 128-bit (q unsigned, m signed)
 static inline i128 mul_q_i64(u64 q, i64 m) {
     u64 am = (m < 0) ? (0ULL - (u64)m) : (u64)m;
     u128 p = (u128)q * am;
     return (m < 0) ? -(i128)p : (i128)p;
 }
-// 128/128 除法：只有当商满足 a / b < 2^64 时有效。
-// 较小时用这个 64 位分支小商估算，否则走通用硬件 divq。
+// 128/128 division: valid only when quotient satisfies a / b < 2^64.
+// Use this 64-bit small-quotient estimate for small cases; otherwise use generic hardware divq.
 inline u64 divmod128Fast(u128 a, u128 b, u128 &remOut) {
     u64 ah = (u64)(a >> 64), al = (u64)a;
     u64 bh = (u64)(b >> 64), bl = (u64)b;
@@ -1025,7 +1025,7 @@ inline u64 divmod128Fast(u128 a, u128 b, u128 &remOut) {
         remOut = rem;
         return q;
     }
-    if ((ah >> 3) < bh) {                         // 商 64 位高位 <= 7
+        if ((ah >> 3) < bh) {                         // quotient 64-bit high part <= 7
         u64 remH;
         u64 q = div1Small(ah, bh, remH);
         while (q && !mul64x128Le(q, b, a)) q--;

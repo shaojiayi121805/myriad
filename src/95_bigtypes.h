@@ -1,19 +1,19 @@
 // ============================================================
-// src/95_bigtypes.h — 高层三类型 BigInt / BigRat / BigFloat 及十进制快路径
+// src/95_bigtypes.h - high-level BigInt / BigRat / BigFloat types and decimal fast path
 // ============================================================
 // ============================================================
-//  高层数值三接口：整数 BigInt / 分数 BigRat / 小数 BigFloat
-//    默认二进制内核公开提供，三者可互相转换。
-//    BigInt  : 已有任意精度整数。
-//    BigRat  : 任意精度精确有理数（num / den，自动约分，den > 0）。
-//    BigFloat: 任意精度十进制浮点，值 = sig * 10^exp10，
-//              prec 为有效十进制位数（默认 50）。
-//              舍入规则：四舍五入（恰好一半时远离零）。
-//    别名：BigFrac/BigFraction = BigRat，BigDec/BigDecimal = BigFloat。
+//  Three high-level numeric APIs: integer BigInt / rational BigRat / decimal BigFloat
+//    Exposed by default binary kernel; all three convert between each other.
+//    BigInt  : existing arbitrary-precision integer.
+//    BigRat  : arbitrary-precision exact rational (num / den, auto-reduced, den > 0).
+//    BigFloat: arbitrary-precision decimal float, value = sig * 10^exp10,
+//              prec is max significant decimal digits (default 50).
+//              Rounding rule: round half away from zero.
+//    Aliases: BigFrac/BigFraction = BigRat, BigDec/BigDecimal = BigFloat.
 // ============================================================
 #define GJ_HAS_BIG_TYPES 1
 
-// 让 BigInt 也具备与 BigRat/BigFloat 一致的常用运算符（仅默认二进制内核）。
+// Give BigInt common operators consistent with BigRat/BigFloat (default binary kernel only).
 inline BigInt operator+(const BigInt &a, const BigInt &b) { return add(a, b); }
 inline BigInt operator-(const BigInt &a, const BigInt &b) { return sub(a, b); }
 inline BigInt operator*(const BigInt &a, const BigInt &b) { return mul(a, b); }
@@ -30,8 +30,8 @@ namespace gjtypes {
 
 const long long POW10_LIMIT = 1000000LL;
 const long long EXP_LIMIT = 4000000000000000000LL;
-// 普通十进制串何时回退科学计数法：正指数（整数侧）超过 STR_SCI_LIMIT 位、
-// 负指数（小数侧）超过 STR_SCI_FRAC_LIMIT 位即切换，避免为超大指数分配十万级字符串。
+// When ordinary decimal strings switch to scientific notation: positive exponent (integer side) exceeds
+// STR_SCI_LIMIT digits, or negative exponent (fraction side) exceeds STR_SCI_FRAC_LIMIT, avoiding huge strings.
 const long long STR_SCI_LIMIT = 32LL;
 const long long STR_SCI_FRAC_LIMIT = 200LL;
 
@@ -49,8 +49,8 @@ inline BigInt pow10Large(long long k) {
 }
 inline const BigInt &pow10Ref(long long k) {
 #if defined(_WIN32)
-    // MinGW 默认 thread_local 走 emutls 函数调用（约 30 ns/次），
-    // 这里改用原生 FLS 槽，pow10 查询降到十纳秒量级。
+        // MinGW default thread_local uses emutls calls (~30 ns each);
+        // use a native FLS slot here, reducing pow10 lookup to ~10 ns.
     static GjTlsSlot<std::vector<BigInt> > slot;
     std::vector<BigInt> &cache = slot.get();
 #else
@@ -100,8 +100,8 @@ inline std::string trim(const std::string &s) {
 }
 inline bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
 
-// 解析十进制/科学计数法字符串，得到 0 或 (neg ? -1 : 1) * digits * 10^exp10。
-// digits 去掉了前导零和尾随零，exp10 已计入尾随零的位移。
+// Parse decimal/scientific string, yielding 0 or (neg ? -1 : 1) * digits * 10^exp10.
+// digits has leading/trailing zeros removed; exp10 includes trailing-zero shift.
 inline void parseDecimalText(const std::string &in, bool &neg, std::string &digits, long long &exp10) {
     std::string t = trim(in);
     if (t.empty()) throw std::invalid_argument("MYRIAD: empty decimal");
@@ -187,8 +187,8 @@ inline void stripTrailingZeros(BigInt &m, long long &e) {
     m = ng ? negate(a) : a;
 }
 
-// 把 m * 10^e 舍入到 p 位有效十进制数字。
-// tieDown=false: 恰好一半时远离零；tieDown=true: 恰好一半时向零截断。
+// Round m * 10^e to p significant decimal digits.
+// tieDown=false: half away from zero; tieDown=true: half toward zero.
 inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
     if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (m.isZero()) { e = 0; return; }
@@ -211,8 +211,8 @@ inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
     m = std::move(a);
 }
 
-// 有符号整数除法，返回按 p 位有效数字舍入后的商（四舍五入，半数远离零），
-// 结果值 = 返回值 * 10^expAdj。
+// Signed integer division returning quotient rounded to p significant digits (half away from zero),
+// result value = return value * 10^expAdj.
 inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
     if (mb.isZero()) throw std::runtime_error("MYRIAD: division by zero");
     if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
@@ -270,9 +270,9 @@ inline void addAbsInPlace(BigInt &t, const BigInt &r) {
     }
     if (carry) t.d.push_back(carry);
 }
-// BigFloat 专用：|ma|、|mb| 的有效位数都不超过 p 时，试商 q 的位数必为
-// p+2 或 p+3（shift = p+2+db-da），舍入只需处理 1~3 位，且除的是 10/100/1000
-// 这类小整数，避免通用 divmod(q, 10^drop) 的整段 BigInt 除法。
+// BigFloat-specific: when |ma| and |mb| both have <= p significant digits, trial quotient q has
+// p+2 or p+3 digits (shift = p+2+db-da); rounding only handles 1..3 digits, dividing by small
+// integers 10/100/1000, avoiding full BigInt division in generic divmod(q, 10^drop).
 inline BigInt divSigToPrecBF(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
     bool ng = (ma.isNeg() != mb.isNeg());
     BigInt A = absVal(ma), B = absVal(mb);
@@ -314,14 +314,14 @@ inline BigInt divSigToPrecBF(const BigInt &ma, const BigInt &mb, int p, long lon
 }
 
 // ------------------------------------------------------------
-//  BigFloat 十进制分块快路径（prec <= 200）
-//    - 有效数字缓存为固定容量 base 10^8 块（DC_MAX=56）；
-//    - 加、减、乘与小精度除法在块上完成，结果按 10^16 分组
-//      Horner 写回 BigInt；
-//    - 超过 200 位、指数差过大或其他条件不满足时回退通用
-//      BigInt 路径，对外语义与舍入规则不变。
+//  BigFloat decimal chunk fast path (prec <= 200)
+//    - significant digits cached in fixed-capacity base 10^8 chunks (DC_MAX=56);
+//    - add, sub, mul and small-precision division run on chunks; result grouped by 10^16
+//      and written back to BigInt via Horner;
+//    - above 200 digits, huge exponent difference or unmet conditions fall back to generic
+//      BigInt path; public semantics and rounding rules unchanged.
 // ------------------------------------------------------------
-// 固定容量十进制分块工具：base 10^8，用于 BigFloat 小精度快路径。
+// Fixed-capacity decimal chunk utility: base 10^8 for BigFloat small-precision fast path.
 namespace gjbfdec {
 const int DC_MAX = MYRIAD_BFDEC_DC_MAX;
 typedef uint32_t dc_t;
@@ -383,9 +383,9 @@ inline bool dcSub(const dc_t *a, int na, const dc_t *b, int nb,
 inline bool dcMul(const dc_t *a, int na, const dc_t *b, int nb,
                   dc_t *out, int &no) {
     if (na + nb > DC_MAX) return false;
-    // 对角线卷积：每个输出块在寄存器内累加后立刻归一化，省掉系数数组的
-    // 读改写与单独清零。块数不超过 DC_MAX，单个系数的上界
-    // DC_MAX*(DC_BASE-1)^2 < 2^63，uint64_t 不会溢出。
+        // Diagonal convolution: each output chunk accumulates in registers then normalizes immediately,
+        // saving coefficient-array read-modify-write and separate zeroing. Chunk count <= DC_MAX; single coefficient bound
+        // DC_MAX*(DC_BASE-1)^2 < 2^63, so uint64_t cannot overflow.
     uint64_t carry = 0;
     int on = 0;
     for (int k = 0; k < na + nb - 1; k++) {
@@ -494,7 +494,7 @@ inline uint64_t dcDivPow10InPlace(dc_t *a, int &n, int r) {
         default: return 0;
     }
 }
-// 将分块值 a * 10^e 舍入到 p 位；tieDown=true 时恰好一半向零。
+// Round chunk value a * 10^e to p digits; tieDown=true rounds half toward zero.
 inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
     if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (n == 0) { e = 0; return true; }
@@ -536,7 +536,7 @@ inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
     }
     return true;
 }
-// 十进制分块长除法（Knuth Algorithm D，base=10^8）。
+// Decimal chunk long division (Knuth Algorithm D, base=10^8).
 inline bool dcDivMod(const dc_t *u, int n, const dc_t *v, int m,
                      dc_t *Q, int &qn, dc_t *R, int &rn) {
     if (m <= 0) return false;
@@ -700,14 +700,14 @@ public:
 
 class BigFloat {
 public:
-    BigInt sig;        // 有符号有效数字
-    long long exp10;   // 值 = sig * 10^exp10
-    int prec;          // 有效十进制位数上限
+        BigInt sig;        // signed significant digits
+        long long exp10;   // value = sig * 10^exp10
+        int prec;          // max significant decimal digits
     mutable gjtypes::gjbfdec::dc_t dc[gjtypes::gjbfdec::DC_MAX];
     mutable int dcn = 0;
     mutable uint64_t dcKey = 0;
     mutable bool dcReady = false;
-    // 十进制分块缓存可被 const 方法（并发读）填充，用互斥量保证发布与读取无数据竞争。
+        // Decimal chunk cache can be filled by const methods (concurrent reads); mutex prevents data races on publish/read.
     mutable std::mutex dcMu;
 
     BigFloat() : sig(0), exp10(0), prec(50) {}
@@ -717,7 +717,7 @@ public:
     BigFloat(const BigRat &r, int p = 50);
     BigFloat(const std::string &s, int p = 50) : sig(0), exp10(0), prec(p) { parse(s); }
     BigFloat(const char *s, int p = 50) : sig(0), exp10(0), prec(p) { parse(std::string(s ? s : "")); }
-    // 互斥量不可拷贝/移动：拷贝与移动时只复制值，缓存置空后按需重建。
+        // Mutex is non-copyable/non-movable: copy/move copies only values; cache cleared and rebuilt on demand.
     BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { dcReady = false; }
     BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { dcReady = false; }
     BigFloat &operator=(const BigFloat &o) {
@@ -801,8 +801,8 @@ uint64_t calcDecKey() const {
             dcKey = calcDecKey(); dcReady = true;
             return;
         }
-        // 每 16 位十进制数一个 u64 字，从高位起 Horner 建二进制有效数字。
-        // 把乘 10^16 与加低字合并成一次 limb 扫描，避免每字两遍循环。
+                // One u64 word per 16 decimal digits; Horner builds binary significant digits from high to low.
+                // Merge multiply by 10^16 and add low word into one limb scan, avoiding two passes per word.
         sig.d.reserve((size_t)(n / 2 + 3));
         const uint64_t HORNER = 10000000000000000ULL;
         int i = n - 1;
@@ -839,7 +839,7 @@ uint64_t calcDecKey() const {
         long long ea = exp10, eb = b.exp10;
         long long diff = ea >= eb ? ea - eb : eb - ea;
         if (diff > ::myriad::tuning::bfdecExpDiffMax()) return false;
-        // 指数相等时两块都直接引用缓存；不等时只把指数较小的一侧放大。
+                // Equal exponents: both blocks reference cache directly; otherwise scale only the smaller exponent side.
         const gjtypes::gjbfdec::dc_t *pa = dc, *pb = b.dc;
         if (ea >= eb) {
             na = dcn; nb = b.dcn;
@@ -990,7 +990,7 @@ uint64_t calcDecKey() const {
         bool ng = sig.isNeg();
         BigInt a = absVal(sig);
         long long d = (long long)gjtypes::digitCount(a);
-        // |x| < 1：按十进制首位判断是否达到 0.5。
+                // |x| < 1: judge from first decimal digit whether 0.5 is reached.
         if (d <= k) {
             if (d < k) return BigInt();
             std::string s = a.toDec();
@@ -1001,7 +1001,7 @@ uint64_t calcDecKey() const {
             throw std::overflow_error("MYRIAD: BigFloat exponent too small for integer rounding");
         BigInt den = gjtypes::pow10(k);
         BigInt twice = add(a, a);
-        // floor((2*|sig| + den) / (2*den))：恰好一半时远离零。
+                // floor((2*|sig| + den) / (2*den)): half away from zero.
         BigInt num2 = add(twice, den);
         BigInt den2 = add(den, den);
         BigInt q = div(num2, den2);
@@ -1044,7 +1044,7 @@ inline BigRat bigratAdd(const BigRat &a, const BigRat &b) {
     BigInt n = add(mul(a.num, bd), mul(b.num, ad));
     if (n.isZero()) return BigRat();
     BigInt d = mul(ad, b.den);
-    // a/b、c/d 既约时，结果分母与新分子的公因子只可能来自 g。
+        // When a/b and c/d are reduced, common factor of result denominator and new numerator can only come from g.
     BigInt g2 = gcd(absVal(n), g);
     if (!g2.isOne()) { n = div(n, g2); d = div(d, g2); }
     BigRat r;
@@ -1155,11 +1155,11 @@ inline BigFloat bigfloatAdd(const BigFloat &a, const BigFloat &b) {
     long long diff = eh >= el ? eh - el : el - eh;
     long long sep = (eh >= el) ? (diff + dh - dl) : (dh - dl - diff);
 
-    // 两个量的最高位相差超过 p+8 个十进制位时，小项不足以影响 p 位舍入。
+        // When top digits differ by more than p+8 decimal places, small term cannot affect p-digit rounding.
     if (sep > (long long)p + 8) {
         BigInt rsig = mh;
         long long re = eh;
-        bool tieDown = !same; // 异号时是 hi - lo，恰好半位会落到半位以下
+                bool tieDown = !same; // opposite signs mean hi - lo; exact half falls below half
         gjtypes::roundSig(rsig, re, p, tieDown);
         BigFloat r;
         r.sig = hiNeg ? negate(rsig) : rsig;
@@ -1222,7 +1222,7 @@ inline BigFloat bigfloatDiv(const BigFloat &a, const BigFloat &b) {
     r.sig = std::move(q);
     r.exp10 = e;
     r.prec = p;
-    // divSigToPrecBF 已按 p 位舍入，只需恢复“有效数字不带尾随零”的规范形式。
+        // divSigToPrecBF already rounded to p digits; only restore normalized "no trailing zeros" form.
     gjtypes::stripTrailingZeros(r.sig, r.exp10);
     return r;
 }

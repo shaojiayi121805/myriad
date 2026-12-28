@@ -1,8 +1,8 @@
 // ============================================================
-// src/50_gcd.h — 二进制 GCD、Lehmer、half-GCD 与扩展欧几里得
+// src/50_gcd.h - binary GCD, Lehmer, half-GCD and extended Euclidean
 // ============================================================
 // ------------------------------------------------------------
-//  无符号 GCD / 扩展 GCD / 模逆
+//  Unsigned GCD / extended GCD / modular inverse
 // ------------------------------------------------------------
 inline BigInt gcdBinary(const BigInt &a, const BigInt &b) {
     BigInt u = absVal(a), v = absVal(b);
@@ -22,7 +22,7 @@ inline BigInt gcdBinary(const BigInt &a, const BigInt &b) {
     if (shift) u.shlBitsInPlace((size_t)shift);
     return u;
 }
-inline BigInt gcdLehmer(const BigInt &a, const BigInt &b);   // 声明在 egcdLehmer 之前
+inline BigInt gcdLehmer(const BigInt &a, const BigInt &b);   // declared before egcdLehmer
 inline BigInt gcd(const BigInt &a, const BigInt &b) {
     if (a.isZero()) return absVal(b);
     if (b.isZero()) return absVal(a);
@@ -36,7 +36,7 @@ inline BigInt gcd(const BigInt &a, const BigInt &b) {
         while (v) { u64 t = u % v; u = v; v = t; }
         return BigInt(u);
     }
-    if (a.d.size() >= 2 && b.d.size() >= 2) {       // 走快速 Lehmer 归约(只做 X/Y 归约)
+        if (a.d.size() >= 2 && b.d.size() >= 2) {       // use fast Lehmer reduction (only X/Y reduction)
         if (a.neg || b.neg) {
             BigInt A = absVal(a), B = absVal(b);
             if (A.isZero()) return B;
@@ -49,9 +49,9 @@ inline BigInt gcd(const BigInt &a, const BigInt &b) {
 }
 
 // ---------------------------------------------------------------------------
-// Lehmer 加速欧几里得
-//   用最多 128 位近似商做一轮欧几里得，把系数累积到 2x2 小矩阵 (i64 内)，
-//   再一次把矩阵乘回大数。对 1024 位以下，可用百次大数除压成二十来次矩阵乘法。
+// Lehmer-accelerated Euclidean algorithm
+//   Use at most 128-bit approximate quotients for one Euclidean round, accumulate coefficients into 2x2 small matrix (within i64),
+//   then multiply matrix back into big integers once. Below 1024 bits, ~100 big divisions compress into ~20 matrix multiplications.
 // ---------------------------------------------------------------------------
 #if GJ_WIN64_GNU_ASM
 __asm__(
@@ -211,7 +211,7 @@ inline BigInt toBig(const SNum &s) {
     return r;
 }
 
-// out = in * c，c 无符号
+// out = in * c, c unsigned
 inline void magMul(GjVec &out, const GjVec &in, u64 c) {
     if (c == 0 || in.empty()) { out.clear(); return; }
     out.resize(in.size() + 1);
@@ -250,7 +250,7 @@ inline void magAdd(GjVec &out, const GjVec &in) {
     if (carry) out.push_back(carry);
 }
 
-// out -= in（返回是否借位，out < in）
+// out -= in (returns whether borrow occurred, out < in)
 inline bool magSub(GjVec &out, const GjVec &in) {
     size_t n = in.size();
     if (n > out.size()) { trimV(out); return true; }
@@ -281,7 +281,7 @@ inline int magCmp(const GjVec &x, const GjVec &y) {
     return 0;
 }
 
-// x 与 c1*x + c2*y（无符号），t1/t2/t3 为缓冲，避免每次分配
+// x and c1*x + c2*y (unsigned); t1/t2/t3 are buffers to avoid per-call allocation
 inline void combine(SNum &x, i64 c1, const SNum &y, i64 c2,
                     GjVec &t1, GjVec &t2, GjVec &t3) {
     bool s1 = (c1 < 0) ^ x.neg;
@@ -334,8 +334,8 @@ inline void combineTo(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2,
     if (out.a.empty()) out.neg = false;
 }
 
-// 加速大数线性组合: out = c1*x + c2*y，out 允许与 x/y 内存不同
-// 直接用 mul_1 / addmul_1 / submul_1 写 out，避免通用 magMul 分配+比较+拷贝再进一层内存
+// Accelerated big-integer linear combination: out = c1*x + c2*y, out may alias x/y
+// Write out directly with mul_1 / addmul_1 / submul_1, avoiding generic magMul allocation+compare+copy+extra memory.
 inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2) {
     u64 a1 = (u64)(c1 < 0 ? -c1 : c1);
     u64 a2 = (u64)(c2 < 0 ? -c2 : c2);
@@ -366,7 +366,7 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
         out.neg = out.a.empty() ? false : s1;
         return;
     }
-    // 符号问题：有效结果均为正；若系数符号相反则为负时，取反并调整尾部
+        // Sign handling: effective results are positive; if coefficient signs differ and result is negative, negate and adjust tail
     const GjVec *pv, *nv; u64 pm, nm;
     if (!s1) { pv = &x.a; pm = a1; nv = &y.a; nm = a2; }
     else     { pv = &y.a; pm = a2; nv = &x.a; nm = a1; }
@@ -411,15 +411,15 @@ inline void combineFast(SNum &out, const SNum &x, i64 c1, const SNum &y, i64 c2)
 #endif
 }
 
-// 64 位小商除法（GMP div1 method3）：q 通过小商估算，3 位分支处理
+// 64-bit small-quotient division (GMP div1 method3): q estimated by small quotient, 3-bit branch handling
 static inline u64 div1Fast64(u64 n, u64 d, u64 &rem) {
     if ((d >> 61) != 0 || n >= (d << 3)) {
         u64 q = n / d; rem = n - q * d; return q;
     }
     return div1Small(n, d, rem);
 }
-// GMP mpn_hgcd2 移植：对 128 位整数 (ah:al, bh:bl) 做归约，
-// newX = m00*X + m01*Y, newY = m10*X + m11*Y，成功返回 true。
+// GMP mpn_hgcd2 port: reduce 128-bit integers (ah:al, bh:bl),
+// newX = m00*X + m01*Y, newY = m10*X + m11*Y; returns true on success.
 inline u64 div2_gmp(u64 &rh, u64 &rl, u64 n1, u64 n0, u64 d1, u64 d0) {
     u64 q = 0;
     int ncnt = clz64(n1);
@@ -547,7 +547,7 @@ inline BigInt signedMulRow(const SNum &row, i128 c) {
     if (c < 0) p.neg = !p.neg;
     return p;
 }
-// 取 floor(v / 2^s) 的低 128 位
+// Low 128 bits of floor(v / 2^s)
 inline u128 extract128(const GjVec &v, size_t s) {
     size_t wi = s >> 6, sh = s & 63;
     u64 lo = (wi < v.size()) ? v[wi] : 0;
@@ -1508,12 +1508,12 @@ inline BigInt egcdLehmerT(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt
 inline BigInt egcdLehmer(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
     return egcdLehmerT<true>(a, b, xOut, yOut);
 }
-// 计算 x 系数 (模逆用途)，若 b 有公因子，系数可能无意义
+// Compute x coefficient (for modular inverse); if b has common factor, coefficient may be meaningless
 inline BigInt egcdLehmerX(const BigInt &a, const BigInt &b, BigInt &xOut) {
     BigInt dummy;
     return egcdLehmerT<false>(a, b, xOut, dummy);
 }
-// 只做 gcd 的 Lehmer 加速: 不维护系数，每轮只做大数乘 2 次 combine
+// GCD-only Lehmer acceleration: no coefficients; each round only does 2 big combines
 template<size_t CAP>
 inline BigInt gcdLehmerFixed(const BigInt &a, const BigInt &b) {
     using namespace leh;
@@ -1857,7 +1857,7 @@ inline void binMulScalarInto(BigInt &out, const BigInt &x, u64 c) {
     if (cy) out.d[n] = cy; else out.d.resize(n);
     out.neg = x.neg && !out.d.empty();
 }
-// out = ±(cx*|x| + cy*|y|) : fused same-sign two-term scalar combination.
+// out = +/- (cx*|x| + cy*|y|): fused same-sign two-term scalar combination.
 inline void binLin2MagSum(BigInt &out, const BigInt &x, u64 cx, const BigInt &y, u64 cy, bool negative) {
     bool hx = (cx != 0 && !x.d.empty()), hy = (cy != 0 && !y.d.empty());
     if (!hx && !hy) { out.d.clear(); out.neg = false; return; }
@@ -2286,7 +2286,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
             return BigInt(xv);
         }
         size_t s = (bx > 128) ? (bx - 128) : 0;
-        if (by <= s || bx < by) {                        // 终止条件
+                if (by <= s || bx < by) {                        // termination condition
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -2304,7 +2304,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
         int steps = 0;
         { leh::HMat hm{m00, m01, m10, m11}; if (hgcd2_leh((u64)(Xh >> 64), (u64)Xh, (u64)(Yh >> 64), (u64)Yh, hm)) { m00=hm.m00; m01=hm.m01; m10=hm.m10; m11=hm.m11; steps = 1; } }
 
-        if (steps == 0) {                                // 退化: 回退一步
+                if (steps == 0) {                                // degenerate: fall back one step
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -2314,7 +2314,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
         nX.neg = false; nY.neg = false;
         combineFast(nX, X, m00, Y, m01);
         combineFast(nY, X, m10, Y, m11);
-        if (nX.neg || nY.neg) {                          // 符号失效: 回退一步
+                if (nX.neg || nY.neg) {                          // sign invalid: fall back one step
             BigInt BX = toBig(X), BY = toBig(Y), Q, R;
             divmod(BX, BY, Q, R);
             X.a.swap(Y.a);
@@ -2329,7 +2329,7 @@ inline BigInt gcdLehmer(const BigInt &a, const BigInt &b) {
     return r;
 }
 
-// 模逆: 扩展欧几里得算法; 要求 gcd(a,m)=1
+// Modular inverse: extended Euclidean algorithm; requires gcd(a,m)=1
 inline bool invOdd(const BigInt &aIn, const BigInt &m, BigInt &inv) {
     BigInt u = modPos(aIn, m);
     BigInt v = m;
@@ -2434,13 +2434,13 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         x = na ? BigInt(-1LL) : BigInt(1LL); y = BigInt();
         return A;
     }
-    if (A.d.size() >= 2 && B.d.size() >= 2) {       // 走快速 Lehmer 归约
+        if (A.d.size() >= 2 && B.d.size() >= 2) {       // use fast Lehmer reduction
         BigInt g = egcdLehmer(A, B, x, y);
         if (na) x = negate(x);
         if (nb) y = negate(y);
         return g;
     }
-    // 若 gcd 很小直接做一次模逆，省去 gcd 与约分操作
+        // If gcd is small, do one modular inverse directly, saving gcd and reduction
     if (A.isOdd()) {
         BigInt inv;
         if (invOdd(B, A, inv)) {
@@ -2471,7 +2471,7 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         }
     }
     BigInt g = gcdBinary(A, B);
-    // 约去 gcd 后选择较小的一个作为模数
+        // After dividing out gcd, choose smaller one as modulus
     BigInt Ag, Bg, remTmp;
     divmodAbs(A, g, Ag, remTmp);
     divmodAbs(B, g, Bg, remTmp);
@@ -2479,12 +2479,12 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
     if (Bg.isOne()) {
         if (Bg.isOne() && Ag.isOne()) { xp = BigInt(1ULL); yp = BigInt(); }
         else { xp = BigInt(); yp = BigInt(1ULL); }
-        // A*xp + B*yp = g  => 若 Bg==1，则 B=g, yp=1
+                // A*xp + B*yp = g  => if Bg==1, then B=g, yp=1
         xp = BigInt(); yp = BigInt(1ULL);
     } else if (Bg.isOdd()) {
         BigInt inv;
         if (!invOdd(Ag, Bg, inv)) {
-            // 否则 gcd(Ag,Bg)=1; 调整得到互质的欧几里得
+                        // Else gcd(Ag,Bg)=1; adjust to coprime Euclidean state
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
             while (!r1.isZero()) {
                 BigInt q, rr; divmodAbs(r0, r1, q, rr);
@@ -2497,11 +2497,11 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
             return r0;
         }
         xp = inv;
-        // A*xp - g = k*B  (k 为整数)
+                // A*xp - g = k*B  (k integer)
         BigInt num = subAbs(mul(A, xp), g);
         BigInt kq, kr;
         divmodAbs(num, B, kq, kr);
-        if (!kr.isZero()) { // 余数不为零
+                if (!kr.isZero()) { // remainder non-zero
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
             while (!r1.isZero()) {
                 BigInt q, rr; divmodAbs(r0, r1, q, rr);
@@ -2516,7 +2516,7 @@ inline BigInt egcd(const BigInt &aIn, const BigInt &bIn, BigInt &x, BigInt &y) {
         yp = negate(kq);
     } else if (Ag.isOne()) {
         xp = BigInt(1ULL); yp = BigInt();
-    } else { // Ag odd, Bg even => 从 Bg 减去 Ag 得到 y
+        } else { // Ag odd, Bg even => subtract Ag from Bg to obtain y
         BigInt inv;
         if (!invOdd(Bg, Ag, inv)) {
             BigInt r0 = A, r1 = B, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);

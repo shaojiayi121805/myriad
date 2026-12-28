@@ -1,13 +1,13 @@
 // ============================================================
-// src/30_mul_schoolbook_asm.h — 乘法基础（schoolbook）与 Win64 汇编乘法内核
+// src/30_mul_schoolbook_asm.h - schoolbook multiplication and Win64 assembly multiply kernels
 // ============================================================
 // ------------------------------------------------------------
-//  乘法: <=32 limb 用 schoolbook(mulRaw)，>32 limb 用 Karatsuba(gjmul)
-//  更大规模由大数模块(gjntt::nttWins)判断 NTT 是否更省，决定走 NTT(gjntt)
+//  Multiplication: <=32 limbs uses schoolbook (mulRaw), >32 limbs uses Karatsuba (gjmul)
+//  Larger sizes are judged by gjntt::nttWins whether NTT is cheaper, then use NTT (gjntt)
 // ------------------------------------------------------------
 // ------------------------------------------------------------
-//  手写 x86-64 汇编内核 (Win64 ABI, mulx + adcx + adox)
-//  需要 BMI2 + ADX (i5-12600KF 等 Haswell 之后 CPU 支持)
+//  Hand-written x86-64 assembly kernels (Win64 ABI, mulx + adcx + adox)
+//  Requires BMI2 + ADX (supported on Haswell and later, e.g. i5-12600KF)
 // ------------------------------------------------------------
 #if GJ_WIN64_GNU_ASM
 extern "C" u64 myriad_addmul1u(u64 *r, const u64 *a, size_t n, u64 b);
@@ -6145,11 +6145,11 @@ __asm__(
 ".long .Lmb_tc7-.Lmb_tab\n"
 ".att_syntax prefix\n");
 #endif
-// 加法汇编内核: r[0..n) = a[0..n) + b[0..n) + cin，返回进位 (0/1)
+// Add assembly kernel: r[0..n) = a[0..n) + b[0..n) + cin, returns carry (0/1)
 // Win64: rcx=r, rdx=a, r8=b, r9=n, [rsp+40]=cin
 extern "C" u64 myriad_add_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 cin);
 extern "C" u64 myriad_add_n(u64 *r, const u64 *a, const u64 *b, size_t n);
-// 减法汇编内核: r[0..n) = a[0..n) - b[0..n) - bin，返回借位 (0/1)
+// Sub assembly kernel: r[0..n) = a[0..n) - b[0..n) - bin, returns borrow (0/1)
 extern "C" u64 myriad_sub_nc(u64 *r, const u64 *a, const u64 *b, size_t n, u64 bin);
 extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 
@@ -6157,7 +6157,7 @@ extern "C" u64 myriad_sub_n(u64 *r, const u64 *a, const u64 *b, size_t n);
 __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
-// 四个操作数自动展开成 8 limb/块，避免 call；lea/dec/jnz 不破坏 CF。
+// Auto-unroll four operands into 8 limbs/block to avoid call; lea/dec/jnz do not clobber CF.
 ".weak myriad_add_nc\n""myriad_add_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_add_nc_norem\n""test r9, r9\n""jz .Lmyriad_add_nc_remonly\n""bt r10, 0\n"".Lmyriad_add_nc_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_nc_rem\n""jmp .Lmyriad_add_nc_grp\n"".Lmyriad_add_nc_remonly:\n""bt r10, 0\n"".Lmyriad_add_nc_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_nc_rem2\n""jmp .Lmyriad_add_nc_done\n"".Lmyriad_add_nc_norem:\n""test r9, r9\n""jz .Lmyriad_add_nc_zero\n""bt r10, 0\n"".Lmyriad_add_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_add_nc_grp\n""jmp .Lmyriad_add_nc_done\n"".Lmyriad_add_nc_zero:\n""bt r10, 0\n"".Lmyriad_add_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_add_n\n""myriad_add_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_add_n_norem\n""test r9, r9\n""jz .Lmyriad_add_n_remonly\n""bt r10, 0\n"".Lmyriad_add_n_rem:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_n_rem\n""jmp .Lmyriad_add_n_grp\n"".Lmyriad_add_n_remonly:\n""bt r10, 0\n"".Lmyriad_add_n_rem2:\n""mov rax, qword ptr [rdx]\n""adc rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_add_n_rem2\n""jmp .Lmyriad_add_n_done\n"".Lmyriad_add_n_norem:\n""test r9, r9\n""jz .Lmyriad_add_n_zero\n""bt r10, 0\n"".Lmyriad_add_n_grp:\n""mov rax, qword ptr [rdx+0]\n""adc rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""adc rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""adc rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""adc rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""adc rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""adc rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""adc rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""adc rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_add_n_grp\n""jmp .Lmyriad_add_n_done\n"".Lmyriad_add_n_zero:\n""bt r10, 0\n"".Lmyriad_add_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_sub_nc\n""myriad_sub_nc:\n""mov r10, qword ptr [rsp+40]\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_sub_nc_norem\n""test r9, r9\n""jz .Lmyriad_sub_nc_remonly\n""bt r10, 0\n"".Lmyriad_sub_nc_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_nc_rem\n""jmp .Lmyriad_sub_nc_grp\n"".Lmyriad_sub_nc_remonly:\n""bt r10, 0\n"".Lmyriad_sub_nc_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_nc_rem2\n""jmp .Lmyriad_sub_nc_done\n"".Lmyriad_sub_nc_norem:\n""test r9, r9\n""jz .Lmyriad_sub_nc_zero\n""bt r10, 0\n"".Lmyriad_sub_nc_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_sub_nc_grp\n""jmp .Lmyriad_sub_nc_done\n"".Lmyriad_sub_nc_zero:\n""bt r10, 0\n"".Lmyriad_sub_nc_done:\n""setc al\n""movzx eax, al\n""ret\n"".weak myriad_sub_n\n""myriad_sub_n:\n""xor r10d, r10d\n""mov r11, r9\n""and r11d, 7\n""shr r9, 3\n""test r11, r11\n""jz .Lmyriad_sub_n_norem\n""test r9, r9\n""jz .Lmyriad_sub_n_remonly\n""bt r10, 0\n"".Lmyriad_sub_n_rem:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_n_rem\n""jmp .Lmyriad_sub_n_grp\n"".Lmyriad_sub_n_remonly:\n""bt r10, 0\n"".Lmyriad_sub_n_rem2:\n""mov rax, qword ptr [rdx]\n""sbb rax, qword ptr [r8]\n""mov qword ptr [rcx], rax\n""lea rdx, [rdx+8]\n""lea r8, [r8+8]\n""lea rcx, [rcx+8]\n""dec r11\n""jnz .Lmyriad_sub_n_rem2\n""jmp .Lmyriad_sub_n_done\n"".Lmyriad_sub_n_norem:\n""test r9, r9\n""jz .Lmyriad_sub_n_zero\n""bt r10, 0\n"".Lmyriad_sub_n_grp:\n""mov rax, qword ptr [rdx+0]\n""sbb rax, qword ptr [r8+0]\n""mov qword ptr [rcx+0], rax\n""mov rax, qword ptr [rdx+8]\n""sbb rax, qword ptr [r8+8]\n""mov qword ptr [rcx+8], rax\n""mov rax, qword ptr [rdx+16]\n""sbb rax, qword ptr [r8+16]\n""mov qword ptr [rcx+16], rax\n""mov rax, qword ptr [rdx+24]\n""sbb rax, qword ptr [r8+24]\n""mov qword ptr [rcx+24], rax\n""mov rax, qword ptr [rdx+32]\n""sbb rax, qword ptr [r8+32]\n""mov qword ptr [rcx+32], rax\n""mov rax, qword ptr [rdx+40]\n""sbb rax, qword ptr [r8+40]\n""mov qword ptr [rcx+40], rax\n""mov rax, qword ptr [rdx+48]\n""sbb rax, qword ptr [r8+48]\n""mov qword ptr [rcx+48], rax\n""mov rax, qword ptr [rdx+56]\n""sbb rax, qword ptr [r8+56]\n""mov qword ptr [rcx+56], rax\n""lea rdx, [rdx+64]\n""lea r8, [r8+64]\n""lea rcx, [rcx+64]\n""dec r9\n""jnz .Lmyriad_sub_n_grp\n""jmp .Lmyriad_sub_n_done\n"".Lmyriad_sub_n_zero:\n""bt r10, 0\n"".Lmyriad_sub_n_done:\n""setc al\n""movzx eax, al\n""ret\n"".att_syntax prefix\n");
 #endif
 #if GJ_WIN64_GNU_ASM
@@ -6276,7 +6276,7 @@ __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
 // u64 myriad_submul1u(u64 *un, const u64 *v, size_t n, u64 q)
-// Win64: rcx=un, rdx=v, r8=n, r9=q; un[0..n+1) -= q*v[0..n)，返回最终借位
+// Win64: rcx=un, rdx=v, r8=n, r9=q; un[0..n+1) -= q*v[0..n), returns final borrow
 ".weak gjasm_submul1u\n""gjasm_submul1u:\n"
 "push rbx\n""push rsi\n""push rdi\n"
 "mov rdi, rcx\n""mov r10, rdx\n""mov rdx, r9\n""mov rcx, r8\n"
@@ -6351,7 +6351,7 @@ __asm__(
 ".text\n"
 ".intel_syntax noprefix\n"
 // u64 myriad_submul_ret(u64 *un, const u64 *v, size_t n, u64 q)
-// un[0..n) -= q*v[0..n)，并相应把 un[n] 减去借位/高位（返回 un[n]）
+// un[0..n) -= q*v[0..n), and subtract borrow/high part from un[n] accordingly (returns un[n])
 ".weak gjasm_submul_ret\n"
 "gjasm_submul_ret:\n"
 "push rbx\n"

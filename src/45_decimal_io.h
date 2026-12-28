@@ -1,17 +1,17 @@
 // ============================================================
-// src/45_decimal_io.h — 分治十进制输出 toDec（gjdec）
+// src/45_decimal_io.h - divide-and-conquer decimal output toDec (gjdec)
 // ============================================================
 // ------------------------------------------------------------
-//  toDec: 分治十进制转换 (base 10^18 块, 递归分治展开)
-//    P[k] = (10^18)^(2^k), 静态缓存; x = q*P[k-1] + r 递归展开
-//    小规模直接调用 divmodSmall。
+//  toDec: divide-and-conquer decimal conversion (base 10^18 chunks, recursive expansion)
+//    P[k] = (10^18)^(2^k), static cache; x = q*P[k-1] + r recursively expanded
+//    Small sizes call divmodSmall directly.
 // ------------------------------------------------------------
 namespace gjdec {
 const u64 DECCH = 10000000000000000000ULL;
 
 struct PowCache {
     std::mutex mu;
-    std::deque<BigInt> v;                 // deque: push_back 不会使已存元素引用失效
+        std::deque<BigInt> v;                 // deque: push_back does not invalidate references to stored elements
     PowCache() { v.push_back(BigInt(DECCH)); }
 };
 inline const BigInt &pow18(int k) {
@@ -23,7 +23,7 @@ inline const BigInt &pow18(int k) {
     }
     return c.v[k];
 }
-// 预计算 10^19 幂次基表 (用于按块构造)
+// Precomputed powers of 10^19 base table (for block construction)
 struct PowChunkCache {
     std::mutex mu;
     std::deque<std::pair<size_t, BigInt> > v;
@@ -51,7 +51,7 @@ inline const BigInt &powChunks(size_t n) {
     return tmp;
 }
 inline void decRunPair(const std::function<void(int)> &f);
-// 递归缓存: ch 为 2^k 个 19 位块 (块高位在前, 最低块索引 0)
+// Recursive cache: ch has 2^k 19-digit chunks (high chunk first, lowest chunk index 0)
 inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     if (k <= ::myriad::tuning::parseLeaf()) {
         BigInt r;
@@ -86,9 +86,9 @@ inline BigInt parseRecArr(const u64 *ch, int k, bool allowPar) {
     hi.addAbsInPlace(lo);
     return hi;
 }
-// 最多只有一个常驻工作线程，另有一个线程，避免频繁创建销毁带来冲突和开销
+// At most one persistent worker thread plus one helper thread to avoid create/destroy overhead
 inline uint64_t decPickWorkerMask() {
-#ifdef _WIN32
+#if defined(_WIN32) && defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0601)
     DWORD cur = GetCurrentProcessorNumber();
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
@@ -115,6 +115,25 @@ inline uint64_t decPickWorkerMask() {
                 p += e->Size;
             }
             if (bestMask) return bestMask;
+        }
+    }
+#elif defined(_WIN32) && defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0501)
+        // _WIN32_WINNT < 0x0601: no Ex API and no EfficiencyClass;
+        // fall back to legacy GetLogicalProcessorInformation, pick a core mask not containing current CPU.
+    DWORD cur = GetCurrentProcessorNumber();
+    DWORD len = 0;
+    GetLogicalProcessorInformation(nullptr, &len);
+    if (len) {
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buf(
+            len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) + 1);
+        if (GetLogicalProcessorInformation(buf.data(), &len)) {
+            size_t n = len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+            uint64_t curBit = (cur < 64) ? (1ULL << cur) : 0;
+            for (size_t i = 0; i < n; i++) {
+                if (buf[i].Relationship != RelationProcessorCore) continue;
+                uint64_t m = (uint64_t)buf[i].ProcessorMask;
+                if (m && (curBit == 0 || (m & curBit) == 0)) return m;
+            }
         }
     }
 #endif
@@ -281,7 +300,7 @@ inline std::string BigInt::toDec() const {
         }
         if (parts.empty()) parts.push_back(0);
     } else {
-        size_t digits = (bits * 30103ULL) / 100000ULL + 1;   // 十进制位数的上界
+                size_t digits = (bits * 30103ULL) / 100000ULL + 1;   // upper bound on decimal digit count
         size_t chunks = (digits + 18) / 19;
         parts.reserve(chunks);
         BigInt mag; mag.d = d; mag.neg = false;
