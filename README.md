@@ -76,6 +76,16 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 
 2026-12-28 合并本轮修复后的 main 再次全量回归（Windows x64，Zig/clang 22，日志 `tests/logs/merged_main_full_tests_20261228.log`）：`test_regressions` 9、`test_profiles`、`test_fuzz_regressions` 24、`test_bigfloat_review` 1724、`test_fuzz_regressions_b` 289 与上表各项、`test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全部 `rc=0`，`ALL_OK=True`；`test_neon_arm64` 在 x86 上按预期 skip（ARM64 真机由 CI runner 实跑）。
 
+2026-12-28 新增自包含 24H 测试套件 [`tests/test_24h.cpp`](tests/test_24h.cpp)（不依赖 GMP/CUDA；先跑定向边界用例，再进入长时随机不变量/自校验循环；默认 24h，支持命令行/环境变量缩短及中断打印统计）。运行命令：
+
+```powershell
+g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
+.\test_24h --hours 24
+.\test_24h --seconds 2 --seed 0x24c0ffee20261228
+```
+
+（Windows 下可执行文件为 `test_24h.exe`。）本机只做单进程轻量 smoke：`--seconds 2` 输出 `RESULT=PASS`、checks=23758、fail=0、iterations=901、elapsed_s=2.002；未在本机启动 24h 实跑。旧通用 soak `tests/soak_24h.cpp` 保留。
+
 ## 性能数据（摘要）
 
 **以下数据均为本机测出**，环境为 Intel i5-12600KF（Windows x64，g++ 16.2.0，GMP 6.2.1）或 NVIDIA GeForce RTX 5060 8GB（sm_120，CUDA 13.4，MSVC 14.44）。完整表格、口径和原始日志见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) 与 [`benchmarks/results/`](benchmarks/results/)。
@@ -149,7 +159,7 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 | `myriad_cuda.cu` | 可选的 CUDA 乘法后端（`extern "C"` 接口），默认不编译、不启用；含设备能力探测（`myriad_cuda_caps`）。 |
 | `docs/API.md` | 主要类型、函数、宏开关与异常行为说明。 |
 | `docs/BENCHMARKS.md` | 全部最新本机基准数据、口径、原始数据路径与未达标项。 |
-| `tests/`、`tests/logs/` | 功能/对拍/分派与 GPU 选择器测试源码及最近一次运行日志（含 `test_dispatch.cpp`、`test_profiles.cpp`、`gpu_selector_test.cpp`、`gpu_stress.cpp`、`gpu_transition_test.cpp`、`test_regressions.cpp`、`test_fuzz_regressions.cpp`、`test_fuzz_regressions_b.cpp`、`test_bigfloat_review.cpp`、`test_neon_arm64.cpp`、`soak_24h.cpp`）。 |
+| `tests/`、`tests/logs/` | 功能/对拍/分派与 GPU 选择器测试源码及最近一次运行日志（含 `test_dispatch.cpp`、`test_profiles.cpp`、`gpu_selector_test.cpp`、`gpu_stress.cpp`、`gpu_transition_test.cpp`、`test_regressions.cpp`、`test_fuzz_regressions.cpp`、`test_fuzz_regressions_b.cpp`、`test_bigfloat_review.cpp`、`test_neon_arm64.cpp`、`soak_24h.cpp`、`test_24h.cpp`）。 |
 | `benchmarks/`、`benchmarks/results/` | 基准源码、原始日志与整理后的 CSV。 |
 | `examples/quickstart.cpp` | 展示 `BigInt` / `BigRat` / `BigFloat` 的最小示例。 |
 | 归档原型（不在本分支） | 11 个早期独立原型与实验模块（汇编、HAL、并行、平台适配、IR/ISA/JIT、生成器、硬件模型、DSL 等）已从主分支移除；其冻结快照仅保留在本地 `archive/prototypes` 分支（尚未推送公开远端，公开仓库不存在该分支）。本分支不再包含这些目录，也未逐项重新验证这些目录中的测试。 |
@@ -165,7 +175,7 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 - 运行期自适应目前限于：x86-64 指令集选择、单线程自动关闭并行分派、线程池上限跟随硬件并发，以及集中阈值/环境变量覆盖；没有自动基准搜索。ARM64 已有 NEON 加/减/xor/移位内核（add/sub 微基准约 1.15×/1.44×，xor/移位基本持平），NEON 乘法核未实现，其余运算仍走标量 C++ 路径。
 - 其他 GPU 厂商/型号未实测；CUDA 后端只覆盖 NVIDIA（后端抽象里 AMD/Intel/Apple 仅为占位枚举、未实现，选择器对非 NVIDIA CUDA 一律回退 CPU），自动分流门限默认值来自 RTX 5060 上的经验值，其他卡建议用 `MYRIAD_CUDA_MIN_LIMBS` 等环境变量实测调优；`MulBatch` 目前按首批操作数估算计划。
 - GMP 对照基线未达样本目标：冻结基线每项仅 39–46 个合格样本（目标 ≥300）；2026-12-27 晚补采 pilot（30 轮）仅 12/30 达 `cpu_frac ≥ 0.97`，未追加样本（`benchmarks/results/gmp_baseline/ADDENDUM_20261227.md`）。2026-12-28 用当前头补跑 300 轮 × 23 项（6,900 样本，`VERIFY 23 OK / 0 FAIL`），但冻结规则下每项**接受样本 0**（233 轮被 `cpu_frac` 剔除、67 轮因哨兵阈值被剔除，绑核 12 疑似 E 核）；仅得到未过冻结过滤的描述性 raw 中位：`pow_3e300k` 约 655×，`parseDec`/`toDec`/`toBase36`/`parseBase36`/`sqrt`/`divmod` 约 4.5–7.3× 需优先复核（详见 `docs/BENCHMARKS.md` 第 10 节与 `benchmarks/results/gmp_baseline_300/`）。所有“本机测出”的对比数字只代表当前机器与当前环境下的观测值，不代表普遍结论。
-- 长时间差分 soak（24h 对压）本地未完成：历史上云主机留存 12 份旧 soak 日志均无 `SOAK_END`（死亡点集中在多线程阶段 626.9–765.5 s，根因未唯一确定）；按用户要求本地已停止重复启动并由用户云主机执行 24h soak，**本仓库没有 24h 通过记录**。CI 仅覆盖 ASan+UBSan，无 TSan（BigFloat 并发读修复用 8 线程压测验收）；MSVC 原生、macOS 原生、32 位、大端、RVV 未实测；ARM64 仅有 NEON 微基准，无完整性能基准。AVX-512：本机 i5-12600KF 无 AVX-512，云主机实测为 AMD EPYC 7Y83（Zen3，无 AVX-512 flags），故 AVX-512 仍只编译未真机执行；CPU 分档机制 `MYRIAD_PROFILE=auto|legacy|avx512|generic` 已合入 main（`avx512`/`generic` 档当前继承 legacy 数值并标未实测）。
+- 长时间差分 soak（24h 对压）本地未完成：历史上云主机留存 12 份旧 soak 日志均无 `SOAK_END`（死亡点集中在多线程阶段 626.9–765.5 s，根因未唯一确定）；按用户要求本地已停止重复启动并由用户云主机执行 24h soak，**本仓库没有 24h 通过记录**。 新增的 `tests/test_24h.cpp` 提供边界定向 + 随机不变量 24H 套件（本机仅完成 `--seconds 2` smoke，未做 24h 实跑）。CI 仅覆盖 ASan+UBSan，无 TSan（BigFloat 并发读修复用 8 线程压测验收）；MSVC 原生、macOS 原生、32 位、大端、RVV 未实测；ARM64 仅有 NEON 微基准，无完整性能基准。AVX-512：本机 i5-12600KF 无 AVX-512，云主机实测为 AMD EPYC 7Y83（Zen3，无 AVX-512 flags），故 AVX-512 仍只编译未真机执行；CPU 分档机制 `MYRIAD_PROFILE=auto|legacy|avx512|generic` 已合入 main（`avx512`/`generic` 档当前继承 legacy 数值并标未实测）。
 
 ## 许可证
 
