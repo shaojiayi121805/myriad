@@ -41,7 +41,30 @@ static void checkPowMod(const char *name, const std::string &baseDec,
     check(cmp(got, want) == 0, name);
 }
 
+// BUG H（FFT 大整数平方静默错误）：18-bit 分块在极大操作数上把近零抵消系数
+// 推过舍入边界。全 1 平方 (2^(64n)-1)^2 = 2^(128n) - 2^(64n+1) + 1，参考值由
+// 移位直接构造，不依赖 GMP。2301/2302 对应云 fuzz 原始复现尺寸；1833/1834 为
+// 裸 FFT 复现点（该尺寸区间调度走 FFT 路径）。
+static void checkFftSquareOnes(size_t n) {
+    BigInt one(1ULL);
+    BigInt T = shlBits(one, 64 * n);          // 2^(64n)
+    BigInt a = sub(T, one);                   // 2^(64n)-1
+    BigInt H = shlBits(one, 128 * n);         // 2^(128n)
+    BigInt D = shlBits(BigInt(2ULL), 64 * n); // 2^(64n+1)
+    BigInt want = add(sub(H, D), one);        // 2^(128n) - 2^(64n+1) + 1
+    BigInt got = mul(a, a);
+    char nm[96];
+    std::snprintf(nm, sizeof(nm), "large square all-ones n=%zu", n);
+    check(cmp(got, want) == 0, nm);
+}
+
 int main() {
+    // ---- BUG H: 大整数平方全 1 用例（2301/2302 云 fuzz 复现，1833/1834 FFT 区间）----
+    checkFftSquareOnes(1833);
+    checkFftSquareOnes(1834);
+    checkFftSquareOnes(2301);
+    checkFftSquareOnes(2302);
+
     // ---- 1) powMod 栈上窗口表（模数 2047 位，n=32，落在 n<=32 热路径）----
     BigInt m(1ULL);
     m.shlBitsInPlace(2047);

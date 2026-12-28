@@ -1,0 +1,62 @@
+OK   [mul] camp_mul_11743.txt limbs=1813 gotHex=29009 wantHex=29009
+OK   [sqr] camp_mul_118800.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [mul] camp_mul_1239.txt limbs=2675 gotHex=42801 wantHex=42801
+OK   [mul] camp_mul_13673.txt limbs=2314 gotHex=37025 wantHex=37025
+OK   [mul] camp_mul_13978.txt limbs=1918 gotHex=30688 wantHex=30688
+OK   [sqr] camp_mul_153098.txt limbs=4602 gotHex=73632 wantHex=73632
+FAIL [sqr] camp_mul_164217.txt limbs=4604 gotHex=73664 wantHex=73664
+   diffLimb=2293 P.neg=0 W.neg=0 P.size=4604 W.size=4604
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [sqr] camp_mul_1675.txt limbs=4602 gotHex=73632 wantHex=73632
+FAIL [mul] camp_mul_1777.txt limbs=4606 gotHex=73693 wantHex=98304
+   diffLimb=4605 P.neg=0 W.neg=0 P.size=4606 W.size=6144
+   P.head=0001000000000000 0000000000000000 0000000000000000 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+FAIL [sqr] camp_mul_19941.txt limbs=2301 gotHex=36810 wantHex=73600
+   diffLimb=2300 P.neg=0 W.neg=0 P.size=2301 W.size=4600
+   P.head=000000ffffc00000 0000000000000000 0000000000000000 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [sqr] camp_mul_2121.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [sqr] camp_mul_227568.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [sqr] camp_mul_228136.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [mul] camp_mul_2375.txt limbs=5632 gotHex=90113 wantHex=90113
+OK   [mul] camp_mul_2428.txt limbs=6729 gotHex=107664 wantHex=107664
+OK   [sqr] camp_mul_24959.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [sqr] camp_mul_24972.txt limbs=4602 gotHex=73632 wantHex=73632
+OK   [mul] camp_mul_2900.txt limbs=2559 gotHex=40937 wantHex=40937
+OK   [sqr] camp_mul_29378.txt limbs=4602 gotHex=73632 wantHex=73632
+FAIL [mul] camp_mul_2971.txt limbs=4861 gotHex=77776 wantHex=77776
+   diffLimb=2300 P.neg=0 W.neg=0 P.size=4861 W.size=4861
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+FAIL [sqr] camp_mul_32651.txt limbs=4602 gotHex=73632 wantHex=73632
+   diffLimb=2300 P.neg=0 W.neg=0 P.size=4602 W.size=4602
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+FAIL [mul] camp_mul_3407.txt limbs=5675 gotHex=90800 wantHex=90800
+   diffLimb=4097 P.neg=0 W.neg=0 P.size=5675 W.size=5675
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [mul] camp_mul_3505.txt limbs=850 gotHex=13601 wantHex=13601
+OK   [mul] camp_mul_3759.txt limbs=1695 gotHex=27120 wantHex=27120
+FAIL [mul] camp_mul_3847.txt limbs=8193 gotHex=131088 wantHex=131088
+   diffLimb=8053 P.neg=0 W.neg=0 P.size=8193 W.size=8193
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [sqr] camp_mul_4120.txt limbs=4602 gotHex=73632 wantHex=73632
+FAIL [mul] camp_mul_5439.txt limbs=6145 gotHex=98320 wantHex=98320
+   diffLimb=4604 P.neg=0 W.neg=0 P.size=6145 W.size=6145
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+FAIL [mul] camp_mul_5560.txt limbs=4426 gotHex=70805 wantHex=89601
+   diffLimb=4425 P.neg=1 W.neg=1 P.size=4426 W.size=5600
+   P.head=0000000000001000 0000000000000000 0000000000000000 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [sqr] camp_mul_73274.txt limbs=4602 gotHex=73632 wantHex=73632
+FAIL [mul] camp_mul_8040.txt limbs=8191 gotHex=131057 wantHex=131057
+   diffLimb=6269 P.neg=1 W.neg=1 P.size=8191 W.size=8191
+   P.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+   W.head=ffffffffffffffff ffffffffffffffff ffffffffffffffff 
+OK   [sqr] camp_mul_80837.txt limbs=4602 gotHex=73632 wantHex=73632
+== total=31 ok=21 fail=10 ==

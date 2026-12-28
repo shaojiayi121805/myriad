@@ -1,0 +1,4 @@
+=== build verify_big ===
+=== run verify_big ===
+VERIFY_BIG|total=68|fail=0
+rc=0
