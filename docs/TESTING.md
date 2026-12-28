@@ -100,6 +100,8 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 
 2026-12-28 合并本轮修复后的 main 全量回归（Windows x64，Zig/clang 22，`-O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1`，日志 `tests/logs/merged_main_full_tests_20261228.log`）：`test_basic`/`test_bigtypes`/`test_regressions`/`test_profiles`/`test_fuzz_regressions`/`test_bigfloat_review`/`test_fuzz_regressions_b`/`gpu_selector_test`/`verify_small`/`verify_big`/`verify_fft`/`verify_radix`/`random_gmp_test` 与 `test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全部 `rc=0`，`ALL_OK=True`；`test_neon_arm64` 在 x86 上按预期 skip（ARM64 真机结果见上）。
 
+2026-12-28 云测剩余缺陷复核与修复（Windows x64 MinGW g++ 16.2.0，`-O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1`，日志 `tests/logs/merged_fix_ghcrash_tests_20261228.log`）：BUG H（18-bit FFT 分块在大操作数平方/乘积上的舍入错误）已修，改后 31 个原始 `mul` finding 全部通过，新增 `checkFftSquareOnes` 守卫；BUG G（Isqrt 完全平方数偏小）经复核根因即已合并的 Toom-3 `x=-1` 清零修复，新增 8 个云端用例与边界守卫；gcd `BZ arena overflow` CRASH 经复核已随 BUG D 的 `3*na` 容量修复解决，新增 `seed=1247389853 iter=1` 复刻守卫。合并后 `test_basic`（15）、`test_bigtypes`（95）、`test_regressions`（668）、`test_fuzz_regressions`（24）、`test_profiles`、`test_dispatch` 与 GMP 对拍 `test_fuzz_regressions_b`（292）、`verify_fft`（78）、`verify_small`（12）、`verify_big`（68）、`verify_radix`（840）、`test_bigfloat_review`（1724）、`random_gmp_test`（14328）全部 `rc=0`；`myriad.h --check` 一致。
+
 额外构建冒烟：
 
 - 默认并行构建（不加 `-DMYRIAD_DISABLE_PAR=1`）运行 `test_basic`：通过（15 checks）；`MYRIAD_THREADS=1` 下同样通过。

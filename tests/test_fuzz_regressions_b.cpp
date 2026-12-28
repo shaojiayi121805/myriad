@@ -303,7 +303,7 @@ static void bugG_randomSoak() {
     gmp_randclear(rs);
 }
 
-// ---------- BUG H: gcd 不平衡 A≫B 触发 BZ arena 溢出 ----------
+// ---------- CRASH: gcd 不平衡 A≫B 触发 BZ arena 溢出 ----------
 // 24h 云测 2026-12-28 20:24:00，mode=gcd seed=1247389853 campaign iter=1 稳定抛
 // "MYRIAD: BZ arena overflow" (rc=134)。该例 A=2049 limbs 交替 FF/00，B=23 limbs
 // 随机负数，gcd=3。下方按 fuzzer 的 Rng/genBig 流程确定性复刻该对；核心断言不依赖
@@ -370,8 +370,8 @@ static BigInt h_genBig(H_Rng &r, size_t n, int pat) {
     return x;
 }
 
-static void bugH_gcdArena() {
-    std::printf("== BUG H: gcd A>>B BZ arena (seed 1247389853 iter=1) ==\n");
+static void bugCrash_gcdArena() {
+    std::printf("== CRASH: gcd A>>B BZ arena (seed 1247389853 iter=1) ==\n");
     H_Rng r(1247389853ULL + 1 * H_GOLD);
     int roll = (int)r.below(100);
     size_t na, nb;
@@ -405,7 +405,7 @@ int main() {
     bugE_gcd();
     bugF_egcd();
     bugG_randomSoak();
-    bugH_gcdArena();
+    bugCrash_gcdArena();
     if (g_fails == 0) {
         std::printf("all fuzz-regression-B checks passed (%d checks)\n", g_checks);
         return 0;
