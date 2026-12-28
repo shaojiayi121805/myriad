@@ -1,0 +1,39 @@
+Myriad test_24h START seed=0x24c0ffee20261228 duration_s=2.000 progress_s=1.000 max_iters=0 boundary_target=0.350 threshold_target=0.150 strict_ratios=1
+CUDA_SKIP=not_requested (default CPU path; use --cuda or MYRIAD_24H_CUDA=1)
+PARALLEL_SKIP=not_requested (use --parallel or MYRIAD_24H_PARALLEL=1)
+BACKENDS_SKIP=not_requested (use --backends auto,scalar,sse2,avx1,avx2,avx512)
+DIRECTED begin
+DIRECTED done checks=1467 fail=0 elapsed_s=0.014
+============================================================
+RESULT=PASS
+checks=29680
+fail=0
+seed=0x24c0ffee20261228
+iterations=2130
+elapsed_s=2.003
+requested_s=2.000
+boundary_iters=746
+threshold_iters=320
+random_iters=1064
+boundary_ratio=0.350235
+boundary_target=0.350000
+threshold_ratio=0.150235
+threshold_target=0.150000
+ext_ops=0
+ext_fallbacks=0
+cuda_checks=0
+cuda_fail=0
+cuda_kernel_ops=0
+cuda_warp_tail_ops=0
+cuda_shared_boundary_ops=0
+cuda_capacity_boundaries=0
+cuda_batch_boundaries=0
+cuda_batch_ops=0
+cuda_fastpath_switches=0
+cuda_minlimb_boundaries=0
+cuda_selector_fallbacks=0
+parallel_checks=0
+parallel_fail=0
+backend_checks=0
+backend_fail=0
+============================================================

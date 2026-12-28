@@ -76,15 +76,17 @@ Myriad 不再把某一个 CPU 的实测阈值硬编码在调用点：
 
 2026-12-28 合并本轮修复后的 main 再次全量回归（Windows x64，Zig/clang 22，日志 `tests/logs/merged_main_full_tests_20261228.log`）：`test_regressions` 9、`test_profiles`、`test_fuzz_regressions` 24、`test_bigfloat_review` 1724、`test_fuzz_regressions_b` 289 与上表各项、`test_dispatch` 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512→回退 avx2/neon→回退 scalar）全部 `rc=0`，`ALL_OK=True`；`test_neon_arm64` 在 x86 上按预期 skip（ARM64 真机由 CI runner 实跑）。
 
-2026-12-28 新增自包含 24H 测试套件 [`tests/test_24h.cpp`](tests/test_24h.cpp)（不依赖 GMP/CUDA；先跑定向边界用例，再进入长时随机不变量/自校验循环；默认 24h，支持命令行/环境变量缩短及中断打印统计）。运行命令：
+2026-12-28 新增、2026-12-29 扩展自包含 24H 测试套件 [`tests/test_24h.cpp`](tests/test_24h.cpp)（纯 ASCII，不依赖 GMP；默认 CPU 路径不需要 CUDA）。默认运行 24 小时：先跑定向边界用例，再进入分层调度的主循环（默认边界/对抗输入 ≥35%、阈值/过渡带 ≥15%、其余随机；默认开启严格比例断言，实际比例低于目标即 FAIL，汇总打印各类计数与比例）。扩展路径必须显式 opt-in：`--cuda`（或 `MYRIAD_24H_CUDA=1`，仅在 `-DMYRIAD_ENABLE_CUDA=1` 且已链接 `myriad_cuda` 后端时运行）、`--parallel`（或 `MYRIAD_24H_PARALLEL=1`）、`--backends auto,scalar,sse2,avx1,avx2,avx512`（或 `MYRIAD_24H_BACKENDS=...`，按后端顺序起子进程检查 SIMD 内核）。默认不开启扩展时只打印 `CUDA_SKIP`/`PARALLEL_SKIP`/`BACKENDS_SKIP`，绝不初始化 GPU；显式 `--cuda` 且已编入 CUDA 但实际 GPU kernel 执行次数为 0 时判 FAIL，设备不可用也判 FAIL，不静默跳过。CUDA 扩展在主循环每轮按阶段调度 GPU 运算并立即与 CPU 基准逐 limb 比对，覆盖 warp 尾巴/奇数块、shared memory 边界、NTT `maxNttLog±1`/容量回退、batch 上限与尾块、fastpath↔fallback 切换、`MYRIAD_CUDA_MIN_LIMBS` 边界；独立计数见汇总 `cuda_checks/cuda_fail/ext_ops/ext_fallbacks/...`。本仓库没有 JIT 实现，测试不伪造或声称运行 JIT。运行命令：
 
 ```powershell
 g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
 .\test_24h --hours 24
 .\test_24h --seconds 2 --seed 0x24c0ffee20261228
+# 可选扩展（仅用户明确要求且机器空闲时手动运行；默认 24H 不自动跑 CUDA）：
+.\test_24h --hours 24 --cuda --parallel --backends auto,scalar,sse2,avx1,avx2,avx512
 ```
 
-（Windows 下可执行文件为 `test_24h.exe`。）本机只做单进程轻量 smoke：`--seconds 2` 输出 `RESULT=PASS`、checks=23758、fail=0、iterations=901、elapsed_s=2.002；未在本机启动 24h 实跑。旧通用 soak `tests/soak_24h.cpp` 保留。
+（Windows 下可执行文件为 `test_24h.exe`。）本机只做单进程轻量 CPU smoke：`--seconds 2` 输出 `RESULT=PASS`、checks=29680、fail=0、iterations=2130、elapsed_s=2.003，`boundary_ratio=0.350235`、`threshold_ratio=0.150235`（日志 `tests/logs/test_24h_smoke_20261229_extensions.log`）；未在本机启动 24h 实跑、未实际运行 CUDA/并行扩展测试（仅单进程语法检查 CUDA 条件编译路径）。旧通用 soak `tests/soak_24h.cpp` 保留。
 
 ## 性能数据（摘要）
 

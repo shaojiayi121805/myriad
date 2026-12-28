@@ -2,29 +2,54 @@
 //
 // This file is ASCII-only and has no GMP / CUDA dependency: it compiles and
 // runs with any supported Myriad configuration. By default it runs for 24
-// hours: first a fixed set of directed boundary cases, then a long random
-// invariant/differential loop. At the requested deadline (or on Ctrl+C /
-// SIGTERM, or --max-iters) it prints a summary and exits.
+// hours: first a fixed set of directed boundary cases, then a long stratified
+// random/invariant/differential loop (boundary >=35%, threshold/transition
+// >=15%, remaining random; ratios are counted and strict-checked by default).
+// At the requested deadline (or on Ctrl+C / SIGTERM, or --max-iters) it
+// prints a summary and exits.
 //
-// Build (C++11, single translation unit):
+// Extensions are strictly opt-in and never auto-initialize the GPU:
+//   --cuda             run the CUDA path in the main loop when compiled with
+//                      -DMYRIAD_ENABLE_CUDA=1 and link myriad_cuda backend;
+//                      without that compile flag it prints CUDA_SKIP and
+//                      continues. With CUDA compiled but no usable device it
+//                      fails (explicit request never silently skips).
+//   --parallel         run parallel worker-pool extension in the main loop
+//                      (requires a build without -DMYRIAD_DISABLE_PAR=1).
+//   --backends LIST    run per-backend SIMD dispatch checks as sequential
+//                      child processes: auto,scalar,sse2,avx1,avx2,avx512
+//   Env equivalents: MYRIAD_24H_CUDA=1, MYRIAD_24H_PARALLEL=1,
+//                    MYRIAD_24H_BACKENDS=...
+//
+// Build (C++11, single translation unit; CPU lightweight smoke):
 //   g++ -O2 -std=c++11 -I . tests/test_24h.cpp -o test_24h
 //   g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_24h.cpp -o test_24h
+// Optional CUDA build (manual, only when explicitly requested and machine idle):
+//   g++ -O2 -std=c++11 -DMYRIAD_ENABLE_CUDA=1 -I . tests/test_24h.cpp myriad_cuda.obj -o test_24h
+//   (or link the CUDA shared library/DLL; see docs/TESTING.md)
 //
 // Usage:
-//   test_24h                          # run 24 hours
+//   test_24h                          # run 24 hours, CPU-only default
 //   test_24h --hours 24
 //   test_24h --minutes 10
 //   test_24h --seconds 2              # smoke / short run
 //   test_24h --seconds 2 --seed 0x1234
-//   test_24h --progress-sec 5
-//   test_24h --max-iters 10
+//   test_24h --boundary-ratio 0.35 --threshold-ratio 0.15
+//   test_24h --cuda --parallel --backends auto,scalar,sse2,avx1,avx2,avx512
+//   test_24h --no-strict-ratios       # diagnostic short run only
 //   test_24h --help
 //
 // Environment variables (CLI overrides them):
 //   MYRIAD_24H_HOURS, MYRIAD_24H_MINUTES, MYRIAD_24H_SECONDS
 //   MYRIAD_24H_SEED, MYRIAD_24H_PROGRESS_SEC, MYRIAD_24H_MAX_ITERS
+//   MYRIAD_24H_BOUNDARY_RATIO, MYRIAD_24H_THRESHOLD_RATIO
+//   MYRIAD_24H_CUDA, MYRIAD_24H_PARALLEL, MYRIAD_24H_BACKENDS
 //
 // Exit codes: 0 = PASS, 1 = FAIL, 2 = bad arguments, 130 = interrupted.
+//
+// NOTE: There is no JIT implementation in this Myriad repository. This test
+// does not claim or emulate JIT results; extension entry points are kept
+// separate so another repository's JIT can be wired in explicitly.
 
 #include "myriad.h"
 
@@ -50,6 +75,28 @@ long long g_checks = 0;
 long long g_fails = 0;
 long long g_iter = 0;
 
+// Extension / stratified coverage counters (printed in the final summary).
+long long g_ext_ops = 0;
+long long g_ext_fallbacks = 0;
+long long g_cuda_checks = 0;
+long long g_cuda_fails = 0;
+long long g_cuda_kernel_ops = 0;
+long long g_cuda_warp_tail_ops = 0;
+long long g_cuda_shared_boundary_ops = 0;
+long long g_cuda_capacity_boundaries = 0;
+long long g_cuda_batch_boundaries = 0;
+long long g_cuda_batch_ops = 0;
+long long g_cuda_fastpath_switches = 0;
+long long g_cuda_minlimb_boundaries = 0;
+long long g_cuda_selector_fallbacks = 0;
+long long g_parallel_checks = 0;
+long long g_parallel_fails = 0;
+long long g_backend_checks = 0;
+long long g_backend_fails = 0;
+long long g_cat_boundary = 0;
+long long g_cat_threshold = 0;
+long long g_cat_random = 0;
+
 void onSignal(int) { g_stop = 1; }
 
 double now_s() {
@@ -73,6 +120,40 @@ template <class F>
 bool chk(bool ok, const char *label, F detail) {
     ++g_checks;
     if (!ok) failReport(label, detail());
+    return ok;
+}
+
+bool chkCuda(bool ok, const char *label) {
+    ++g_checks; ++g_cuda_checks;
+    if (!ok) { ++g_cuda_fails; failReport(label, ""); }
+    return ok;
+}
+template <class F>
+bool chkCuda(bool ok, const char *label, F detail) {
+    ++g_checks; ++g_cuda_checks;
+    if (!ok) { ++g_cuda_fails; failReport(label, detail()); }
+    return ok;
+}
+bool chkParallel(bool ok, const char *label) {
+    ++g_checks; ++g_parallel_checks;
+    if (!ok) { ++g_parallel_fails; failReport(label, ""); }
+    return ok;
+}
+template <class F>
+bool chkParallel(bool ok, const char *label, F detail) {
+    ++g_checks; ++g_parallel_checks;
+    if (!ok) { ++g_parallel_fails; failReport(label, detail()); }
+    return ok;
+}
+bool chkBackend(bool ok, const char *label) {
+    ++g_checks; ++g_backend_checks;
+    if (!ok) { ++g_backend_fails; failReport(label, ""); }
+    return ok;
+}
+template <class F>
+bool chkBackend(bool ok, const char *label, F detail) {
+    ++g_checks; ++g_backend_checks;
+    if (!ok) { ++g_backend_fails; failReport(label, detail()); }
     return ok;
 }
 
@@ -926,18 +1007,1257 @@ bool randomIteration(std::mt19937_64 &rng, long long iter) {
 }
 
 // ---------------------------------------------------------------------------
+// Extension support (strictly opt-in): CUDA, parallel/SIMD, stratified quotas
+// ---------------------------------------------------------------------------
+
+bool g_cuda_runtime_active = false;
+
+std::string hexU64(u64 x);
+
+bool chkCudaEqBig(const char *label, const BigInt &got, const BigInt &want,
+                  const std::string &ctx) {
+    return chkCuda(got == want, label, [&]() -> std::string {
+        std::string s = ctx + " got{" + brief(got) + "} want{" + brief(want) + "}";
+        s += " got_neg=" + std::to_string(got.isNeg() ? 1 : 0);
+        s += " want_neg=" + std::to_string(want.isNeg() ? 1 : 0);
+        size_t n = got.d.size() < want.d.size() ? got.d.size() : want.d.size();
+        for (size_t i = 0; i < n; ++i) {
+            if (got.d[i] != want.d[i]) {
+                s += " first_diff_limb=" + std::to_string((unsigned long long)i);
+                s += " got_limb=0x" + hexU64(got.d[i]);
+                s += " want_limb=0x" + hexU64(want.d[i]);
+                break;
+            }
+        }
+        return s;
+    });
+}
+
+std::string hexU64(u64 x) {
+    static const char *dig = "0123456789abcdef";
+    char buf[17];
+    for (int i = 15; i >= 0; --i) { buf[i] = dig[x & 15ULL]; x >>= 4; }
+    buf[16] = 0;
+    return std::string(buf);
+}
+
+size_t nextPow2Size(size_t x) {
+    size_t n = 1;
+    while (n < x) n <<= 1;
+    return n;
+}
+
+size_t cudaTransformLen(size_t na, size_t nb) {
+    size_t needw = 2 * (na + nb) - 1;
+    size_t n = 1;
+    while (n < needw) n <<= 1;
+    return n;
+}
+
+size_t cudaAtTransformN() {
+    size_t m = ::myriad::tuning::cudaMinLimbs();
+    if (m < 4) m = 4;
+    return nextPow2Size(m);
+}
+
+GpuCaps cudaMockCaps(int maxNttLog, int fastPathOk, int usable) {
+    GpuCaps c;
+    c.vendor = GpuVendor::VendorNvidiaCuda;
+    c.name = "mock-NVIDIA";
+    c.ccMajor = 12; c.ccMinor = 0;
+    c.smCount = 30; c.warpSize = 32; c.integrated = 0;
+    c.totalGlobalMemMB = 8123;
+    c.sharedMemPerBlock = 16384;
+    c.sharedMemPerBlockOptin = 16384;
+    c.coopLaunch = fastPathOk;
+    c.maxThreadsPerSM = 1536;
+    c.maxNttLog = maxNttLog;
+    c.fastPathOk = fastPathOk;
+    c.usable = usable;
+    return c;
+}
+
+#if MYRIAD_ENABLE_CUDA
+bool rawGpuCompare(const char *label, const BigInt &a, const BigInt &b,
+                   bool square, bool direct, bool countWarpTail,
+                   const std::string &ctx) {
+    int la = (int)a.d.size(), lb = (int)b.d.size();
+    if (la <= 0 || lb <= 0) {
+        ++g_ext_ops; ++g_ext_fallbacks;
+        return chkCuda(false, label);
+    }
+    std::vector<u64> out((size_t)la + (size_t)lb + 4, 0);
+    int outLen = 0;
+    int rc = direct
+        ? myriad_cuda_mul_direct(a.d.data(), la, b.d.data(), lb, out.data(), &outLen, square ? 1 : 0)
+        : myriad_cuda_mul(a.d.data(), la, b.d.data(), lb, out.data(), &outLen, square ? 1 : 0);
+    ++g_ext_ops;
+    if (rc != 0 || outLen < 0 || outLen > la + lb) {
+        ++g_ext_fallbacks;
+        return chkCuda(false, label, [&]() -> std::string {
+            return ctx + " rc=" + std::to_string(rc) +
+                   " outLen=" + std::to_string(outLen) +
+                   " la=" + std::to_string(la) + " lb=" + std::to_string(lb) +
+                   " scope=" + (direct ? "direct" : "auto");
+        });
+    }
+    BigInt got;
+    got.d.assign(out.begin(), out.begin() + outLen);
+    got.norm();
+    got.neg = (a.neg != b.neg) && !got.isZero();
+    BigInt want = square ? mul(a, a) : mul(a, b);
+    bool ok = (got == want);
+    if (ok) {
+        ++g_cuda_kernel_ops;
+        if (countWarpTail) ++g_cuda_warp_tail_ops;
+    }
+    return chkCudaEqBig(label, got, want, ctx);
+}
+
+bool rawGpuBatchCheck(const char *label, const BigInt &a, const BigInt &b,
+                      int jobs, const std::string &ctx) {
+    int la = (int)a.d.size(), lb = (int)b.d.size();
+    int lda = la, ldb = lb;
+    std::vector<u64> A((size_t)lda * jobs), B((size_t)ldb * jobs);
+    for (int j = 0; j < jobs; ++j) {
+        std::memcpy(&A[(size_t)j * lda], a.d.data(), (size_t)la * sizeof(u64));
+        std::memcpy(&B[(size_t)j * ldb], b.d.data(), (size_t)lb * sizeof(u64));
+    }
+    std::vector<int> las(jobs, la), lbs(jobs, lb), olens(jobs, 0);
+    int ldo = la + lb + 4;
+    std::vector<u64> out((size_t)ldo * jobs, 0);
+    int n = (int)cudaTransformLen((size_t)la, (size_t)lb);
+    int rc = myriad_cuda_batch_mul(A.data(), las.data(), B.data(), lbs.data(),
+                                   jobs, lda, ldb, n, 0, out.data(), ldo, olens.data());
+    ++g_ext_ops;
+    ++g_cuda_batch_ops;
+    if (rc != 0) {
+        ++g_ext_fallbacks;
+        return chkCuda(false, label, [&]() -> std::string {
+            return ctx + " rc=" + std::to_string(rc) + " jobs=" + std::to_string(jobs) +
+                   " la=" + std::to_string(la) + " lb=" + std::to_string(lb);
+        });
+    }
+    BigInt want = mul(a, b);
+    bool ok = true;
+    std::string why;
+    for (int j = 0; j < jobs; ++j) {
+        if (olens[j] < 0 || olens[j] > la + lb) {
+            ok = false; why = "job=" + std::to_string(j) + " bad_outLen=" + std::to_string(olens[j]);
+            break;
+        }
+        BigInt got;
+        got.d.assign(out.begin() + (size_t)j * ldo,
+                     out.begin() + (size_t)j * ldo + olens[j]);
+        got.norm();
+        got.neg = (a.neg != b.neg) && !got.isZero();
+        if (!(got == want)) {
+            ok = false;
+            why = "job=" + std::to_string(j) + " got{" + brief(got) + "} want{" + brief(want) + "}";
+            break;
+        }
+    }
+    if (ok) {
+        ++g_cuda_kernel_ops;
+        g_cuda_kernel_ops += jobs - 1;
+    }
+    return chkCuda(ok, label, [&]() -> std::string { return ctx + " " + why; });
+}
+
+void runCudaSelectorChecks() {
+    // Pure selector checks work even without touching device memory.
+    GpuCaps okCap = cudaMockCaps(21, 1, 1);
+    GpuCaps noneCap;
+    GpuCaps amdCap = okCap;
+    amdCap.vendor = GpuVendor::VendorAmdRocm;
+    GpuCaps noFast = cudaMockCaps(21, 0, 1);
+    GpuCaps unusable = cudaMockCaps(21, 1, 0);
+    const size_t maxN = (size_t)1 << 21;
+    const size_t minN = ::myriad::tuning::cudaMinLimbs();
+    const size_t atN = cudaAtTransformN();
+    const size_t atL = atN >= 4 ? atN / 4 : 1;
+    const size_t belowN = atN >= 8 ? atN / 2 : 0;
+    const size_t belowL = belowN >= 4 ? belowN / 4 : 0;
+
+    struct PCase { const char *tag; GpuCaps c; size_t na, nb; bool useGpu; const char *reasonPart; };
+    PCase cases[] = {
+        {"cuda.selector.unavailable_zero", noneCap, atL, atL, false, "unavailable"},
+        {"cuda.selector.unavailable_flag", unusable, atL, atL, false, "unavailable"},
+        {"cuda.selector.vendor_amd", amdCap, atL, atL, false, "not implemented"},
+        {"cuda.selector.fastpath_insufficient", noFast, atL, atL, false, "insufficient"},
+        {"cuda.selector.maxntt_minus1_ok", cudaMockCaps(21, 1, 1),
+         (maxN / 2 >= 4 ? maxN / 8 : 1), (maxN / 2 >= 4 ? maxN / 8 : 1), true, "ok"},
+        {"cuda.selector.ntt_at_limit_ok", cudaMockCaps(21, 1, 1), maxN / 4, maxN / 4, true, "ok"},
+        {"cuda.selector.ntt_over_limit_fallback", cudaMockCaps(21, 1, 1),
+         maxN / 2, maxN / 2, false, "capacity"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const PCase &pc = cases[i];
+        GpuPlan plan = Gpu::SelectPlan(pc.c, pc.na, pc.nb);
+        bool ok = (plan.useGpu == pc.useGpu) &&
+                  (std::strstr(plan.reason, pc.reasonPart) != nullptr);
+        ++g_ext_ops;
+        if (!pc.useGpu) { ++g_ext_fallbacks; ++g_cuda_selector_fallbacks; }
+        if (std::strstr(pc.reasonPart, "capacity") != nullptr) ++g_cuda_capacity_boundaries;
+        if (std::strstr(pc.reasonPart, "insufficient") != nullptr) ++g_cuda_shared_boundary_ops;
+        if (std::strstr(pc.tag, "ntt_") != nullptr || std::strstr(pc.tag, "maxntt_") != nullptr)
+            ++g_cuda_capacity_boundaries;
+        chkCuda(ok, pc.tag, [&]() -> std::string {
+            return std::string("na=") + std::to_string((unsigned long long)pc.na) +
+                   " nb=" + std::to_string((unsigned long long)pc.nb) +
+                   " useGpu=" + std::to_string(plan.useGpu ? 1 : 0) +
+                   " reason='" + plan.reason + "' want=" + pc.reasonPart;
+        });
+    }
+    // Threshold boundary via selector (below/at min limbs).
+    if (belowL > 0) {
+        GpuPlan p = Gpu::SelectPlan(okCap, belowL, belowL);
+        ++g_cuda_minlimb_boundaries;
+        ++g_ext_ops;
+        ++g_ext_fallbacks;
+        ++g_cuda_selector_fallbacks;
+        chkCuda(!p.useGpu && std::strstr(p.reason, "threshold") != nullptr,
+                "cuda.selector.minlimbs_below", [&]() -> std::string {
+                    return "belowL=" + std::to_string((unsigned long long)belowL) +
+                           " n=" + std::to_string((unsigned long long)cudaTransformLen(belowL, belowL)) +
+                           " reason='" + p.reason + "'";
+                });
+    }
+    {
+        GpuPlan p = Gpu::SelectPlan(okCap, atL, atL);
+        ++g_cuda_minlimb_boundaries;
+        ++g_ext_ops;
+        chkCuda(p.useGpu, "cuda.selector.minlimbs_at", [&]() -> std::string {
+            return "atL=" + std::to_string((unsigned long long)atL) +
+                   " n=" + std::to_string((unsigned long long)cudaTransformLen(atL, atL)) +
+                   " reason='" + p.reason + "'";
+        });
+    }
+    // Shared-memory boundary: exact minimum 16384 vs below minimum.
+    GpuCaps shExact = cudaMockCaps(21, 1, 1);
+    shExact.sharedMemPerBlock = 16384;
+    GpuCaps shBelow = cudaMockCaps(21, 0, 1);
+    shBelow.sharedMemPerBlock = 16383;
+    {
+        GpuPlan p1 = Gpu::SelectPlan(shExact, atL, atL);
+        GpuPlan p2 = Gpu::SelectPlan(shBelow, atL, atL);
+        ++g_cuda_shared_boundary_ops;
+        ++g_ext_ops; ++g_ext_fallbacks;
+        ++g_cuda_selector_fallbacks;
+        chkCuda(p1.useGpu && !p2.useGpu, "cuda.selector.sharedmem_boundary", [&]() -> std::string {
+            return std::string("shExact_useGpu=") + std::to_string(p1.useGpu ? 1 : 0) +
+                   " shBelow_useGpu=" + std::to_string(p2.useGpu ? 1 : 0) +
+                   " shBelow_reason='" + p2.reason + "'";
+        });
+    }
+    (void)minN;
+}
+
+void runCudaExtension(bool opt_in) {
+    if (!opt_in) return;
+    std::printf("CUDA_BEGIN opt_in=1 compiled=MYRIAD_ENABLE_CUDA=1\n");
+    std::fflush(stdout);
+    Gpu::Disable(); // explicit extension starts from CPU state; device will be probed by Available()
+    bool avail = Gpu::Available();
+    if (!avail) {
+        std::printf("CUDA_UNAVAILABLE=probe_returned_unusable_device\n");
+        chkCuda(false, "cuda.device_available", []() -> std::string {
+            return "explicit --cuda requested but no usable CUDA device/kernel path";
+        });
+        return;
+    }
+    runCudaSelectorChecks();
+
+    char name[160] = {0};
+    int sm = 0, ccM = 0, ccM2 = 0, thr = 0;
+    long long memMB = 0;
+    int irc = myriad_cuda_info(name, 160, &sm, &memMB, &ccM, &ccM2, &thr);
+    chkCuda(irc == 0 && name[0] != 0 && sm > 0, "cuda.info", [&]() -> std::string {
+        return std::string("rc=") + std::to_string(irc) + " name='" + name +
+               "' sm=" + std::to_string(sm) + " memMB=" + std::to_string(memMB) +
+               " cc=" + std::to_string(ccM) + "." + std::to_string(ccM2);
+    });
+    std::string info = Gpu::Info();
+    chkCuda(info != "GPU: none" && !info.empty(), "cuda.info_string",
+            [&]() -> std::string { return "info='" + info + "'"; });
+    std::printf("CUDA_INFO=%s\n", info.c_str());
+
+    std::vector<GpuCaps> backs = Gpu::Backends();
+    bool gotUsable = false;
+    for (size_t i = 0; i < backs.size(); ++i) if (backs[i].usable) gotUsable = true;
+    chkCuda(gotUsable && Gpu::Probe(), "cuda.backends_probe",
+            [&]() -> std::string { return "count=" + std::to_string(backs.size()); });
+    GpuCaps act = Gpu::ActiveCaps();
+    chkCuda(act.usable && act.vendor == GpuVendor::VendorNvidiaCuda &&
+            act.maxNttLog >= 2 && act.sharedMemPerBlock > 0,
+            "cuda.active_caps", [&]() -> std::string {
+                return "usable=" + std::to_string(act.usable) +
+                       " vendor=" + std::to_string(act.vendor) +
+                       " maxNttLog=" + std::to_string(act.maxNttLog) +
+                       " shMem=" + std::to_string((unsigned long long)act.sharedMemPerBlock) +
+                       " fastPathOk=" + std::to_string(act.fastPathOk);
+            });
+    ++g_cuda_shared_boundary_ops;
+    chkCuda((act.sharedMemPerBlock >= 16384) || !act.fastPathOk,
+            "cuda.sharedmem_device_boundary", [&]() -> std::string {
+                return "shMem=" + std::to_string((unsigned long long)act.sharedMemPerBlock) +
+                       " fastPathOk=" + std::to_string(act.fastPathOk);
+            });
+
+    const size_t atN = cudaAtTransformN();
+    const size_t atL = atN >= 4 ? atN / 4 : 1;
+
+    // 1) Small raw direct calls: NTT lengths 4..4096 with partial warp / tail threads.
+    static const size_t smallNs[] = {4, 8, 16, 32, 64, 256, 512, 1024, 2048, 4096};
+    for (size_t i = 0; i < sizeof(smallNs) / sizeof(smallNs[0]); ++i) {
+        size_t n = smallNs[i];
+        size_t lb = n / 2 > 0 ? n / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        rawGpuCompare("cuda.warp_tail_small_direct", a, b, false, true, true,
+                      "n=" + std::to_string((unsigned long long)n) +
+                      " la=1 lb=" + std::to_string((unsigned long long)lb));
+    }
+
+    // 2) Threshold boundary: at min limbs (GPU accepted), below (CPU fallback).
+    {
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        ++g_cuda_minlimb_boundaries;
+        if (!okG) ++g_ext_fallbacks;
+        bool eq = okG && (out == ref);
+        if (okG && eq) { ++g_cuda_kernel_ops; ++g_cuda_shared_boundary_ops; }
+        chkCuda(okG && eq, "cuda.minlimbs_at_gpu", [&]() -> std::string {
+            return "n=" + std::to_string((unsigned long long)cudaTransformLen(1, lb)) +
+                   " okGpu=" + std::to_string(okG ? 1 : 0) + " ref{" + brief(ref) + "}";
+        });
+        if (atN >= 8) {
+            size_t lb2 = atN / 2 / 2 - 1;
+            if (lb2 < 1) lb2 = 1;
+            BigInt a2 = ones(1), b2 = ones(lb2);
+            BigInt ref2 = mul(a2, b2);
+            BigInt out2;
+            bool okB = Gpu::Mul(a2, b2, out2);
+            ++g_ext_ops;
+            ++g_cuda_minlimb_boundaries;
+            if (!okB) ++g_ext_fallbacks;
+            BigInt fb = Gpu::Mul(a2, b2);
+            chkCuda(!okB && fb == ref2, "cuda.minlimbs_below_fallback", [&]() -> std::string {
+                return "n=" + std::to_string((unsigned long long)cudaTransformLen(1, lb2)) +
+                       " explicit_gpu_ok=" + std::to_string(okB ? 1 : 0) +
+                       " fallback_equal=" + std::to_string(fb == ref2 ? 1 : 0);
+            });
+        }
+    }
+
+    // 3) Odd block / non-warp-aligned CRT summary tail: asymmetric sum, odd nb.
+    {
+        size_t sum = atN / 2 > 129 ? atN / 2 - 129 : 2;
+        size_t la = sum / 2 + 1;
+        size_t lb = sum > la ? sum - la : 1;
+        BigInt a = ones(la), b = ones(lb);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        if (!okG) ++g_ext_fallbacks;
+        bool eq = okG && (out == ref);
+        if (okG && eq) { ++g_cuda_kernel_ops; ++g_cuda_warp_tail_ops; }
+        chkCuda(okG && eq, "cuda.warp_tail_odd_blocks_gpu", [&]() -> std::string {
+            return "la=" + std::to_string((unsigned long long)la) +
+                   " lb=" + std::to_string((unsigned long long)lb) +
+                   " n=" + std::to_string((unsigned long long)cudaTransformLen(la, lb)) +
+                   " okGpu=" + std::to_string(okG ? 1 : 0);
+        });
+    }
+
+    // 4) Asymmetric all-ones multiply and same-object square at GPU threshold.
+    {
+        BigInt a = ones(atL), b = ones(atL > 3 ? atL - 3 : 1);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        if (!okG) ++g_ext_fallbacks;
+        bool eq = okG && (out == ref);
+        if (okG && eq) ++g_cuda_kernel_ops;
+        chkCuda(okG && eq, "cuda.asym_allones_gpu", [&]() -> std::string {
+            return "na=" + std::to_string((unsigned long long)a.d.size()) +
+                   " nb=" + std::to_string((unsigned long long)b.d.size()) +
+                   " okGpu=" + std::to_string(okG ? 1 : 0);
+        });
+        BigInt sq = ones(atL);
+        BigInt refSq = mul(sq, sq);
+        BigInt outSq;
+        bool okS = Gpu::Mul(sq, sq, outSq);
+        ++g_ext_ops;
+        if (!okS) ++g_ext_fallbacks;
+        bool eqS = okS && (outSq == refSq);
+        if (okS && eqS) ++g_cuda_kernel_ops;
+        chkCuda(okS && eqS, "cuda.square_allones_gpu", [&]() -> std::string {
+            return "limbs=" + std::to_string((unsigned long long)sq.d.size()) +
+                   " okGpu=" + std::to_string(okS ? 1 : 0);
+        });
+    }
+
+    // 5) NTT capacity boundary: active selector maxNttLog +/-1 and actual guard rejection.
+    {
+        int maxLog = act.maxNttLog > 0 ? act.maxNttLog : 21;
+        size_t maxN = (size_t)1 << maxLog;
+        BigInt dummy(1);
+        std::vector<u64> out(8, 0);
+        int outLen = 0;
+        size_t overL = (maxLog >= 2) ? ((size_t)1 << (maxLog - 1)) : 1;
+        int rc = myriad_cuda_mul_direct(dummy.d.data(), (int)overL,
+                                        dummy.d.data(), (int)overL,
+                                        out.data(), &outLen, 0);
+        ++g_ext_ops;
+        ++g_cuda_capacity_boundaries;
+        ++g_ext_fallbacks;
+        chkCuda(rc == -20, "cuda.capacity_actual_over_maxnttlog_guard", [&]() -> std::string {
+            return "maxNttLog=" + std::to_string(maxLog) +
+                   " overL=" + std::to_string((unsigned long long)overL) +
+                   " rc=" + std::to_string(rc) + " want=-20";
+        });
+        size_t atMaxL = maxN / 4;
+        GpuPlan pAt = Gpu::SelectPlan(act, atMaxL, atMaxL);
+        GpuPlan pOver = Gpu::SelectPlan(act, maxN / 2, maxN / 2);
+        bool atOk = act.fastPathOk
+            ? pAt.useGpu
+            : (!pAt.useGpu && std::strstr(pAt.reason, "insufficient") != nullptr);
+        ++g_cuda_capacity_boundaries;
+        ++g_ext_ops; ++g_ext_fallbacks;
+        ++g_cuda_selector_fallbacks;
+        chkCuda(atOk && !pOver.useGpu &&
+                std::strstr(pOver.reason, "capacity") != nullptr,
+                "cuda.capacity_active_maxnttlog_boundary", [&]() -> std::string {
+                    return "maxLog=" + std::to_string(maxLog) +
+                           " atUse=" + std::to_string(pAt.useGpu ? 1 : 0) +
+                           " fastPathOk=" + std::to_string(act.fastPathOk ? 1 : 0) +
+                           " overUse=" + std::to_string(pOver.useGpu ? 1 : 0) +
+                           " overReason='" + pOver.reason + "'";
+                });
+    }
+
+    // 6) Batch path boundaries: jobs around batch max, chunking, empty/direct zero-job guards.
+    {
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        BigInt want = onesProductExpected(1, lb);
+        int bm = (int)::myriad::tuning::cudaBatchMax();
+        if (bm < 1) bm = 1;
+        if (bm > 64) bm = 64;
+        int jobCounts[3];
+        int nj = 0;
+        if (bm > 1) jobCounts[nj++] = bm - 1;
+        jobCounts[nj++] = bm;
+        jobCounts[nj++] = bm + 1;
+        for (int ci = 0; ci < nj; ++ci) {
+            int jobs = jobCounts[ci];
+            std::vector<BigInt> A((size_t)jobs, a), B((size_t)jobs, b), out;
+            int got = Gpu::MulBatch(A, B, out, 0);
+            ++g_ext_ops; g_ext_ops += jobs - 1;
+            ++g_cuda_batch_ops;
+            ++g_cuda_batch_boundaries;
+            bool ok = (got == jobs && (int)out.size() == jobs);
+            if (!ok) ++g_ext_fallbacks;
+            for (int j = 0; ok && j < jobs; ++j) {
+                if (!(out[(size_t)j] == want)) {
+                    ok = false;
+                    ++g_ext_fallbacks;
+                    chkCuda(false, "cuda.batch_mismatch", [&]() -> std::string {
+                        return "jobs=" + std::to_string(jobs) + " idx=" + std::to_string(j) +
+                               " got{" + brief(out[(size_t)j]) + "} want{" + brief(want) + "}";
+                    });
+                }
+            }
+            if (ok) g_cuda_kernel_ops += jobs;
+            chkCuda(ok, "cuda.batch_jobs_boundary", [&]() -> std::string {
+                return "jobs=" + std::to_string(jobs) + " bm=" + std::to_string(bm) +
+                       " gotCount=" + std::to_string(got);
+            });
+        }
+        // maxJobs=1 forces chunked batch execution.
+        {
+            std::vector<BigInt> A(3, a), B(3, b), out;
+            int got = Gpu::MulBatch(A, B, out, 1);
+            ++g_ext_ops; g_ext_ops += 2;
+            ++g_cuda_batch_ops;
+            ++g_cuda_batch_boundaries;
+            bool ok = (got == 3 && (int)out.size() == 3);
+            for (int j = 0; ok && j < 3; ++j) if (!(out[(size_t)j] == want)) ok = false;
+            if (ok) g_cuda_kernel_ops += 3; else ++g_ext_fallbacks;
+            chkCuda(ok, "cuda.batch_maxjobs_chunk1", [&]() -> std::string {
+                return "jobs=3 maxJobs=1 gotCount=" + std::to_string(got);
+            });
+        }
+        // Empty batch sentinel and direct batch zero-job guard.
+        {
+            std::vector<BigInt> eA, eB, out;
+            int got = Gpu::MulBatch(eA, eB, out, 0);
+            u64 dummyA = 0, dummyB = 0, dummyOut = 0;
+            int dummyLens = 0;
+            int rc0 = myriad_cuda_batch_mul(&dummyA, &dummyLens, &dummyB, &dummyLens,
+                                            0, 1, 1, 4, 0, &dummyOut, 1, &dummyLens);
+            ++g_ext_ops; ++g_cuda_batch_ops; ++g_cuda_batch_boundaries;
+            ++g_ext_fallbacks;
+            chkCuda(got == -1 && rc0 == -2, "cuda.batch_empty_zero_jobs", [&]() -> std::string {
+                return "emptyRet=" + std::to_string(got) + " directJobs0=" + std::to_string(rc0);
+            });
+        }
+    }
+
+    // 7) Fastpath <-> fallback / enable x disable repeated switching and release-recreate.
+    {
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        Gpu::Disable();
+        BigInt ref = mul(a, b);
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            Gpu::Enable();
+            bool en = Gpu::Enabled();
+            Gpu::ResetState();
+            BigInt r1 = mul(a, b); // auto path while enabled
+            bool eq1 = (r1 == ref);
+            BigInt out;
+            bool okG = Gpu::Mul(a, b, out);
+            ++g_ext_ops; ++g_ext_fallbacks;
+            if (okG) { --g_ext_fallbacks; ++g_cuda_kernel_ops; }
+            bool eq2 = okG && (out == ref);
+            Gpu::Disable();
+            bool dis = !Gpu::Enabled();
+            BigInt r2 = mul(a, b); // CPU path
+            bool eq3 = (r2 == ref);
+            ++g_cuda_fastpath_switches;
+            chkCuda(en && dis && eq1 && eq2 && eq3, "cuda.fastpath_switch_cycle",
+                    [&]() -> std::string {
+                        return "cycle=" + std::to_string(cycle) +
+                               " enabled=" + std::to_string(en ? 1 : 0) +
+                               " disabled=" + std::to_string(dis ? 1 : 0) +
+                               " autoEq=" + std::to_string(eq1 ? 1 : 0) +
+                               " gpuEq=" + std::to_string(eq2 ? 1 : 0) +
+                               " cpuEq=" + std::to_string(eq3 ? 1 : 0) +
+                               " gpuOk=" + std::to_string(okG ? 1 : 0);
+                    });
+            // Release and rebuild context once per cycle.
+            Gpu::Disable();
+            Gpu::Release();
+            Gpu::ResetState();
+            BigInt out2;
+            bool okR = Gpu::Mul(a, b, out2);
+            ++g_ext_ops;
+            if (!okR) ++g_ext_fallbacks;
+            else ++g_cuda_kernel_ops;
+            chkCuda(okR && out2 == ref, "cuda.release_recreate", [&]() -> std::string {
+                return "cycle=" + std::to_string(cycle) +
+                       " okGpu=" + std::to_string(okR ? 1 : 0);
+            });
+            ++g_cuda_fastpath_switches;
+        }
+        Gpu::Disable();
+        Gpu::Release();
+    }
+
+    // 8) Raw batch direct path at threshold (GPU kernel batch).
+    {
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        rawGpuBatchCheck("cuda.batch_direct_gpu", a, b, 3, "jobs=3 la=1 lb=...");
+    }
+    g_cuda_runtime_active = true;
+    std::printf("CUDA_RESULT=PASS checks=%lld fail=%lld kernel_ops=%lld\n",
+                g_cuda_checks, g_cuda_fails, g_cuda_kernel_ops);
+    std::fflush(stdout);
+}
+#else
+void runCudaExtension(bool opt_in) {
+    (void)opt_in; // skip notice is printed once by announceExtensions()
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Parallel / SIMD backend extension (strictly opt-in)
+// ---------------------------------------------------------------------------
+bool g_parallel_runtime_active = false;
+
+u64 refAddLimb(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    u64 c = 0;
+    for (size_t i = 0; i < n; ++i) {
+        u64 x = a[i] + c, c1 = (x < a[i]) ? 1ULL : 0ULL;
+        u64 y = x + b[i], c2 = (y < x) ? 1ULL : 0ULL;
+        r[i] = y; c = c1 | c2;
+    }
+    return c;
+}
+u64 refSubLimb(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    u64 br = 0;
+    for (size_t i = 0; i < n; ++i) {
+        u64 x = a[i] - b[i], b1 = (a[i] < b[i]) ? 1ULL : 0ULL;
+        u64 y = x - br, b2 = (x < br) ? 1ULL : 0ULL;
+        r[i] = y; br = b1 | b2;
+    }
+    return br;
+}
+void refXorLimb(u64 *r, const u64 *a, const u64 *b, size_t n) {
+    for (size_t i = 0; i < n; ++i) r[i] = a[i] ^ b[i];
+}
+void refShlLimb(u64 *r, const u64 *a, size_t n, int bs) {
+    for (size_t i = 0; i <= n; ++i) r[i] = 0;
+    if (bs <= 0) { for (size_t i = 0; i < n; ++i) r[i] = a[i]; return; }
+    u64 carry = 0;
+    for (size_t i = 0; i < n; ++i) { r[i] = (a[i] << bs) | carry; carry = a[i] >> (64 - bs); }
+    r[n] = carry;
+}
+void refShrLimb(u64 *r, const u64 *a, size_t n, int bs) {
+    for (size_t i = 0; i < n; ++i) r[i] = 0;
+    if (bs <= 0) { for (size_t i = 0; i < n; ++i) r[i] = a[i]; return; }
+    for (size_t i = 0; i < n; ++i) {
+        u64 lo = a[i] >> bs;
+        u64 hi = (i + 1 < n) ? (a[i + 1] << (64 - bs)) : 0;
+        r[i] = lo | hi;
+    }
+}
+
+std::string backendFromMask(unsigned m) {
+    if ((m & (gjcpu::CAP_AVX512F | gjcpu::CAP_AVX2 | gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) ==
+        (gjcpu::CAP_AVX512F | gjcpu::CAP_AVX2 | gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) return "avx512";
+    if ((m & (gjcpu::CAP_AVX1 | gjcpu::CAP_AVX2)) == (gjcpu::CAP_AVX1 | gjcpu::CAP_AVX2)) return "avx2";
+    if ((m & gjcpu::CAP_AVX1) && (m & gjcpu::CAP_SSE2)) return "avx1";
+    if (m & gjcpu::CAP_SSE2) return "sse2";
+    if (m & gjcpu::CAP_NEON) return "neon";
+    return "scalar";
+}
+
+std::string expectedBackendForRequest(const std::string &req, unsigned raw) {
+    if (req == "auto") return backendFromMask(raw);
+    if (req == "scalar") return "scalar";
+    if (req == "sse2") return (raw & gjcpu::CAP_SSE2) ? "sse2" : "scalar";
+    if (req == "avx1") {
+        if ((raw & (gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) == (gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) return "avx1";
+        return (raw & gjcpu::CAP_SSE2) ? "sse2" : "scalar";
+    }
+    if (req == "avx2") {
+        if ((raw & (gjcpu::CAP_SSE2 | gjcpu::CAP_AVX1 | gjcpu::CAP_AVX2)) ==
+            (gjcpu::CAP_SSE2 | gjcpu::CAP_AVX1 | gjcpu::CAP_AVX2)) return "avx2";
+        if ((raw & (gjcpu::CAP_SSE2 | gjcpu::CAP_AVX1)) == (gjcpu::CAP_SSE2 | gjcpu::CAP_AVX1)) return "avx1";
+        return (raw & gjcpu::CAP_SSE2) ? "sse2" : "scalar";
+    }
+    if (req == "avx512") {
+        if ((raw & (gjcpu::CAP_AVX512F | gjcpu::CAP_AVX2 | gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) ==
+            (gjcpu::CAP_AVX512F | gjcpu::CAP_AVX2 | gjcpu::CAP_AVX1 | gjcpu::CAP_SSE2)) return "avx512";
+        return backendFromMask(raw & ~((unsigned)gjcpu::CAP_AVX512F));
+    }
+    if (req == "neon") return (raw & gjcpu::CAP_NEON) ? "neon" : "scalar";
+    return backendFromMask(raw);
+}
+
+bool isKnownBackendName(const std::string &s) {
+    return s == "auto" || s == "scalar" || s == "sse2" || s == "avx1" ||
+           s == "avx2" || s == "avx512" || s == "neon";
+}
+
+std::vector<std::string> splitCsv(const std::string &s) {
+    std::vector<std::string> out;
+    size_t p = 0;
+    while (p <= s.size()) {
+        size_t q = s.find(',', p);
+        if (q == std::string::npos) q = s.size();
+        std::string t = s.substr(p, q - p);
+        while (!t.empty() && (t[0] == ' ' || t[0] == '\t')) t.erase(t.begin());
+        while (!t.empty() && (t[t.size() - 1] == ' ' || t[t.size() - 1] == '\t')) t.erase(t.size() - 1);
+        if (!t.empty()) out.push_back(t);
+        if (q == s.size()) break;
+        p = q + 1;
+    }
+    return out;
+}
+
+bool setEnvVar(const char *k, const char *v) {
+#if defined(_WIN32)
+    std::string kv = std::string(k) + "=" + (v ? v : "");
+    return _putenv(kv.c_str()) == 0;
+#else
+    return setenv(k, v ? v : "", 1) == 0;
+#endif
+}
+
+int runBackendSingle(const std::string &req) {
+    // Child process: environment is fresh, set here before any gjcpu/tuning call.
+    setEnvVar("MYRIAD_FORCE_BACKEND", req.c_str());
+    unsigned raw = gjcpu::detectMask();
+    const char *actual = gjcpu::backendName();
+    std::string expected = expectedBackendForRequest(req, raw);
+    std::printf("BACKEND_BEGIN requested=%s actual=%s expected=%s env_req=%s arch=%s caps=0x%x "
+                "sse2=%d avx1=%d avx2=%d avx512=%d neon=%d\n",
+                req.c_str(), actual, expected.c_str(), gjcpu::requestedBackend(),
+                myriad::tuning::cpuArch(), gjcpu::caps(),
+                (int)gjcpu::hasSse2(), (int)gjcpu::hasAvx1(), (int)gjcpu::hasAvx2(),
+                (int)gjcpu::hasAvx512(), (int)gjcpu::hasNeon());
+    std::fflush(stdout);
+    chkBackend(std::string(actual) == expected, "backend.selection",
+               [&]() -> std::string {
+                   return "requested=" + req + " actual=" + std::string(actual) +
+                          " expected=" + expected + " raw=0x" + hexU64((u64)raw);
+               });
+
+const size_t sizes[] = {1, 65, 257, 1100};
+    const size_t maxn = 2048;
+    std::vector<u64> a(maxn), b(maxn), outFast(maxn + 2), outRef(maxn + 2);
+    u64 st = 0x9e3779b97f4a7c15ULL ^ (u64)raw;
+    for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); ++si) {
+        size_t n = sizes[si];
+        for (int pat = 0; pat < 3; ++pat) {
+            for (size_t i = 0; i < n; ++i) {
+                st ^= st << 7; st ^= st >> 9;
+                u64 rv = st * 0x2545F4914F6CDD1DULL;
+                if (pat == 0) { a[i] = rv; b[i] = rv ^ 0x9e3779b97f4a7c15ULL; }
+                else if (pat == 1) { a[i] = ~0ULL; b[i] = (i & 1) ? 1ULL : 0ULL; }
+                else { a[i] = (i & 3) ? 0ULL : ~0ULL; b[i] = ~a[i]; }
+            }
+            std::memset(outFast.data(), 0x5a, (n + 2) * sizeof(u64));
+            std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
+            u64 cf = myriad::myriad_add_n_fast(outFast.data(), a.data(), b.data(), n);
+            u64 cr = refAddLimb(outRef.data(), a.data(), b.data(), n);
+            chkBackend(cf == cr && std::memcmp(outFast.data(), outRef.data(), n * sizeof(u64)) == 0,
+                       "backend.add_kernel", [&]() -> std::string {
+                           return std::string("backend=") + actual + " n=" + std::to_string(n) +
+                                  " pat=" + std::to_string(pat) + " carry=" + std::to_string(cf) +
+                                  "/" + std::to_string(cr);
+                       });
+            std::memset(outFast.data(), 0x5a, (n + 2) * sizeof(u64));
+            std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
+            u64 bf = myriad::myriad_sub_n_fast(outFast.data(), a.data(), b.data(), n);
+            u64 br = refSubLimb(outRef.data(), a.data(), b.data(), n);
+            chkBackend(bf == br && std::memcmp(outFast.data(), outRef.data(), n * sizeof(u64)) == 0,
+                       "backend.sub_kernel", [&]() -> std::string {
+                           return std::string("backend=") + actual + " n=" + std::to_string(n) +
+                                  " pat=" + std::to_string(pat) + " borrow=" + std::to_string(bf) +
+                                  "/" + std::to_string(br);
+                       });
+            std::memset(outFast.data(), 0x5a, (n + 2) * sizeof(u64));
+            std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
+            myriad::myriad_xor_bits(outFast.data(), a.data(), b.data(), n);
+            refXorLimb(outRef.data(), a.data(), b.data(), n);
+            chkBackend(std::memcmp(outFast.data(), outRef.data(), n * sizeof(u64)) == 0,
+                       "backend.xor_kernel", [&]() -> std::string {
+                           return std::string("backend=") + actual + " n=" + std::to_string(n) +
+                                  " pat=" + std::to_string(pat);
+                       });
+            const int shifts[] = {0, 1, 13, 31, 63};
+            for (int k = 0; k < 5; ++k) {
+                int bs = shifts[k];
+                std::memset(outFast.data(), 0x5a, (n + 2) * sizeof(u64));
+                std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
+                myriad::myriad_shl_bits_fast(outFast.data(), a.data(), n, bs);
+                refShlLimb(outRef.data(), a.data(), n, bs);
+                chkBackend(std::memcmp(outFast.data(), outRef.data(), (n + 1) * sizeof(u64)) == 0,
+                           "backend.shl_kernel", [&]() -> std::string {
+                               return std::string("backend=") + actual + " n=" + std::to_string(n) +
+                                      " pat=" + std::to_string(pat) + " shift=" + std::to_string(bs);
+                           });
+                std::memset(outFast.data(), 0x5a, (n + 2) * sizeof(u64));
+                std::memset(outRef.data(), 0xa5, (n + 2) * sizeof(u64));
+                myriad::myriad_shr_bits_fast(outFast.data(), a.data(), n, bs);
+                refShrLimb(outRef.data(), a.data(), n, bs);
+                chkBackend(std::memcmp(outFast.data(), outRef.data(), (n + 1) * sizeof(u64)) == 0,
+                           "backend.shr_kernel", [&]() -> std::string {
+                               return std::string("backend=") + actual + " n=" + std::to_string(n) +
+                                      " pat=" + std::to_string(pat) + " shift=" + std::to_string(bs);
+                           });
+            }
+            ++g_ext_ops;
+        }
+    }
+    std::printf("BACKEND_RESULT=%s backend=%s checks=%lld fail=%lld\n",
+                g_backend_fails == 0 ? "PASS" : "FAIL", actual,
+                g_backend_checks, g_backend_fails);
+    std::fflush(stdout);
+    return g_backend_fails ? 1 : 0;
+}
+
+void runBackendsExtension(const std::string &list, const char *argv0) {
+    std::vector<std::string> items = splitCsv(list);
+    std::printf("BACKENDS_BEGIN count=%lu list=%s\n",
+                (unsigned long)items.size(), list.c_str());
+    std::fflush(stdout);
+    for (size_t i = 0; i < items.size(); ++i) {
+        std::string cmd = std::string("\"") + argv0 + "\" --backend-one " + items[i];
+        std::fflush(stdout);
+        int rc = std::system(cmd.c_str());
+        chkBackend(rc == 0, "backend.child_process", [&]() -> std::string {
+            return "backend=" + items[i] + " rc=" + std::to_string(rc) +
+                   " cmd=" + cmd;
+        });
+        std::printf("BACKEND_CHILD backend=%s rc=%d\n", items[i].c_str(), rc);
+        std::fflush(stdout);
+    }
+}
+
+void runParallelExtension(bool opt_in) {
+    (void)opt_in;
+#if MYRIAD_DISABLE_PAR
+    // Skip notice is printed once by announceExtensions(); no thread pool is touched.
+#else
+    std::printf("PARALLEL_BEGIN threads=%u max_threads=%d par_min=%zu kpar_min=%zu backend=%s arch=%s\n",
+                myriad::tuning::cpuThreads(), myriad::tuning::maxThreads(),
+                myriad::tuning::parMin(), myriad::tuning::kparMin(),
+                gjcpu::backendName(), myriad::tuning::cpuArch());
+    std::fflush(stdout);
+    const int total = 256;
+    std::vector<unsigned long long> v((size_t)total, 0);
+    myriad::parallelFor(total, [&](int tid, int nt) {
+        for (int i = tid; i < total; i += nt) v[(size_t)i] = (unsigned long long)(i + 1) * 3ULL + (unsigned long long)(i % 7);
+    });
+    bool ok = true;
+    for (int i = 0; i < total; ++i)
+        if (v[(size_t)i] != (unsigned long long)(i + 1) * 3ULL + (unsigned long long)(i % 7)) ok = false;
+    ++g_ext_ops;
+    chkParallel(ok, "parallel.parallelFor_basic", [&]() -> std::string {
+        return "total=" + std::to_string(total) + " threads=" + std::to_string(myriad::tuning::cpuThreads()) +
+               " max_threads=" + std::to_string(myriad::tuning::maxThreads());
+    });
+    g_parallel_runtime_active = ok;
+    std::printf("PARALLEL_RESULT=%s checks=%lld fail=%lld\n",
+                g_parallel_fails == 0 ? "PASS" : "FAIL", g_parallel_checks, g_parallel_fails);
+    std::fflush(stdout);
+#endif
+}
+
+void parallelLoopStep(long long iter) {
+#if !MYRIAD_DISABLE_PAR
+    if (!g_parallel_runtime_active) return;
+    int phase = (int)(iter % 3);
+    if (phase == 0) {
+        const int total = 64;
+        std::vector<unsigned long long> v((size_t)total, 0);
+        myriad::parallelFor(total, [&](int tid, int nt) {
+            for (int i = tid; i < total; i += nt) v[(size_t)i] = (unsigned long long)(i * 11 + 7);
+        });
+        bool ok = true;
+        for (int i = 0; i < total; ++i) if (v[(size_t)i] != (unsigned long long)(i * 11 + 7)) ok = false;
+        ++g_ext_ops;
+        chkParallel(ok, "parallel.loop_parallelFor", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " total=" + std::to_string(total);
+        });
+    } else if (phase == 1) {
+        size_t pmin = myriad::tuning::parMin();
+        size_t n = pmin < 4 || pmin > 100000 ? 200 : pmin;
+        if (n > 1500) n = 1500;
+        BigInt a = ones(n), b = ones(n + 13);
+        BigInt got = mul(a, b);
+        BigInt want = onesProductExpected(n, n + 13);
+        ++g_ext_ops;
+        chkParallel(got == want, "parallel.loop_mul_boundary", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " n=" + std::to_string(n) +
+                   " got{" + brief(got) + "} want{" + brief(want) + "}";
+        });
+    } else {
+        size_t kmin = myriad::tuning::kparMin();
+        size_t n = kmin < 4 || kmin > 100000 ? 120 : kmin;
+        if (n > 1000) n = 1000;
+        BigInt a = ones(n);
+        BigInt got = mul(a, a);
+        BigInt want = onesSquareExpected(n);
+        ++g_ext_ops;
+        chkParallel(got == want, "parallel.loop_square_boundary", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " n=" + std::to_string(n) +
+                   " got{" + brief(got) + "} want{" + brief(want) + "}";
+        });
+    }
+#else
+    (void)iter;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Stratified main-loop scheduler: boundary >=35%, threshold >=15%, random rest
+// ---------------------------------------------------------------------------
+enum IterClass { CLS_BOUNDARY = 0, CLS_THRESHOLD = 1, CLS_RANDOM = 2 };
+
+IterClass pickIterClass(long long nextIter, double bRatio, double tRatio) {
+    double n = (double)nextIter;
+    double needB = bRatio * n - (double)g_cat_boundary;
+    double needT = tRatio * n - (double)g_cat_threshold;
+    if (needB >= needT && needB > 1e-12) return CLS_BOUNDARY;
+    if (needT > 1e-12) return CLS_THRESHOLD;
+    return CLS_RANDOM;
+}
+
+void boundaryIteration(std::mt19937_64 &rng, long long iter) {
+    int mode = (int)(iter % 12);
+    if (mode == 0) {
+        checkOnesMul(273, 511);
+    } else if (mode == 1) {
+        checkOnesSquare(333);
+    } else if (mode == 2) {
+        checkOnesMul(17, 700);
+    } else if (mode == 3) {
+        BigInt r = add(ones(64), BigInt((u64)(iter % 17) + 1));
+        BigInt sq = mul(r, r);
+        BigInt got = Isqrt(sq);
+        chkEqBig("strat.boundary.isqrt_exact_square", got, r,
+                 "iter=" + std::to_string(iter) + " limbs=64");
+        if (!r.isZero()) {
+            chkEqBig("strat.boundary.isqrt_square_minus1", Isqrt(sub(sq, BigInt(1))),
+                     sub(r, BigInt(1)), "iter=" + std::to_string(iter));
+        }
+        chkEqBig("strat.boundary.isqrt_square_plus1", Isqrt(add(sq, BigInt(1))),
+                 r, "iter=" + std::to_string(iter));
+    } else if (mode == 4) {
+        int k = 5 + (int)(iter % 4);
+        BigInt f = fermatNumber(k);
+        chk(!isProbablePrime(f, 12), "strat.boundary.fermat_composite",
+            [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " F" + std::to_string(k) +
+                       " {" + brief(f) + "}";
+            });
+    } else if (mode == 5) {
+        u64 k = 64 + (u64)(iter % 4);
+        BigInt M = modEven(k, 3);
+        BigInt base((u64)(123457 + (iter % 100)));
+        BigInt e((u64)(65537 + (iter % 31)));
+        BigInt got = powMod(base, e, M);
+        BigInt ref = refPowMod(base, e, M);
+        chk(got == ref, "strat.boundary.powmod_even_v2", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " k=" + std::to_string((unsigned long long)k) +
+                   " base={" + brief(base) + "} e={" + brief(e) + "} got={" + brief(got) +
+                   "} ref={" + brief(ref) + "}";
+        });
+    } else if (mode == 6) {
+        if ((iter % 240) == 6) {
+            BigInt A = ones(2191);
+            BigInt B(0xb80bebc29e35de94ULL);
+            B.shlBitsInPlace(64 * 2190);
+            BigInt t1 = pow2(64 * 1476 + 49);
+            BigInt t2 = pow2(64 * 968 + 1);
+            B = add(add(B, t1), t2);
+            BigInt g = gcd(A, B);
+            chk(g.d.size() == 1 && g.d[0] == 3, "strat.boundary.gcd_2191",
+                [&]() -> std::string {
+                    return "iter=" + std::to_string(iter) + " g={" + brief(g) + "}";
+                });
+        } else {
+            BigInt A = ones(17), B = sub(ones(17), BigInt(1));
+            BigInt g = gcd(A, B);
+            chk(g.isOne(), "strat.boundary.gcd_small_boundary",
+                [&]() -> std::string { return "iter=" + std::to_string(iter); });
+        }
+    } else if (mode == 7) {
+        if ((iter % 240) == 7) {
+            BigInt div = add(pow2(128), BigInt(1));
+            checkDivmodIdentity("strat.boundary.bz_arena", ones(1432), div);
+        } else {
+            checkDivmodIdentity("strat.boundary.divmod_boundary", ones(130), add(pow2(128), BigInt(1)));
+        }
+    } else if (mode == 8) {
+        BigInt a = ones(7);
+        BigInt t = add(a, BigInt(1));
+        chkEqBig("strat.boundary.carry_chain", t, pow2(64 * 7), "iter=" + std::to_string(iter));
+        chkEqBig("strat.boundary.borrow_chain", sub(t, BigInt(1)), a, "iter=" + std::to_string(iter));
+    } else if (mode == 9) {
+        size_t L = 2189 + (size_t)(iter % 5);
+        BigInt x = ones(L);
+        BigInt a = mul(BigInt(3), x);
+        BigInt b = mul(BigInt(3), sub(x, BigInt(2)));
+        BigInt g = gcd(a, b);
+        chk(g.d.size() == 1 && g.d[0] == 3, "strat.boundary.gcd_half_switch",
+            [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " L=" + std::to_string((unsigned long long)L) +
+                       " g={" + brief(g) + "}";
+            });
+    } else if (mode == 10) {
+        static const char *vals[] = {"0", "1", "-1", "18446744073709551615",
+                                     "-18446744073709551615", "18446744073709551616"};
+        const int i = (int)(iter % 6);
+        BigInt a(vals[i]);
+        chk(a - a == BigInt(0) && a + BigInt(0) == a, "strat.boundary.signed_zero",
+            [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " a=" + vals[i];
+            });
+    } else {
+        BigInt r(100 + (u64)(iter % 97));
+        BigInt s(37 + (u64)(iter % 41));
+        BigRat q(r, s);
+        chk((q - q).isZero() && (q / q) == BigRat(1), "strat.boundary.bigrat_zero_rat",
+            [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " r={" + brief(r) + "} s={" + brief(s) + "}";
+            });
+    }
+    (void)rng;
+}
+
+void thresholdIteration(std::mt19937_64 &rng, long long iter) {
+    const long long kara = (long long)MYRIAD_KARA_THRESH;
+    const long long sqrK = (long long)MYRIAD_SQR_KARA_THRESH;
+    const long long toom = (long long)MYRIAD_TOOM_THRESH;
+    const long long toomMul = (long long)MYRIAD_TOOM_MUL_THRESH;
+    const long long fft = (long long)MYRIAD_FFT_THRESH;
+    const long long ntt = (long long)MYRIAD_NTT_THRESH;
+    int d = (int)(iter % 3) - 1;
+    int mode = (int)((iter / 3) % 6);
+    if (mode == 0) checkOnesMul((size_t)(kara + d), (size_t)(kara + d) + 23);
+    else if (mode == 1) checkOnesSquare((size_t)(sqrK + d));
+    else if (mode == 2) checkOnesMul((size_t)(toom + d), (size_t)(toom + d) + 37);
+    else if (mode == 3) {
+        if (toomMul != toom) checkOnesMul((size_t)(toomMul + d), (size_t)(toomMul + d) + 37);
+        else checkOnesMul((size_t)(kara + d), (size_t)(kara + d) + 37);
+    } else if (mode == 4) checkOnesMul((size_t)(fft + d), (size_t)(fft + d) + 511);
+    else checkOnesMul((size_t)(ntt + d), (size_t)(ntt + d) + 33);
+    (void)rng;
+}
+
+// ---------------------------------------------------------------------------
+// CUDA main-loop step (only called after explicit opt-in and successful probe)
+// ---------------------------------------------------------------------------
+#if MYRIAD_ENABLE_CUDA
+void cudaLoopStep(long long iter, std::mt19937_64 &rng) {
+    if (!g_cuda_runtime_active) return;
+    const size_t atN = cudaAtTransformN();
+    const size_t atL = atN >= 4 ? atN / 4 : 1;
+    int phase = (int)(iter % 8);
+    if (phase == 0) {
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        if (!okG) {
+            ++g_ext_fallbacks;
+            BigInt fb = Gpu::Mul(a, b);
+            chkCuda(fb == ref, "cuda.loop_fallback_eq", [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " ref{" + brief(ref) + "}";
+            });
+        } else {
+            ++g_cuda_kernel_ops;
+            ++g_cuda_shared_boundary_ops;
+            chkCudaEqBig("cuda.loop_gpu_mul", out, ref,
+                         "iter=" + std::to_string(iter) + " phase=0 la=1 lb=" +
+                         std::to_string((unsigned long long)lb));
+        }
+    } else if (phase == 1) {
+        size_t n = 4 + ((size_t)(iter % 6) * 60); // 4..304, partial-warp tails
+        size_t lb = n >= 4 ? n / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        rawGpuCompare("cuda.loop_warp_tail_direct", a, b, false, true, true,
+                      "iter=" + std::to_string(iter) + " n=" + std::to_string((unsigned long long)n) +
+                      " la=1 lb=" + std::to_string((unsigned long long)lb));
+    } else if (phase == 2) {
+        // Below-threshold fallback path, plus selector threshold boundary.
+        size_t lb = atN >= 8 ? atN / 4 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        ++g_cuda_minlimb_boundaries;
+        if (!okG) ++g_ext_fallbacks;
+        BigInt fb = Gpu::Mul(a, b);
+        chkCuda(!okG && fb == ref, "cuda.loop_minlimbs_below_fallback",
+                [&]() -> std::string {
+                    return "iter=" + std::to_string(iter) + " lb=" + std::to_string((unsigned long long)lb) +
+                           " explicit_gpu_ok=" + std::to_string(okG ? 1 : 0) +
+                           " fallbackEq=" + std::to_string(fb == ref ? 1 : 0);
+                });
+    } else if (phase == 3) {
+        size_t sum = atN / 2 > 129 ? atN / 2 - 129 : 2;
+        size_t la = sum / 2 + 1;
+        size_t lb = sum > la ? sum - la : 1;
+        BigInt a = ones(la), b = ones(lb);
+        BigInt ref = mul(a, b);
+        BigInt out;
+        bool okG = Gpu::Mul(a, b, out);
+        ++g_ext_ops;
+        if (!okG) {
+            ++g_ext_fallbacks;
+            chkCuda(false, "cuda.loop_odd_blocks_gpu", [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " la=" + std::to_string((unsigned long long)la) +
+                       " lb=" + std::to_string((unsigned long long)lb) + " explicit_gpu_failed=1";
+            });
+        } else {
+            ++g_cuda_kernel_ops; ++g_cuda_warp_tail_ops;
+            chkCudaEqBig("cuda.loop_odd_blocks_gpu", out, ref,
+                         "iter=" + std::to_string(iter) + " la=" +
+                         std::to_string((unsigned long long)la) + " lb=" +
+                         std::to_string((unsigned long long)lb));
+        }
+    } else if (phase == 4) {
+        BigInt a = ones(atL);
+        BigInt ref = mul(a, a);
+        BigInt out;
+        bool okG = Gpu::Mul(a, a, out);
+        ++g_ext_ops;
+        if (!okG) {
+            ++g_ext_fallbacks;
+            chkCuda(false, "cuda.loop_square_gpu", [&]() -> std::string {
+                return "iter=" + std::to_string(iter) + " limbs=" +
+                       std::to_string((unsigned long long)a.d.size()) + " explicit_gpu_failed=1";
+            });
+        } else {
+            ++g_cuda_kernel_ops;
+            chkCudaEqBig("cuda.loop_square_gpu", out, ref,
+                         "iter=" + std::to_string(iter) + " limbs=" +
+                         std::to_string((unsigned long long)a.d.size()));
+        }
+    } else if (phase == 5) {
+        // fastpath <-> fallback toggle, auto path, repeated consistency
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        Gpu::Disable();
+        BigInt ref = mul(a, b);
+        Gpu::Enable();
+        Gpu::ResetState();
+        BigInt autoR = mul(a, b);
+        bool eqAuto = (autoR == ref);
+        Gpu::Disable();
+        bool dis = !Gpu::Enabled();
+        BigInt cpuR = mul(a, b);
+        bool eqCpu = (cpuR == ref);
+        ++g_ext_ops;
+        ++g_cuda_fastpath_switches;
+        chkCuda(eqAuto && dis && eqCpu, "cuda.loop_fastpath_switch",
+                [&]() -> std::string {
+                    return "iter=" + std::to_string(iter) +
+                           " autoEq=" + std::to_string(eqAuto ? 1 : 0) +
+                           " disabled=" + std::to_string(dis ? 1 : 0) +
+                           " cpuEq=" + std::to_string(eqCpu ? 1 : 0);
+                });
+    } else if (phase == 6) {
+        // Batch path in loop: small batch, immediate per-item comparison.
+        size_t lb = atN >= 4 ? atN / 2 - 1 : 1;
+        if (lb < 1) lb = 1;
+        BigInt a = ones(1), b = ones(lb);
+        int jobs = 1 + (int)(iter % 3);
+        std::vector<BigInt> A((size_t)jobs, a), B((size_t)jobs, b), out;
+        int got = Gpu::MulBatch(A, B, out, 0);
+        ++g_ext_ops;
+        g_ext_ops += jobs - 1;
+        ++g_cuda_batch_ops;
+        BigInt want = mul(a, b);
+        bool ok = (got == jobs && (int)out.size() == jobs);
+        if (!ok) ++g_ext_fallbacks;
+        for (int j = 0; ok && j < jobs; ++j) {
+            if (!(out[(size_t)j] == want)) {
+                ok = false;
+                ++g_ext_fallbacks;
+                chkCudaEqBig("cuda.loop_batch_mismatch", out[(size_t)j], want,
+                             "iter=" + std::to_string(iter) + " jobs=" + std::to_string(jobs) +
+                             " idx=" + std::to_string(j));
+                break;
+            }
+            ++g_cuda_kernel_ops;
+        }
+        chkCuda(ok, "cuda.loop_batch_path", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " jobs=" + std::to_string(jobs) +
+                   " gotCount=" + std::to_string(got) + " la=1 lb=" +
+                   std::to_string((unsigned long long)lb);
+        });
+    } else {
+        // Capacity guard + selector fallback path.
+        GpuCaps c = Gpu::ActiveCaps();
+        int maxLog = c.maxNttLog > 0 ? c.maxNttLog : 21;
+        size_t maxN = (size_t)1 << maxLog;
+        size_t la = maxN / 2 > 0 ? maxN / 2 : 1;
+        GpuPlan p = Gpu::SelectPlan(c, la, la);
+        ++g_ext_ops;
+        ++g_cuda_capacity_boundaries;
+        if (!p.useGpu) { ++g_ext_fallbacks; ++g_cuda_selector_fallbacks; }
+        chkCuda(!p.useGpu && std::strstr(p.reason, "capacity") != nullptr,
+                "cuda.loop_capacity_selector_fallback", [&]() -> std::string {
+                    return "iter=" + std::to_string(iter) + " maxLog=" + std::to_string(maxLog) +
+                           " la=" + std::to_string((unsigned long long)la) +
+                           " reason='" + p.reason + "'";
+                });
+        BigInt dummy(1);
+        std::vector<u64> obuf(8, 0);
+        int olen = 0;
+        size_t overL = maxLog >= 2 ? ((size_t)1 << (maxLog - 1)) : 1;
+        int rc = myriad_cuda_mul_direct(dummy.d.data(), (int)overL,
+                                        dummy.d.data(), (int)overL,
+                                        obuf.data(), &olen, 0);
+        ++g_ext_ops;
+        ++g_cuda_capacity_boundaries;
+        ++g_ext_fallbacks;
+        chkCuda(rc == -20, "cuda.loop_capacity_guard", [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " maxLog=" + std::to_string(maxLog) +
+                   " overL=" + std::to_string((unsigned long long)overL) +
+                   " rc=" + std::to_string(rc);
+        });
+    }
+    (void)rng;
+}
+#else
+void cudaLoopStep(long long iter, std::mt19937_64 &rng) { (void)iter; (void)rng; }
+#endif
+
+void announceExtensions(bool cuda_opt, bool par_opt, const std::string &backends) {
+#if MYRIAD_ENABLE_CUDA
+    if (!cuda_opt) {
+        std::printf("CUDA_SKIP=not_requested (default CPU path; use --cuda or MYRIAD_24H_CUDA=1)\n");
+    }
+#else
+    if (!cuda_opt) {
+        std::printf("CUDA_SKIP=not_requested (default CPU path; use --cuda or MYRIAD_24H_CUDA=1)\n");
+    } else {
+        std::printf("CUDA_SKIP=not_compiled (MYRIAD_ENABLE_CUDA=0; rebuild with -DMYRIAD_ENABLE_CUDA=1 and link myriad_cuda backend)\n");
+    }
+#endif
+    if (!par_opt) {
+        std::printf("PARALLEL_SKIP=not_requested (use --parallel or MYRIAD_24H_PARALLEL=1)\n");
+    }
+#if MYRIAD_DISABLE_PAR
+    else {
+        std::printf("PARALLEL_SKIP=compiled_with_MYRIAD_DISABLE_PAR=1 (rebuild without it for parallel dispatch)\n");
+    }
+#endif
+    if (backends.empty()) {
+        std::printf("BACKENDS_SKIP=not_requested (use --backends auto,scalar,sse2,avx1,avx2,avx512)\n");
+    }
+    std::fflush(stdout);
+}
+
+// ---------------------------------------------------------------------------
 // CLI / environment / summary
 // ---------------------------------------------------------------------------
 
 void printUsage(const char *prog) {
     std::printf(
         "Usage: %s [--hours H] [--minutes M] [--seconds S] [--seed N]\n"
-        "          [--progress-sec P] [--max-iters N] [--help]\n"
+        "          [--progress-sec P] [--max-iters N]\n"
+        "          [--boundary-ratio R] [--threshold-ratio R] [--no-strict-ratios]\n"
+        "          [--cuda] [--parallel] [--backends LIST] [--help]\n"
         "Default duration: 24 hours. Last duration option on the command line wins.\n"
+        "Stratified loop quotas: boundary >=35%%, threshold/transition >=15%%,\n"
+        "remaining random; default 24h run FAILs if actual ratios are below target.\n"
+        "Extensions are opt-in only; default CPU run never initializes CUDA.\n"
+        "  --cuda           explicit CUDA extension (compiled MYRIAD_ENABLE_CUDA=1;\n"
+        "                   unavailable device is a FAIL, not a silent skip)\n"
+        "  --parallel       explicit parallel worker-pool extension\n"
+        "  --backends LIST  comma list: auto,scalar,sse2,avx1,avx2,avx512\n"
         "Environment: MYRIAD_24H_HOURS/MINUTES/SECONDS, MYRIAD_24H_SEED,\n"
-        "             MYRIAD_24H_PROGRESS_SEC, MYRIAD_24H_MAX_ITERS\n"
-        "Exit: 0 PASS, 1 FAIL, 2 bad arguments, 130 interrupted.\n",
+        "             MYRIAD_24H_PROGRESS_SEC, MYRIAD_24H_MAX_ITERS,\n"
+        "             MYRIAD_24H_BOUNDARY_RATIO, MYRIAD_24H_THRESHOLD_RATIO,\n"
+        "             MYRIAD_24H_CUDA, MYRIAD_24H_PARALLEL, MYRIAD_24H_BACKENDS\n"
+        "Exit: 0 PASS, 1 FAIL, 2 bad arguments, 130 interrupted.\n"
+        "Note: this repository has no JIT implementation; JIT is not claimed or run.\n",
         prog);
+}
+
+std::string envStr(const char *name) {
+    const char *s = std::getenv(name);
+    return s ? std::string(s) : std::string();
 }
 
 bool envDouble(const char *name, double &out) {
@@ -961,7 +2281,9 @@ bool envU64(const char *name, uint64_t &out) {
 }
 
 void printSummary(const char *result, double elapsed, double requested,
-                  long long iters, uint64_t seed) {
+                  long long iters, uint64_t seed, double boundaryTarget,
+                  double thresholdTarget) {
+    double denom = iters > 0 ? (double)iters : 1.0;
     std::printf("============================================================\n");
     std::printf("RESULT=%s\n", result);
     std::printf("checks=%lld\n", g_checks);
@@ -970,6 +2292,30 @@ void printSummary(const char *result, double elapsed, double requested,
     std::printf("iterations=%lld\n", iters);
     std::printf("elapsed_s=%.3f\n", elapsed);
     std::printf("requested_s=%.3f\n", requested);
+    std::printf("boundary_iters=%lld\n", g_cat_boundary);
+    std::printf("threshold_iters=%lld\n", g_cat_threshold);
+    std::printf("random_iters=%lld\n", g_cat_random);
+    std::printf("boundary_ratio=%.6f\n", (double)g_cat_boundary / denom);
+    std::printf("boundary_target=%.6f\n", boundaryTarget);
+    std::printf("threshold_ratio=%.6f\n", (double)g_cat_threshold / denom);
+    std::printf("threshold_target=%.6f\n", thresholdTarget);
+    std::printf("ext_ops=%lld\n", g_ext_ops);
+    std::printf("ext_fallbacks=%lld\n", g_ext_fallbacks);
+    std::printf("cuda_checks=%lld\n", g_cuda_checks);
+    std::printf("cuda_fail=%lld\n", g_cuda_fails);
+    std::printf("cuda_kernel_ops=%lld\n", g_cuda_kernel_ops);
+    std::printf("cuda_warp_tail_ops=%lld\n", g_cuda_warp_tail_ops);
+    std::printf("cuda_shared_boundary_ops=%lld\n", g_cuda_shared_boundary_ops);
+    std::printf("cuda_capacity_boundaries=%lld\n", g_cuda_capacity_boundaries);
+    std::printf("cuda_batch_boundaries=%lld\n", g_cuda_batch_boundaries);
+    std::printf("cuda_batch_ops=%lld\n", g_cuda_batch_ops);
+    std::printf("cuda_fastpath_switches=%lld\n", g_cuda_fastpath_switches);
+    std::printf("cuda_minlimb_boundaries=%lld\n", g_cuda_minlimb_boundaries);
+    std::printf("cuda_selector_fallbacks=%lld\n", g_cuda_selector_fallbacks);
+    std::printf("parallel_checks=%lld\n", g_parallel_checks);
+    std::printf("parallel_fail=%lld\n", g_parallel_fails);
+    std::printf("backend_checks=%lld\n", g_backend_checks);
+    std::printf("backend_fail=%lld\n", g_backend_fails);
     std::printf("============================================================\n");
     std::fflush(stdout);
 }
@@ -981,18 +2327,29 @@ int main(int argc, char **argv) {
     double progress_s = 30.0;
     long long max_iters = 0;
     uint64_t seed = 0x24c0ffee20261228ULL;
+    double boundary_ratio = 0.35;
+    double threshold_ratio = 0.15;
+    bool strict_ratios = true;
+    bool cuda_opt = false;
+    bool par_opt = false;
 
     double dv = 0.0;
     if (envDouble("MYRIAD_24H_SECONDS", dv)) duration_s = dv;
     if (envDouble("MYRIAD_24H_MINUTES", dv)) duration_s = dv * 60.0;
     if (envDouble("MYRIAD_24H_HOURS", dv)) duration_s = dv * 3600.0;
     if (envDouble("MYRIAD_24H_PROGRESS_SEC", dv)) progress_s = dv;
+    if (envDouble("MYRIAD_24H_BOUNDARY_RATIO", dv)) boundary_ratio = dv;
+    if (envDouble("MYRIAD_24H_THRESHOLD_RATIO", dv)) threshold_ratio = dv;
+    std::string backends = envStr("MYRIAD_24H_BACKENDS");
     {
         uint64_t uv = 0;
         if (envU64("MYRIAD_24H_SEED", uv)) seed = uv;
         if (envU64("MYRIAD_24H_MAX_ITERS", uv)) max_iters = (long long)uv;
+        if (envU64("MYRIAD_24H_CUDA", uv)) cuda_opt = (uv != 0);
+        if (envU64("MYRIAD_24H_PARALLEL", uv)) par_opt = (uv != 0);
     }
 
+    std::string backend_child;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto need = [&](const char *name) -> std::string {
@@ -1018,11 +2375,33 @@ int main(int argc, char **argv) {
             progress_s = std::atof(need("--progress-sec").c_str());
         } else if (a == "--max-iters") {
             max_iters = std::atoll(need("--max-iters").c_str());
+        } else if (a == "--boundary-ratio") {
+            boundary_ratio = std::atof(need("--boundary-ratio").c_str());
+        } else if (a == "--threshold-ratio") {
+            threshold_ratio = std::atof(need("--threshold-ratio").c_str());
+        } else if (a == "--strict-ratios") {
+            strict_ratios = true;
+        } else if (a == "--no-strict-ratios") {
+            strict_ratios = false;
+        } else if (a == "--cuda") {
+            cuda_opt = true;
+        } else if (a == "--parallel") {
+            par_opt = true;
+        } else if (a == "--backends") {
+            backends = need("--backends");
+        } else if (a.compare(0, 11, "--backends=") == 0) {
+            backends = a.substr(11);
+        } else if (a == "--backend-one") {
+            backend_child = need("--backend-one");
         } else {
             std::printf("error: unknown argument %s\n", a.c_str());
             printUsage(argv[0]);
             return 2;
         }
+    }
+    if (!backend_child.empty()) {
+        setEnvVar("MYRIAD_FORCE_BACKEND", backend_child.c_str());
+        return runBackendSingle(backend_child);
     }
     if (!(duration_s >= 0.0)) {
         std::printf("error: duration must be >= 0\n");
@@ -1033,15 +2412,39 @@ int main(int argc, char **argv) {
         std::printf("error: --max-iters must be >= 0\n");
         return 2;
     }
+    if (!(boundary_ratio >= 0.0 && boundary_ratio <= 1.0) ||
+        !(threshold_ratio >= 0.0 && threshold_ratio <= 1.0) ||
+        boundary_ratio + threshold_ratio > 1.0 + 1e-9) {
+        std::printf("error: invalid ratios boundary=%.6f threshold=%.6f (need 0..1 and sum<=1)\n",
+                    boundary_ratio, threshold_ratio);
+        return 2;
+    }
+    if (!backends.empty()) {
+        std::vector<std::string> bits = splitCsv(backends);
+        if (bits.empty()) {
+            std::printf("error: --backends list is empty\n");
+            return 2;
+        }
+        for (size_t k = 0; k < bits.size(); ++k) {
+            if (!isKnownBackendName(bits[k])) {
+                std::printf("error: unknown backend '%s' (use auto,scalar,sse2,avx1,avx2,avx512,neon)\n",
+                            bits[k].c_str());
+                return 2;
+            }
+        }
+    }
 
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
 
     const double t0 = now_s();
     std::printf("Myriad test_24h START seed=0x%016llx duration_s=%.3f "
-                "progress_s=%.3f max_iters=%lld\n",
-                (unsigned long long)seed, duration_s, progress_s, max_iters);
+                "progress_s=%.3f max_iters=%lld boundary_target=%.3f threshold_target=%.3f "
+                "strict_ratios=%d\n",
+                (unsigned long long)seed, duration_s, progress_s, max_iters,
+                boundary_ratio, threshold_ratio, strict_ratios ? 1 : 0);
     std::fflush(stdout);
+    announceExtensions(cuda_opt, par_opt, backends);
 
     g_iter = 0;
     std::printf("DIRECTED begin\n");
@@ -1052,12 +2455,21 @@ int main(int argc, char **argv) {
                 g_checks, g_fails, directed_elapsed);
     std::fflush(stdout);
 
+    if (g_fails == 0 && !g_stop) {
+        if (cuda_opt) runCudaExtension(cuda_opt);
+        if (g_fails == 0 && !g_stop && par_opt) runParallelExtension(par_opt);
+        if (g_fails == 0 && !g_stop && !backends.empty())
+            runBackendsExtension(backends, argv[0]);
+    }
+
     if (g_fails > 0) {
-        printSummary("FAIL", now_s() - t0, duration_s, 0, seed);
+        printSummary("FAIL", now_s() - t0, duration_s, 0, seed,
+                     boundary_ratio, threshold_ratio);
         return 1;
     }
     if (g_stop) {
-        printSummary("INTERRUPTED", now_s() - t0, duration_s, 0, seed);
+        printSummary("INTERRUPTED", now_s() - t0, duration_s, 0, seed,
+                     boundary_ratio, threshold_ratio);
         return 130;
     }
 
@@ -1074,8 +2486,20 @@ int main(int argc, char **argv) {
 
         ++iter;
         g_iter = iter;
+        IterClass cls = pickIterClass(iter, boundary_ratio, threshold_ratio);
         try {
-            randomIteration(rng, iter);
+            if (cls == CLS_BOUNDARY) {
+                boundaryIteration(rng, iter);
+                ++g_cat_boundary;
+            } else if (cls == CLS_THRESHOLD) {
+                thresholdIteration(rng, iter);
+                ++g_cat_threshold;
+            } else {
+                randomIteration(rng, iter);
+                ++g_cat_random;
+            }
+            if (cuda_opt) cudaLoopStep(iter, rng);
+            if (par_opt) parallelLoopStep(iter);
         } catch (const std::exception &e) {
             ++g_checks;
             failReport("rand.exception", std::string("what=") + e.what());
@@ -1088,11 +2512,44 @@ int main(int argc, char **argv) {
         el = now_s() - t0;
         if (el - last_progress >= progress_s) {
             last_progress = el;
-            std::printf("PROGRESS iter=%lld elapsed_s=%.3f checks=%lld fail=%lld\n",
-                        iter, el, g_checks, g_fails);
+            std::printf("PROGRESS iter=%lld elapsed_s=%.3f checks=%lld fail=%lld "
+                        "boundary=%lld threshold=%lld random=%lld ext_ops=%lld ext_fb=%lld\n",
+                        iter, el, g_checks, g_fails,
+                        g_cat_boundary, g_cat_threshold, g_cat_random,
+                        g_ext_ops, g_ext_fallbacks);
             std::fflush(stdout);
         }
     }
+
+    if (!interrupted && !g_stop && strict_ratios && iter >= 2 && g_fails == 0) {
+        double br = (double)g_cat_boundary / (double)iter;
+        double tr = (double)g_cat_threshold / (double)iter;
+        if (br + 1e-12 < boundary_ratio) {
+            chk(false, "ratio.boundary", [&]() -> std::string {
+                return "actual=" + std::to_string(br) + " target=" +
+                       std::to_string(boundary_ratio) + " count=" +
+                       std::to_string(g_cat_boundary) + " iterations=" +
+                       std::to_string(iter);
+            });
+        }
+        if (tr + 1e-12 < threshold_ratio) {
+            chk(false, "ratio.threshold", [&]() -> std::string {
+                return "actual=" + std::to_string(tr) + " target=" +
+                       std::to_string(threshold_ratio) + " count=" +
+                       std::to_string(g_cat_threshold) + " iterations=" +
+                       std::to_string(iter);
+            });
+        }
+    }
+
+#if MYRIAD_ENABLE_CUDA
+    if (cuda_opt && g_fails == 0) {
+        chkCuda(g_cuda_kernel_ops > 0, "cuda.kernel_ops_nonzero", [&]() -> std::string {
+            return std::string("explicit --cuda requested and CUDA compiled, but ") +
+                   "cuda_kernel_ops=0 (silent skip is forbidden)";
+        });
+    }
+#endif
 
     double total_elapsed = now_s() - t0;
     const char *result = "PASS";
@@ -1105,6 +2562,7 @@ int main(int argc, char **argv) {
                     iter, total_elapsed, g_checks, g_fails);
         std::fflush(stdout);
     }
-    printSummary(result, total_elapsed, duration_s, iter, seed);
+    printSummary(result, total_elapsed, duration_s, iter, seed,
+                 boundary_ratio, threshold_ratio);
     return rc;
 }
