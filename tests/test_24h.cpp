@@ -93,6 +93,9 @@ long long g_parallel_checks = 0;
 long long g_parallel_fails = 0;
 long long g_backend_checks = 0;
 long long g_backend_fails = 0;
+long long g_ext_backend_checks = 0;
+long long g_ext_backend_fails = 0;
+long long g_ext_backend_ops = 0;
 long long g_cat_boundary = 0;
 long long g_cat_threshold = 0;
 long long g_cat_random = 0;
@@ -2202,7 +2205,134 @@ void cudaLoopStep(long long iter, std::mt19937_64 &rng) {
 void cudaLoopStep(long long iter, std::mt19937_64 &rng) { (void)iter; (void)rng; }
 #endif
 
-void announceExtensions(bool cuda_opt, bool par_opt, const std::string &backends) {
+// ---------------------------------------------------------------------------
+// Extension GPU backends (opencl / hip / sycl / metal): strictly opt-in.
+// Default CPU run never probes or initializes them. Requesting one without
+// the matching MYRIAD_ENABLE_<BE>=1 build + linked module is a FAIL (explicit
+// request never silently skips). Extension caps report verified=0 (not
+// verified on real GPU hardware); they are exercised only when explicitly
+// named on the command line.
+// ---------------------------------------------------------------------------
+template <class F>
+void chkExtBackend(bool ok, const char *label, F detail) {
+    ++g_checks; ++g_ext_backend_checks;
+    if (ok) return;
+    ++g_fails; ++g_ext_backend_fails;
+    std::printf("FAIL|iter=%lld|%s|%s\n", g_iter, label, std::string(detail()).c_str());
+    std::fflush(stdout);
+}
+
+struct ExtGpuState {
+    int api;
+    std::string name;
+    bool active;
+    std::string detail;
+};
+std::vector<ExtGpuState> g_ext_gpu;
+bool g_ext_gpu_any_requested = false;
+
+inline int extGpuMulRaw(int api, const u64 *a, int la, const u64 *b, int lb,
+                        u64 *out, int *outLen, int sq) {
+    switch (api) {
+#if MYRIAD_ENABLE_OPENCL
+        case GpuApi::ApiOpencl: return myriad_opencl_mul(a, la, b, lb, out, outLen, sq);
+#endif
+#if MYRIAD_ENABLE_HIP
+        case GpuApi::ApiHip: return myriad_hip_mul(a, la, b, lb, out, outLen, sq);
+#endif
+#if MYRIAD_ENABLE_SYCL
+        case GpuApi::ApiSycl: return myriad_sycl_mul(a, la, b, lb, out, outLen, sq);
+#endif
+#if MYRIAD_ENABLE_METAL
+        case GpuApi::ApiMetal: return myriad_metal_mul(a, la, b, lb, out, outLen, sq);
+#endif
+        default: return -99;
+    }
+}
+
+void setupExtBackends(const std::vector<std::string> &names) {
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::string &n = names[i];
+        int api = GpuApi::ApiNone;
+        bool compiled = false;
+        const char *macro = "";
+        if (n == "opencl") { api = GpuApi::ApiOpencl; compiled = MYRIAD_ENABLE_OPENCL != 0; macro = "MYRIAD_ENABLE_OPENCL"; }
+        else if (n == "hip") { api = GpuApi::ApiHip; compiled = MYRIAD_ENABLE_HIP != 0; macro = "MYRIAD_ENABLE_HIP"; }
+        else if (n == "sycl") { api = GpuApi::ApiSycl; compiled = MYRIAD_ENABLE_SYCL != 0; macro = "MYRIAD_ENABLE_SYCL"; }
+        else if (n == "metal") { api = GpuApi::ApiMetal; compiled = MYRIAD_ENABLE_METAL != 0; macro = "MYRIAD_ENABLE_METAL"; }
+        else continue; // isa / jit are handled by the ISA/JIT extension hook
+        g_ext_gpu_any_requested = true;
+        ExtGpuState st;
+        st.api = api; st.name = n; st.active = false;
+        if (!compiled) {
+            st.detail = std::string("not compiled: rebuild with -D") + macro + "=1 and link extension module";
+        } else {
+            std::vector<GpuCaps> bs = Gpu::Backends();
+            bool found = false;
+            for (size_t k = 0; k < bs.size(); ++k) {
+                if (bs[k].backendApi != api) continue;
+                found = true;
+                if (bs[k].usable) {
+                    st.active = true;
+                    st.detail = "usable: " + bs[k].name + (bs[k].verified ? " (verified)" : " (unverified)");
+                } else {
+                    st.detail = "device not usable: " + bs[k].note;
+                }
+            }
+            if (!found) st.detail = "backend entry missing from Gpu::Backends()";
+        }
+        g_ext_gpu.push_back(st);
+        const std::string detail = g_ext_gpu.back().detail;
+        chkExtBackend(st.active, ("ext_backend." + n + ".available").c_str(), [&detail, &n]() -> std::string {
+            return "ext_backend=" + n + " " + detail;
+        });
+        std::printf("EXT_BACKEND_%s=%s (%s)\n", st.active ? "ACTIVE" : "UNAVAILABLE",
+                    n.c_str(), detail.c_str());
+        std::fflush(stdout);
+    }
+}
+
+void extBackendLoopStep(long long iter, std::mt19937_64 &rng) {
+    if (g_ext_gpu.empty()) return;
+    bool anyActive = false;
+    for (size_t k = 0; k < g_ext_gpu.size(); ++k) if (g_ext_gpu[k].active) anyActive = true;
+    if (!anyActive) return;
+    if ((iter % 8) != 0) return;
+    for (size_t k = 0; k < g_ext_gpu.size(); ++k) {
+        if (!g_ext_gpu[k].active) continue;
+        if (((iter / 8) % (long long)g_ext_gpu.size()) != (long long)k) continue;
+        size_t la = 128 + (size_t)((iter * 37) % 129); // 128..256 limbs
+        size_t lb = 128 + (size_t)((iter * 53) % 129);
+        BigInt a = rndBigPattern(rng, la, false);
+        BigInt b = rndBigPattern(rng, lb, false);
+        BigInt want = mul(a, b);
+        size_t need = a.d.size() + b.d.size() + 4;
+        std::vector<u64> od(need, 0);
+        int olen = 0;
+        int rc = extGpuMulRaw(g_ext_gpu[k].api, a.d.data(), (int)a.d.size(),
+                              b.d.data(), (int)b.d.size(), od.data(), &olen, 0);
+        ++g_ext_backend_ops;
+        bool ok = (rc == 0 && olen >= 0 && (size_t)olen <= need);
+        BigInt got;
+        if (ok) {
+            got.d.assign(od.begin(), od.begin() + olen);
+            got.norm();
+            ok = (got == want);
+        } else {
+            ++g_ext_fallbacks;
+        }
+        const std::string bname = g_ext_gpu[k].name;
+        chkExtBackend(ok, ("ext_backend." + bname + ".mul").c_str(), [&]() -> std::string {
+            return "iter=" + std::to_string(iter) + " op=" + bname +
+                   " rc=" + std::to_string(rc) + " la=" + std::to_string(a.d.size()) +
+                   " lb=" + std::to_string(b.d.size()) +
+                   " got{" + brief(got) + "} want{" + brief(want) + "}";
+        });
+    }
+}
+
+void announceExtensions(bool cuda_opt, bool par_opt, const std::string &backends,
+                        const std::string &extBackends) {
 #if MYRIAD_ENABLE_CUDA
     if (!cuda_opt) {
         std::printf("CUDA_SKIP=not_requested (default CPU path; use --cuda or MYRIAD_24H_CUDA=1)\n");
@@ -2225,7 +2355,15 @@ void announceExtensions(bool cuda_opt, bool par_opt, const std::string &backends
     if (backends.empty()) {
         std::printf("BACKENDS_SKIP=not_requested (use --backends auto,scalar,sse2,avx1,avx2,avx512)\n");
     }
+    if (extBackends.empty()) {
+        std::printf("EXT_BACKENDS_SKIP=not_requested (use --ext-backends opencl,hip,sycl,metal,isa,jit)\n");
+    }
     std::fflush(stdout);
+}
+
+bool isKnownExtBackendName(const std::string &n) {
+    return n == "opencl" || n == "hip" || n == "sycl" || n == "metal" ||
+           n == "isa" || n == "jit";
 }
 
 // ---------------------------------------------------------------------------
@@ -2237,7 +2375,7 @@ void printUsage(const char *prog) {
         "Usage: %s [--hours H] [--minutes M] [--seconds S] [--seed N]\n"
         "          [--progress-sec P] [--max-iters N]\n"
         "          [--boundary-ratio R] [--threshold-ratio R] [--no-strict-ratios]\n"
-        "          [--cuda] [--parallel] [--backends LIST] [--help]\n"
+        "          [--cuda] [--parallel] [--backends LIST] [--ext-backends LIST] [--help]\n"
         "Default duration: 24 hours. Last duration option on the command line wins.\n"
         "Stratified loop quotas: boundary >=35%%, threshold/transition >=15%%,\n"
         "remaining random; default 24h run FAILs if actual ratios are below target.\n"
@@ -2246,10 +2384,14 @@ void printUsage(const char *prog) {
         "                   unavailable device is a FAIL, not a silent skip)\n"
         "  --parallel       explicit parallel worker-pool extension\n"
         "  --backends LIST  comma list: auto,scalar,sse2,avx1,avx2,avx512\n"
+        "  --ext-backends LIST  comma list: opencl,hip,sycl,metal,isa,jit;\n"
+        "                   explicit request without the matching compiled/linked\n"
+        "                   extension is a FAIL (never a silent skip)\n"
         "Environment: MYRIAD_24H_HOURS/MINUTES/SECONDS, MYRIAD_24H_SEED,\n"
         "             MYRIAD_24H_PROGRESS_SEC, MYRIAD_24H_MAX_ITERS,\n"
         "             MYRIAD_24H_BOUNDARY_RATIO, MYRIAD_24H_THRESHOLD_RATIO,\n"
-        "             MYRIAD_24H_CUDA, MYRIAD_24H_PARALLEL, MYRIAD_24H_BACKENDS\n"
+        "             MYRIAD_24H_CUDA, MYRIAD_24H_PARALLEL, MYRIAD_24H_BACKENDS,\n"
+        "             MYRIAD_24H_EXT_BACKENDS\n"
         "Exit: 0 PASS, 1 FAIL, 2 bad arguments, 130 interrupted.\n"
         "Note: this repository has no JIT implementation; JIT is not claimed or run.\n",
         prog);
@@ -2316,6 +2458,9 @@ void printSummary(const char *result, double elapsed, double requested,
     std::printf("parallel_fail=%lld\n", g_parallel_fails);
     std::printf("backend_checks=%lld\n", g_backend_checks);
     std::printf("backend_fail=%lld\n", g_backend_fails);
+    std::printf("ext_backend_checks=%lld\n", g_ext_backend_checks);
+    std::printf("ext_backend_fail=%lld\n", g_ext_backend_fails);
+    std::printf("ext_backend_ops=%lld\n", g_ext_backend_ops);
     std::printf("============================================================\n");
     std::fflush(stdout);
 }
@@ -2341,6 +2486,7 @@ int main(int argc, char **argv) {
     if (envDouble("MYRIAD_24H_BOUNDARY_RATIO", dv)) boundary_ratio = dv;
     if (envDouble("MYRIAD_24H_THRESHOLD_RATIO", dv)) threshold_ratio = dv;
     std::string backends = envStr("MYRIAD_24H_BACKENDS");
+    std::string extBackends = envStr("MYRIAD_24H_EXT_BACKENDS");
     {
         uint64_t uv = 0;
         if (envU64("MYRIAD_24H_SEED", uv)) seed = uv;
@@ -2391,6 +2537,10 @@ int main(int argc, char **argv) {
             backends = need("--backends");
         } else if (a.compare(0, 11, "--backends=") == 0) {
             backends = a.substr(11);
+        } else if (a == "--ext-backends") {
+            extBackends = need("--ext-backends");
+        } else if (a.compare(0, 15, "--ext-backends=") == 0) {
+            extBackends = a.substr(15);
         } else if (a == "--backend-one") {
             backend_child = need("--backend-one");
         } else {
@@ -2434,6 +2584,22 @@ int main(int argc, char **argv) {
         }
     }
 
+    std::vector<std::string> extBits;
+    if (!extBackends.empty()) {
+        extBits = splitCsv(extBackends);
+        if (extBits.empty()) {
+            std::printf("error: --ext-backends list is empty\n");
+            return 2;
+        }
+        for (size_t k = 0; k < extBits.size(); ++k) {
+            if (!isKnownExtBackendName(extBits[k])) {
+                std::printf("error: unknown ext backend '%s' (use opencl,hip,sycl,metal,isa,jit)\n",
+                            extBits[k].c_str());
+                return 2;
+            }
+        }
+    }
+
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
 
@@ -2444,9 +2610,15 @@ int main(int argc, char **argv) {
                 (unsigned long long)seed, duration_s, progress_s, max_iters,
                 boundary_ratio, threshold_ratio, strict_ratios ? 1 : 0);
     std::fflush(stdout);
-    announceExtensions(cuda_opt, par_opt, backends);
+    announceExtensions(cuda_opt, par_opt, backends, extBackends);
 
     g_iter = 0;
+    if (!extBits.empty()) setupExtBackends(extBits);
+    if (g_fails > 0) {
+        printSummary("FAIL", now_s() - t0, duration_s, 0, seed,
+                     boundary_ratio, threshold_ratio);
+        return 1;
+    }
     std::printf("DIRECTED begin\n");
     std::fflush(stdout);
     runDirected();
@@ -2500,6 +2672,7 @@ int main(int argc, char **argv) {
             }
             if (cuda_opt) cudaLoopStep(iter, rng);
             if (par_opt) parallelLoopStep(iter);
+            if (g_ext_gpu_any_requested) extBackendLoopStep(iter, rng);
         } catch (const std::exception &e) {
             ++g_checks;
             failReport("rand.exception", std::string("what=") + e.what());
@@ -2550,6 +2723,12 @@ int main(int argc, char **argv) {
         });
     }
 #endif
+    if (g_ext_gpu_any_requested && g_fails == 0) {
+        chkExtBackend(g_ext_backend_ops > 0, "ext_backend.ops_nonzero", []() -> std::string {
+            return std::string("explicit --ext-backends requested, but ") +
+                   "ext_backend_ops=0 (silent skip is forbidden)";
+        });
+    }
 
     double total_elapsed = now_s() - t0;
     const char *result = "PASS";
