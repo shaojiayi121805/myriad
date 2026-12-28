@@ -1,0 +1,50 @@
+# BUG G（sqrt / Isqrt 偏小）云主机（可复现环境）验证记录 · 2026-12-28
+
+## 环境
+- 机器：云主机 vm，Linux，2× Xeon 8457C，真实 AVX-512；g++ 11.4.0（Ubuntu 22.04），Python 3.12。
+- 被测快照：main `8a6667a`（云测原始快照，含缺陷），诊断副本 `/home/user/Doubao/chats/38460694807915522/sqrtfix/repo`（已删除 .git；上游原始 vm 仓库未改动）。
+- 对照库：自编译 GMP 6.2.1 静态库（`gmp621/lib/libgmp.a`）。
+- 编译约定：`g++ -O2 -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I<repo>`（GMP 用例另加 `-I<gmp>/include -L<gmp>/lib -lgmp`）。
+
+## 根因
+`src/35_mul_fast.h` Toom-3 求值 `tvEval` 的 point -1 分支：当两半相等（`cmp == 0`）时直接 `return`，
+未把输出缓冲 `out` 清零；残留/垃圾缓冲随后被 `sqrKaraA`/`mulKaraA` 平方或相乘，得到错误平方，
+导致 Isqrt 余数借位误判（c<0），正确候选被多减 1，返回偏小平方根。
+修复 hunk（point -1，`EL` 为求值缓冲 limb 数）：
+
+```
+// 改前（缺陷）
+if (cmp == 0) return;
+// 改后（修复）
+if (cmp == 0) { std::memset(out, 0, EL * sizeof(u64)); return; }
+```
+
+其余求值点（0 / 1 / 2 / 4）与 Toom-3 合并处（`cmp==0` 走 `tvZero`）在快照中均已正确清零，无需改动。
+
+## 改前（缺陷副本，memset 还原为旧 `if (cmp == 0) return;`）
+- 隔离复现 `diag6`：同一 447-limb 向量走 `sqrKara`，`match=0, diffbits=48192`；895-limb 同向量 `match=1`（仅 Toom-3 平方路径触发）。
+- 8 个云端 finding 重放（直接读 `a` 与 GMP 重建 `s²` 两条路）：均 `got<want`，未通过。
+- 回归用例镜像 `diag8`（8 个 fuzzer 根，重建 `s²`，复核 `Isqrt(s²)=s / s²−1=s−1 / s²+1=s` 与 floor 性质）：33 checks，25 failed。
+
+## 改后（memset 修复恢复）
+- 隔离复现 `diag6`：447-limb 与 895-limb 两条 `match=1`。
+- 8 个 finding 重放（直接 `a` + GMP 重建 `s²`，共 16 checks）：**16 checks, 0 failed**。
+- 回归用例镜像 `diag8`：**33 checks, 0 failed**。
+
+### 云主机既有测试（修复后副本）
+非 GMP：
+- test_basic：`all basic checks passed (15 checks)`
+- test_bigtypes：`checks=95 fails=0`
+- test_dispatch：`dispatch/tuning checks passed (backend=avx512)`
+- gpu_selector_test：`=== SELECTOR_TEST checks=15 fail=0 ===`
+
+GMP 对拍：
+- verify_small：`VERIFY_SMALL_TOTAL|total=12|fail=0`
+- verify_radix：`VERIFY_RADIX|total=840|fail=0`
+- verify_fft：`VERIFY_FFT_TOTAL|total=78|fail=0`
+- random_gmp_test：`checks=14328 fails=0`
+- verify_big：`VERIFY_BIG|total=68|fail=0`
+
+## 本地 Windows 对照（不构成复现证据）
+本地 12600kf（g++ 16.2.0，MinGW UCRT）同一份源码非 GMP 套件全绿；该环境不触发本缺陷（编译器/环境运气，非正确性保证）。
+本地链接 GMP 静态库报 `undefined reference to __imp___iob_func`（该 .a 与本地 UCRT 工具链不匹配，环境问题，与本次改动无关）；GMP 对拍结果以上述云主机记录为准。

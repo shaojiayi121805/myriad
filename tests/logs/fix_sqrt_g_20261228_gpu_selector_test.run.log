@@ -1,0 +1,16 @@
+PASS|sm75-mid|useGpu=1
+PASS|sm80-mid|useGpu=1
+PASS|sm89-mid|useGpu=1
+PASS|sm90-mid|useGpu=1
+PASS|sm120-mid|useGpu=1
+PASS|small-shmem|cpu|reason=设备协作启动/共享内存能力不足，回退 CPU
+PASS|warp64-mid|useGpu=1
+PASS|unknown-vendor|cpu|reason=厂商后端未实现/未验证
+PASS|zero-caps|cpu|reason=后端/设备不可用
+PASS|unusable|cpu|reason=后端/设备不可用
+PASS|tiny|cpu|reason=规模小于 GPU 最小阈值
+PASS|oversized|cpu|reason=超出设备 NTT 容量上限
+PASS|unequal-len|useGpu=1
+PASS|backends|count=1|probe=0|note=CUDA 后端未编译（MYRIAD_ENABLE_CUDA=0）；其它厂商后端未实现
+PASS|active-caps|usable=0
+=== SELECTOR_TEST checks=15 fail=0 ===

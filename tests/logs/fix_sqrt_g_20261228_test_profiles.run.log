@@ -1,0 +1,2 @@
+profile=legacy arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=legacy)
