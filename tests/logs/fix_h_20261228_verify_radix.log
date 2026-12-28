@@ -1,0 +1,4 @@
+=== build verify_radix ===
+=== run verify_radix ===
+VERIFY_RADIX|total=840|fail=0
+rc=0

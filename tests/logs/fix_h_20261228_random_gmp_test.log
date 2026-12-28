@@ -1,0 +1,4 @@
+=== build random_gmp_test ===
+=== run random_gmp_test ===
+checks=14328 fails=0
+rc=0

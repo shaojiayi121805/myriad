@@ -1,0 +1,4 @@
+=== build test_bigtypes ===
+=== run test_bigtypes ===
+checks=95 fails=0
+rc=0

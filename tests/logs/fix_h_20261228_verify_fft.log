@@ -1,0 +1,30 @@
+=== build verify_fft ===
+=== run verify_fft ===
+OK|n=1
+OK|n=2
+OK|n=8
+OK|n=16
+OK|n=48
+OK|n=56
+OK|n=100
+OK|n=256
+OK|n=320
+OK|n=384
+OK|n=448
+OK|n=512
+OK|n=640
+OK|n=768
+OK|n=896
+OK|n=1024
+OK|n=1039
+OK|n=1152
+OK|n=1280
+OK|n=1408
+OK|n=1536
+OK|n=1664
+OK|n=1792
+OK|n=2048
+OK|n=2560
+OK|n=5191
+VERIFY_FFT_TOTAL|total=78|fail=0
+rc=0

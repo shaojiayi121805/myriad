@@ -1,0 +1,5 @@
+=== build test_profiles ===
+=== run test_profiles ===
+profile=legacy arch=x86_64 backend=avx2 avx512=0
+profile checks passed (profile=legacy)
+rc=0

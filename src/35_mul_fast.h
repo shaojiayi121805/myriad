@@ -2600,17 +2600,24 @@ namespace gjfft {
 
 // Split 64-bit limbs into b-bit digits. The largest convolution coefficient is
 // roughly (2^b-1)^2 * min(digits_a, digits_b).  At N<=131072 keep <=2^49
-// (verified exact on all-ones limbs, including 18-bit N=16384 and 17-bit
-// N=65536); at N=262144 lower the bound to 2^48 because 25966 all-ones limbs
-// with 16-bit chunks (max coeff 4.46e14) rounded wrongly against GMP in both
-// fftMulRaw and fftSqrRaw.  2^48 forces 15-bit there and was verified exact.
+// (verified exact on all-ones limbs for 17-bit N=65536); at N=262144 lower the
+// bound to 2^48 because 25966 all-ones limbs with 16-bit chunks (max coeff
+// 4.46e14) rounded wrongly against GMP in both fftMulRaw and fftSqrRaw.  2^48
+// forces 15-bit there and was verified exact.
+//
+// 18-bit chunks are deliberately NOT in the candidate set: on maximal operands
+// the double-precision FFT roundoff at 18 bits pushes near-zero cancellation
+// coefficients across the rounding boundary (silent single-limb or high-half
+// errors in both fftSqrRaw and fftMulRaw, e.g. all-ones squares at 1834/2302
+// limbs and asymmetric ~4095x2049 products at N=32768).  The 17/16/15-bit bands
+// keep enough headroom and are exercised by the regression suite.
 // Pick the smallest N that satisfies that bound, preferring more bits on ties.
 static const int kFftBits = 17;
 
 static inline int fftChooseBits(size_t na, size_t nb) {
     int bestBits = kFftBits;
     size_t bestN = (size_t)-1;
-    for (int b = 18; b >= 15; b--) {
+    for (int b = 17; b >= 15; b--) {
         size_t da = (na * 64 + (size_t)b - 1) / (size_t)b;
         size_t db = (nb * 64 + (size_t)b - 1) / (size_t)b;
         size_t need = da + db - 1;
@@ -3439,8 +3446,8 @@ static void roundInterleaved(const double *er, const double *oi, double scale,
 // ~2300us at N=131072, ~5600us at N=262144; square FFT has its own table
 // below (it uses an M-point forward instead of an N-point forward).
 // Toom fallback model fitted to measured single-thread timings (1.35x for
-// unequal operands).  At 2200x2200 the 18-bit plan uses N=16384 instead of
-// 32768, making FFT faster than Toom there.
+// unequal operands).  The 17-bit plan at ~2200x2200 uses N=32768, making FFT
+// faster than Toom there.
 static inline bool fftWins(size_t na, size_t nb, bool square) {
     size_t lo = na < nb ? na : nb, hi = na < nb ? nb : na;
     if (lo < ::myriad::tuning::fftThresh()) return false;
