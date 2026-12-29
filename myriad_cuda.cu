@@ -919,7 +919,11 @@ __device__ __forceinline__ void stage_inv_shared_generic(u32 *__restrict__ sx,
     }
 }
 
+// sx[] keeps the original 16KB shared footprint (occupancy unchanged); the actual
+// local transform tile is capped at 1024 so n>=4096 creates enough cooperative
+// blocks (3*n/1024) to fill the GPU instead of 3*n/4096 under-filling it.
 static const u32 FAST_C = 4096u;
+static const u32 FAST_LOCAL = 1024u;
 __global__ void __launch_bounds__(256, 4)
 k_fast_fused(u32 *__restrict__ A, u32 *__restrict__ B,
              const u64 *__restrict__ inA, int la,
@@ -946,7 +950,7 @@ k_fast_fused(u32 *__restrict__ A, u32 *__restrict__ B,
     int lane = tid & 31;
     int warp = tid >> 5;
     int NW = blockDim.x >> 5;
-    int L = (n < (int)FAST_C) ? n : (int)FAST_C;
+    int L = (n < (int)FAST_LOCAL) ? n : (int)FAST_LOCAL;
     int chunks = n / L;
     int phase = 0;
     int T = NC * blockDim.x;
@@ -1443,7 +1447,8 @@ static int ntt3(u32 *dX, int n, int logN, const u32 *dTW, bool inv, cudaStream_t
 
 // 快速路径：全 n 范围（2^2..2^21）走常驻 grid + 自旋屏障，单 kernel 完成全部 NTT；
 // 随后 GPU 端 Garner CRT + 并行进位链直接生成最终 64 位 limb，主机只做一次 D2H。
-// L=4096 / 共享内存约 18KB，occupancy 4 blocks/SM（NC 动态由 cudaOccupancy 保证常驻）。
+// 局部 tile 上限 1024（sx 保留 16KB 共享内存布局，occupancy 4 blocks/SM）；
+// NC 动态由 cudaOccupancy 保证常驻。
 static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
                          bool square, int n, int logN, u64 *out, int *outLen) {
     int needw = 2 * (la + lb) - 1;
@@ -1453,7 +1458,7 @@ static int mul_impl_fast(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb,
     u32 s0 = hostModPow((u64)n, (u64)BP1 - 2, BP1);
     u32 s1 = hostModPow((u64)n, (u64)BP2 - 2, BP2);
     u32 s2 = hostModPow((u64)n, (u64)BP3 - 2, BP3);
-    int localL = (n < (int)FAST_C) ? n : (int)FAST_C;
+    int localL = (n < (int)FAST_LOCAL) ? n : (int)FAST_LOCAL;
     int chunks = n / localL;
     int NC = chunks < c->maxNC ? chunks : c->maxNC;
     if (NC < 1) NC = 1;
@@ -1546,7 +1551,7 @@ static int mul_impl_ctx(GpuCtx *c, const u64 *a, int la, const u64 *b, int lb, b
             drain_stream(c); return -7;
         }
     }
-    int localL = (n < (int)FAST_C) ? n : (int)FAST_C;
+    int localL = (n < (int)FAST_LOCAL) ? n : (int)FAST_LOCAL;
     int chunks = n / localL;
     int ncTry = chunks < c->maxNC ? chunks : c->maxNC;
     if (ncTry < 1) ncTry = 1;
@@ -1771,8 +1776,9 @@ MYRIAD_CUDA_API int myriad_cuda_mul_direct(const u64 *a, int la, const u64 *b, i
 }
 
 /* 批量：A 的第 j 个任务在 A + j*lda，长度 la[j]；B 同理；结果写 out + j*ldo，
-   outLens[j] 返回 limb 数。多任务按池槽位分到多个宿主线程并发提交，每槽位独立
-   上下文 + 独立非阻塞流；线程创建失败时回退逐个串行。 */
+   outLens[j] 返回 limb 数。单线程顺序执行并只租用一套上下文：旋转因子表、
+   输入/工作区缓冲和 stream 在整个批次内复用，避免每批创建 N 个宿主线程以及
+   多个协作 kernel/上下文之间的争用。外层并发仍可由多个调用线程各租一套上下文。 */
 MYRIAD_CUDA_API int myriad_cuda_batch_mul(const u64 *A, const int *la, const u64 *B, const int *lb,
                          int jobs, int lda, int ldb, int n, int square,
                          u64 *out, int ldo, int *outLens) {
@@ -1781,41 +1787,18 @@ MYRIAD_CUDA_API int myriad_cuda_batch_mul(const u64 *A, const int *la, const u64
     if (lda <= 0 || ldb <= 0 || ldo <= 0) return -2;
     g_lastErr = 0;
 
-    int workers = jobs < poolMaxCtx() ? jobs : poolMaxCtx();
-    if (workers < 1) workers = 1;
-    std::vector<int> rc(jobs, 0);
-
-    auto runTask = [&](int j) {
-        int ol = 0;
-        int r = mul_impl(A + (size_t)j * lda, la[j], B + (size_t)j * ldb, lb[j],
-                         square != 0, out + (size_t)j * ldo, &ol);
-        rc[j] = r;
-        outLens[j] = ol;
-    };
-
-    bool threaded = false;
-    try {
-        std::vector<std::thread> th;
-        th.reserve(workers);
-        for (int w = 0; w < workers; ++w) {
-            th.emplace_back([&, w]() {
-                for (int j = w; j < jobs; j += workers) runTask(j);
-            });
-        }
-        for (auto &t : th) t.join();
-        threaded = true;
-    } catch (...) {
-        threaded = false;
-    }
-    if (!threaded) {
-        for (int j = 0; j < jobs; ++j) runTask(j);
-    }
-
+    GpuLease lease;
     for (int j = 0; j < jobs; ++j) {
-        if (rc[j] != 0) {
-            if (g_lastErr == 0) g_lastErr = rc[j];
-            return rc[j];
+        int ol = 0;
+        int r = mul_impl_ctx(lease.c, A + (size_t)j * lda, la[j],
+                             B + (size_t)j * ldb, lb[j],
+                             square != 0, out + (size_t)j * ldo, &ol);
+        if (r != 0) {
+            outLens[j] = 0;
+            if (g_lastErr == 0) g_lastErr = r;
+            return r;
         }
+        outLens[j] = ol;
     }
     return 0;
 }

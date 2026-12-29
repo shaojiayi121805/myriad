@@ -1365,7 +1365,12 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
     bzDivApprN(R, bpn, n, Qlow, qh, ar);
     if (qh != 0) return false;
     u64 guard = Qlow[0];
-    if (guard == 0) return false;
+    // Keep the approximate-quotient guard limb away from both limb boundaries so a
+    // +/-1 low-limb adjustment cannot carry/borrow into the returned high limbs.
+    // Near the boundary the approximate quotient may be one too large (e.g. A=q*B-1
+    // with small guard), so callers must fall back to exact divmod.
+    static const u64 APPROX_GUARD_MARGIN = 4096ULL;
+    if (guard < APPROX_GUARD_MARGIN || guard > ~0ULL - APPROX_GUARD_MARGIN) return false;
     if (guardOut) *guardOut = guard;
     q.resize(n);
     for (size_t i = 0; i + 1 < n; i++) q[i] = Qlow[i + 1];

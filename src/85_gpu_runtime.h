@@ -178,77 +178,85 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
 #if MYRIAD_ENABLE_CUDA
     {
         std::vector<GpuCaps> bs = Backends();
-        int idx = -1;
-        GpuPlan plan = SelectBestBackend(bs, A[0].d.size(), B[0].d.size(), &idx);
-        if (plan.useGpu && idx >= 0 && bs[(size_t)idx].backendApi == GpuApi::ApiCuda &&
-            gpu_detail::deviceOk()) {
-            // ---- original CUDA batched path (unchanged) ----
+        int cudaIdx = -1;
+        for (size_t bi = 0; bi < bs.size(); ++bi) {
+            if (bs[(size_t)bi].backendApi == GpuApi::ApiCuda && bs[(size_t)bi].usable) {
+                cudaIdx = (int)bi;
+                break;
+            }
+        }
+        if (cudaIdx >= 0 && gpu_detail::deviceOk()) {
             int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
             if (chunk < 1) chunk = 1;
             if (chunk > 64) chunk = 64;
-            const bool gpu = true;
-            std::vector<int> ns(m, 0), ids;
+            std::vector<int> ns((size_t)m, 0);
             std::vector<int> uniq;
             std::vector<char> got((size_t)m, 0);
+            int eligible = 0;
             for (int i = 0; i < m; i++) {
-                if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) { out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue; }
+                if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) {
+                    out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue;
+                }
                 int la = (int)A[(size_t)i].d.size(), lb = (int)B[(size_t)i].d.size();
+                GpuPlan p = SelectPlan(bs[(size_t)cudaIdx], (size_t)la, (size_t)lb);
+                if (!p.useGpu) continue;  // below threshold/capacity: CPU fallback for this item
                 int n = gpu_detail::transformLen((size_t)la, (size_t)lb);
-                if (n > (1 << 21)) continue;
+                if (n <= 0 || n > (1 << 21)) continue;
                 ns[(size_t)i] = n;
+                ++eligible;
                 bool seen = false;
                 for (size_t j = 0; j < uniq.size(); j++) if (uniq[j] == n) { seen = true; break; }
                 if (!seen) uniq.push_back(n);
             }
-            for (size_t g = 0; g < uniq.size(); g++) {
-                std::vector<int> pick;
-                for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
-                for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
-                    size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
-                    int jobs = (int)(end - base);
-                    int lda = 1, ldb = 1, n = uniq[g];
-                    for (size_t t = base; t < end; t++) {
-                        int i2 = pick[t];
-                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                        if (la > lda) lda = la;
-                        if (lb > ldb) ldb = lb;
-                    }
-                    GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
-                    std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
-                    for (int j = 0; j < jobs; j++) {
-                        int i2 = pick[(size_t)(base + (size_t)j)];
-                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                        las[(size_t)j] = la; lbs[(size_t)j] = lb;
-                        std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
-                        std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
-                    }
-                    int ldo = n + 4;
-                    GjVec po((size_t)ldo * jobs, 0);
-                    std::vector<int> olens((size_t)jobs, 0);
-                    int rc = -1;
-                    if (gpu)
-                        rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
-                                                  jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
-                    if (rc == 0) {
+            if (eligible > 0) {
+                for (size_t g = 0; g < uniq.size(); g++) {
+                    std::vector<int> pick;
+                    for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
+                    for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
+                        size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
+                        int jobs = (int)(end - base);
+                        int lda = 1, ldb = 1, ldo = 1, n = uniq[g];
+                        for (size_t t = base; t < end; t++) {
+                            int i2 = pick[t];
+                            int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                            if (la > lda) lda = la;
+                            if (lb > ldb) ldb = lb;
+                            if (la + lb > ldo) ldo = la + lb;
+                        }
+                        GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
+                        std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
                         for (int j = 0; j < jobs; j++) {
                             int i2 = pick[(size_t)(base + (size_t)j)];
-                            if (olens[(size_t)j] < 0) continue;
-                            BigInt r;
-                            r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
-                            r.norm();
-                            r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
-                            out[(size_t)i2] = r;
-                            got[(size_t)i2] = 1;
+                            int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                            las[(size_t)j] = la; lbs[(size_t)j] = lb;
+                            std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
+                            std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
+                        }
+                        GjVec po((size_t)ldo * jobs, 0);
+                        std::vector<int> olens((size_t)jobs, 0);
+                        int rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
+                                                      jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
+                        if (rc == 0) {
+                            for (int j = 0; j < jobs; j++) {
+                                int i2 = pick[(size_t)(base + (size_t)j)];
+                                if (olens[(size_t)j] < 0) continue;
+                                BigInt r;
+                                r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
+                                r.norm();
+                                r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
+                                out[(size_t)i2] = r;
+                                got[(size_t)i2] = 1;
+                            }
                         }
                     }
                 }
+                // Fallback: zero, trailing zeros, below-threshold and failed GPU items go to CPU.
+                for (int i = 0; i < m; i++) {
+                    if (got[(size_t)i]) continue;
+                    out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
+                }
+                return m;
             }
-            // Fallback: zero, trailing zeros, infinite modulus, and failed GPU results are all computed on CPU
-            for (int i = 0; i < m; i++) {
-                if (got[(size_t)i]) continue;
-                out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
-            }
-            return m;
         }
     }
 #endif

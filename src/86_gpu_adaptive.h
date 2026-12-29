@@ -110,6 +110,8 @@ inline bool gpuAllowUnverified() {
 // na/nb are operand limb counts.
 inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb, bool allowUnverified) {
     if (!c.usable) return GpuPlan{false, c.vendor, "backend/device unavailable"};
+    if (na == 0 || nb == 0)
+        return GpuPlan{false, c.vendor, "zero operand"};
     const bool cudaLegacy = (c.vendor == GpuVendor::VendorNvidiaCuda) &&
                             (c.backendApi == GpuApi::ApiNone || c.backendApi == GpuApi::ApiCuda);
     if (!cudaLegacy) {
@@ -119,7 +121,12 @@ inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb, bool allowUnve
             return GpuPlan{false, c.vendor,
                 "backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"};
     }
+    // Avoid size_t overflow in 2*(na+nb)-1 and int overflow in the power-of-two loop.
+    if (na > ((size_t)-1) / 2 - nb)
+        return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     size_t needw = 2 * (na + nb) - 1;
+    if (needw > ((size_t)1 << 21))
+        return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     if (n < (int)tuning::cudaMinLimbs())

@@ -161,13 +161,20 @@
 
 **结论**：多流 + 多槽位上下文并发在本机单卡**没有带来批量提升**（8/16 反慢，32/64 持平）；批量相对单核 GMP 仅约 0.94–1.20×，是当前 GPU 后端的明显弱项。原因是快路径常驻 cooperative-grid kernel 占满整卡，跨流/跨上下文在驱动层分时串行。未用 FP32/INT8 TOPS 折算。
 
+**2026-12-30 更新（GPU 阈值 / 批量优化后，RTX 5060 本机实测，原始日志见 `回复/GPU阈值批量优化_20261230/`）：**
+
+- 阈值保持默认 `MYRIAD_CUDA_MIN_LIMBS=16384`（NTT u32 字桶；`n=16384` 覆盖等长操作数约 39k–79k 十进制位，20k 的 `n=8192` 桶低于阈值回退 CPU）；20k 位显式 `Gpu::Mul` 返回 false，由 CPU 回退并验证结果，不再把预期回退记为 FAIL。`gpu_bench`：`CORRECTNESS total=22 fail=0 fallback=2`。
+- 单次完整延迟：20k `fallback_cpu`；50k GPU 0.120 ms / CPU 0.279 ms；100k GPU 0.144 ms / CPU 0.608 ms。fast kernel 局部 tile 由 4096 调到 1024，提高 `n>=4096` 的 cooperative grid 占块数；大尺寸探针 50k–300k 位 GPU 0.107–0.249 ms。
+- 批量 8/16/32/64 × 50k（`Gpu::MulBatch`，整批只租一套上下文并按任务逐项判定阈值；原先每批新建宿主线程、多上下文争用和按首对操作数决定整批的方式已移除）：GPU 0.946 / 2.015 / 4.152 / 8.305 ms，CPU 2.141 / 4.387 / 9.211 / 16.494 ms，GPU 相对 CPU 2.26 / 2.18 / 2.22 / 1.99×；8→64 jobs 时间放大 8.78×，接近线性。批量输出 stride 由 `n+4` 改为实际最大 `la+lb`，避免零初始化数 MB 的填充区。
+
 ### 6.3 GPU 正确性、压力测试与自适应（仅本机 RTX 5060 实测）
 
 - 正确性对拍：20k/50k/100k 位乘法与平方对拍 CPU 逐 limb 与 GMP；边缘 16 任务（30k/50k/70k 不等长混合、奇数任务平方）与批量主组 8/16/32/64 × 50,000 位均无 mismatch；各轮 `total=22 fail=0`。
 - 压力测试：`tests/gpu_stress.cpp` 单轮 1921 对拍（CPU 逐 limb + GMP 双对拍，覆盖随机长度、边界、批量与混合长度）。本机留存 11 轮、共 21,131 对拍 `fail=0`，留存汇总见 `benchmarks/results/gpu_stress_20261227.log`（原始逐轮日志未入库）；每轮 `gpuErr≈55` 为小规模低于 GPU 阈值的预期 CPU 回退，由 CPU 兜底，不属于错误。
 - **历史间歇失败：同签名复现并修复（历史 2 次原始失败日志未留存）**：压力测试与更早记录中曾间歇出现对拍不一致共 2 次（`n=32768`：3634×5191 得 8825 limb vs CPU 8824；5191 平方得 10382 vs 10381，`firstDiff=0`，CPU 与 GMP 双对拍均与 GPU 不一致）。本机排查在 legacy 回退路径按同签名复现：根因是切换 NTT 长度后重建旋转因子表时，对可分页内存的同步 `cudaMemcpy` 返回后设备端 DMA 未保证完成，随后在非阻塞流上启动的 kernel 可能读到旧表。修复：fast/legacy 建表统一改为本流 `cudaMemcpyAsync` + `cudaStreamSynchronize`，并补齐 H2D/D2H 错误路径流排空；新增 `tests/gpu_transition_test.cpp`。本机 RTX 5060 复测（本机测出）：legacy 回退路径 500 轮长度切换（1000 次对拍）+ 默认 fast 路径 500 轮长度切换（1000 次对拍）均 `fail=0 err=0`，见 `tests/logs/gpu_transition_local_20261227.log`。历史 2 次原始失败日志未留存，无法事后重放确认具体路径与触发比例，按“同签名缺陷已复现并修复”记录，不宣称逐次复现历史现场。另：外部评审“pbar 自旋读侧无 acquire 屏障”与当前源码不符（自旋后有 `__threadfence()`）；“`gpuErr=55` 含 near-capacity 真错误”与原始日志不符（55 条全为 small 低阈值回退）。
-- 运行期自适应（`src/86_gpu_adaptive.h`）：`Gpu::Probe()` 经 `myriad_cuda_caps` 查询算力、SM 数、warpSize、显存、共享内存、协作启动能力，折算 `maxNttLog` 容量上限与 `fastPathOk` 门限；`Gpu::SelectPlan(caps, na, nb)` 为纯函数，按可用 → 厂商 → 规模下限（`tuning::cudaMinLimbs()`）→ NTT 容量 → 快路径逐级判定。`Mul`/`MulBatch` 经 `SelectPlan` 把关，`MulBatch` 目前按首批两操作数估算计划（混合长度逐任务门限未细分）。
-- 多厂商抽象：`namespace GpuVendor` 已列 NVIDIA_CUDA / AMD_ROCM / INTEL / APPLE / OTHER，但仅 NVIDIA CUDA 有真实实现；其余为占位枚举，`Probe()` 返回不可用，选择器一律回退 CPU。15 项离线选择器断言见 `tests/gpu_selector_test.cpp`（无 CUDA/GMP）。
+- 运行期自适应（`src/86_gpu_adaptive.h`）：`Gpu::Probe()` 经 `myriad_cuda_caps` 查询算力、SM 数、warpSize、显存、共享内存、协作启动能力，折算 `maxNttLog` 容量上限与 `fastPathOk` 门限；`Gpu::SelectPlan(caps, na, nb)` 为纯函数，按零操作数/溢出保护 → 可用 → 厂商 → 规模下限（`tuning::cudaMinLimbs()`）→ NTT 容量 → 快路径逐级判定。`Mul`/`MulBatch` 均按每个任务经 `SelectPlan` 把关；`MulBatch` 现按桶内逐项判定阈值，低于阈值的 20k 项走 CPU，50k/100k 项仍走 GPU，零操作数批量不再下发到选择器（原先 `na=nb=0` 会在 `2*(na+nb)-1` 发生 `size_t` 下溢）。
+- 2026-12-30 回归：`gpu_selector_test` 19 checks / 0 fail；`gpu_stress` 单轮 1924 对拍 `fail=0`（含批量零操作数、混合长度混合阈值）；`gpu_transition_test` 50 轮 100 对拍 `fail=0 err=0`；`test_24h --cuda --seconds 3` PASS。
+- 多厂商抽象：`namespace GpuVendor` 已列 NVIDIA_CUDA / AMD_ROCM / INTEL / APPLE / OTHER，但仅 NVIDIA CUDA 有真实实现；其余为占位枚举，`Probe()` 返回不可用，选择器一律回退 CPU。19 项离线选择器断言见 `tests/gpu_selector_test.cpp`（无 CUDA/GMP）。
 - 未测：其他 GPU 厂商或型号；H2D/D2H 与 kernel 拆分计时；batched kernel / 一次上传多任务；多卡/MPS/MIG；旧 `gjcuda_*` 后端未实现。
 - 只覆盖乘法/平方，不覆盖除法、GCD、进制转换等。
 
@@ -197,7 +204,7 @@
 | `test_basic` | `all basic checks passed (15 checks)` |
 | `test_bigtypes` | `checks=95 fails=0` |
 | `test_dispatch` | 后端矩阵（auto/scalar/sse2/avx1/avx2/avx512）+ 阈值覆盖 + 单线程自适应全部通过 |
-| `gpu_selector_test` | `checks=15 fail=0`（离线，无 CUDA/GMP） |
+| `gpu_selector_test` | `checks=19 fail=0`（离线，无 CUDA/GMP；2026-12-30 新增零操作数/溢出用例） |
 | `random_gmp_test` | `checks=14328 fails=0` |
 | `verify_small` | `VERIFY_SMALL_TOTAL total=12 fail=0` |
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
@@ -260,3 +267,20 @@
 8. 阈值集中配置（54 项默认值）来自本机 i5-12600KF 的 AVX2 实测/既有经验值，并支持同名环境变量与 `MYRIAD_FORCE_BACKEND` 运行期覆盖；没有自动基准搜索，不宣称对其他 CPU 最优。ARM64 已合入 NEON 加/减/xor/移位内核（真机微基准 add 1551.7→1345.8 µs 约 1.15×、sub 1972.3→1374.0 µs 约 1.44×，xor/shl/shr 基本持平），NEON 乘法核未实现。CPU 分档 `MYRIAD_PROFILE=auto|legacy|avx512|generic` 已合入 main，`avx512`/`generic` 档当前继承 legacy 数值并标注未实测，默认阈值未改。
 9. 差分 soak（24h 长时间对压）：历史 12 份旧日志均无 `SOAK_END`（死亡点集中在旧 soak 多线程阶段 626.9–765.5 s，根因未唯一确定）；按用户要求本地已停止重复启动，由用户云主机执行 24h soak，**仓库内无 24h 通过记录**；本机 60 秒冒烟 43,963 轮 / 5,231,597 次自检 `fail=0`（见 `tests/logs/`）。CI 仅覆盖 ASan+UBSan，无 TSan；MSVC 原生构建、macOS 原生、32 位、大端、RVV 均未实测；AVX-512：本机 i5-12600KF 无 AVX-512（分派回退 avx2），云主机实测为 AMD EPYC 7Y83（Zen3，无 AVX-512 flags），**AVX-512 仍只编译未真机执行**；早期“Xeon 8457C 具备 AVX-512”的记录与本轮实测不符，不再作为依据。
 10. ≥300 样本基线（2026-12-28，当前头，300 轮 × 23 项 = 6,900 样本，`VERIFY 23 OK / 0 FAIL`，`benchmarks/results/gmp_baseline_300/`）：按冻结剔除规则每项**接受样本 0**——233 轮因 `cpu_frac` 被剔除（中位 0.955），67 轮因哨兵阈值被剔除（绑核 12 哨兵中位 1.671 ns > 阈值 1.069 ns，疑似 E 核/共享核）；未过冻结过滤的描述性 raw 中位（不当作达标依据）：`pow_3e300k` 约 655.8×，`parseDec`/`toDec`/`toBase36`/`parseBase36`/`sqrt`/`divmod` 约 4.5–7.3× 需优先复核，`gcd`/`parseHex`/`toHex` 接近或更快。是否换 P 核复跑待评审拍板。另：性能修好 A/B 两条线（BigFloat/mid-sqr、fac FFT 阈值、GPU 分流分析）均未保留改动（负结果，无可合入收益）。
+## 11. BigFloat 大精度除法缩放（BF-DEF-08 补，2026-12-30）
+
+- 改动：`divSigToPrecBF` 改为 **1 位十进制保护位 + 只求商**（`shift = p+1+db-da`，对 `Q=floor(A*10^shift/B)` 仅按 `drop=1/2` 比较末位与 5/50），不再计算精确余数与余数半值比较；商通过已有预倒数近似商除法 `gjdiv::divVecApprox`（`bzDivApprN`，guard limb 安全区间外自动回退精确 `divmod`）获得。
+- 同时修复 `divVecApproxRaw` 的 guard limb 边界缺陷：当 `Qlow[0]` 落在 `[0,4096)` 或 `(2^64-4096, 2^64)` 时返回 false 回退精确除法。旧头在 `A=q*B-k`（小 guard）时会把近似商返回为 `floor(A/B)+1`（`tests/test_bigfloat_div_guard.cpp` 旧头 `checks=2594 fails=111`；新头 `checks=2539 fails=0`）。
+- 单线程绑核 CPU6，min-of-7（`MYRIAD_DISABLE_PAR=1`，`probe_div_perf.cpp`，日志 `div_perf_before.log` / `div_perf_after.log`）：
+
+| p | 改前公开除法 ns | 改后公开除法 ns | 改前 divSig ns | 改后 divSig ns | 改前缩放乘法 ns | 改后缩放乘法 ns |
+|---:|---:|---:|---:|---:|---:|---:|
+| 500 | 1432.5 | 985.0 | 1260.0 | 906.2 | 235.0 | 233.8 |
+| 1000 | 2650.0 | 1874.0 | 2618.0 | 1828.0 | 560.0 | 560.0 |
+| 2000 | 7496.0 | 5572.0 | 6888.0 | 5016.0 | 1728.0 | 1720.0 |
+| 5000 | 32150.0 | 24800.0 | 32441.7 | 24425.0 | 9525.0 | 9525.0 |
+| 10000 | 91233.3 | 74016.7 | 90900.0 | 76800.0 | 28333.3 | 29716.7 |
+| 20000 | 247800.0 | 210333.3 | 246933.3 | 209300.0 | 61700.0 | 67666.7 |
+
+- 结论：缩放乘法仍是最大单项（p=20000 约 67 µs，占公开除法约 32%）；本轮从除法侧取得约 1.16–1.45× 加速，p=20000 公开 `A/B` 247.8→210.3 µs（-15.1%），p=10000 91.2→74.0 µs（-18.9%），p=5000 32.2→24.8 µs（-22.9%）。未改默认阈值/接口；`divSigToPrec` 与 `roundSig` 未改。
+- 口径补充：`probe_div_perf.cpp` 的 `scale_mul_ns` 列固定按 `p+2+db-da` 测缩放乘法（改前口径）；改后当前 `p+1` 口径的补充分层测量见 `logs/div_perf_after_layers.log`，p=20000 full 209033.3 ns / divSig 208433.3 ns / scale 67033.3 ns（32.1%），与下表缩放项一致，仍为最大单项。按上表精确比值，本轮公开除法加速为 1.18–1.45×（p=500 1.45× 至 p=20000 1.18×）。

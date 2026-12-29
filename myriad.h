@@ -243,15 +243,15 @@ inline void alignedFree(void *p) {
 }
 } // namespace gjport
 
-// ---- GJ_PORT_P3: thread-local block cache; reclaimed on thread exit via GjTlsSlot ----
+// ---- GJ_PORT_P3: thread-local block cache; reclaimed on thread exit via destructor / FLS callback ----
 // Old implementation kept the GjAlloc cache-list pointer directly in TEB TlsSlots; thread exit had no
 // cleanup callback, leaking up to 4 cached blocks per exited worker (24h soak showed
 // clear WS growth from repeated thread create/exit). Use FLS/pthread key for the cache head,
-// release blocks in the thread-exit callback.
+// release blocks in the thread-exit callback; non-Windows thread_local storage releases in ~GjAllocCache.
 struct GjAllocHdr { size_t bytes; size_t pad; };
 struct GjAllocCache {
     GjAllocHdr *head = nullptr;
-    bool dead = false;
+    volatile bool dead = false; // volatile keeps the teardown mark from dead-store elimination
         // Small-object exact-size buckets: 8..128 bytes in 8-byte steps, 16 classes.
         // Fast allocation/free only; other sizes still use the original head list.
     static const int NCLASS = 16;
@@ -276,6 +276,12 @@ struct GjAllocCache {
                 ::operator delete((void*)h);
                 h = nxt;
             }
+        }
+    }
+    ~GjAllocCache() {
+        if (!dead) {
+            dead = true;
+            release();
         }
     }
 #if defined(_WIN32)
@@ -918,7 +924,9 @@ inline const char *requestedBackend() {
 #define GJ_CUDA_BATCH_MAX 32
 #endif
 
-/* GPU multiply minimum (unit: limb). Source: unknown. */
+/* GPU multiply minimum (unit: NTT transform length n, power-of-two u32 words;
+ * 16384 is the bucket covering equal operands from ~39k to ~79k decimal digits,
+ * so 20k (n=8192) falls back to CPU while 50k (n=16384) uses GPU. Measured 2026-12-30. */
 #ifndef MYRIAD_CUDA_MIN_LIMBS
 #define MYRIAD_CUDA_MIN_LIMBS 16384
 #endif
@@ -932,14 +940,29 @@ inline const char *requestedBackend() {
   * 8. BigFloat decimal chunk fast-path thresholds
  * ------------------------------------------------------------------------ */
 
-/* Fast-path prec cap (decimal significant digits). Source: unknown. */
+/* Fast-path prec cap (decimal significant digits); master switch for all BigFloat decimal paths. Source: unknown. */
 #ifndef MYRIAD_BFDEC_PREC_MAX
 #define MYRIAD_BFDEC_PREC_MAX 200
 #endif
 
-/* Fast-path division prec cap (decimal significant digits). Source: unknown. */
+/* Fast-path addition prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_ADD_PREC_MAX
+#define MYRIAD_BFDEC_ADD_PREC_MAX 120
+#endif
+
+/* Fast-path subtraction prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_SUB_PREC_MAX
+#define MYRIAD_BFDEC_SUB_PREC_MAX 180
+#endif
+
+/* Fast-path multiplication prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_MUL_PREC_MAX
+#define MYRIAD_BFDEC_MUL_PREC_MAX 200
+#endif
+
+/* Fast-path division prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
 #ifndef MYRIAD_BFDEC_DIV_PREC_MAX
-#define MYRIAD_BFDEC_DIV_PREC_MAX 120
+#define MYRIAD_BFDEC_DIV_PREC_MAX 40
 #endif
 
 /* Fast-path exponent-difference upper bound (decimal exponent). Source: unknown. */
@@ -1071,7 +1094,7 @@ struct RuntimeConfig {
     size_t hgcdTargetNum, hgcdTargetDen, gcdFixedMax;
         // parallel / radix / BigFloat fast path
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
-    size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
+    size_t bfdecPrecMax, bfdecAddPrecMax, bfdecSubPrecMax, bfdecMulPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
         // SIMD dispatch thresholds
     size_t sse2Min, avx2Min, avx512Min, neonMin;
     size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
@@ -1200,7 +1223,14 @@ inline RuntimeConfig makeConfig() {
     c.decParMin = envSize("MYRIAD_DEC_PAR_MIN", (size_t)(MYRIAD_DEC_PAR_MIN));
     c.decRecMinChunks = envSize("DEC_REC_MIN_CHUNKS", (size_t)(DEC_REC_MIN_CHUNKS));
     c.bfdecPrecMax = envSize("MYRIAD_BFDEC_PREC_MAX", (size_t)(MYRIAD_BFDEC_PREC_MAX));
+    c.bfdecAddPrecMax = envSize("MYRIAD_BFDEC_ADD_PREC_MAX", (size_t)(MYRIAD_BFDEC_ADD_PREC_MAX));
+    if (c.bfdecAddPrecMax > c.bfdecPrecMax) c.bfdecAddPrecMax = c.bfdecPrecMax;
+    c.bfdecSubPrecMax = envSize("MYRIAD_BFDEC_SUB_PREC_MAX", (size_t)(MYRIAD_BFDEC_SUB_PREC_MAX));
+    if (c.bfdecSubPrecMax > c.bfdecPrecMax) c.bfdecSubPrecMax = c.bfdecPrecMax;
+    c.bfdecMulPrecMax = envSize("MYRIAD_BFDEC_MUL_PREC_MAX", (size_t)(MYRIAD_BFDEC_MUL_PREC_MAX));
+    if (c.bfdecMulPrecMax > c.bfdecPrecMax) c.bfdecMulPrecMax = c.bfdecPrecMax;
     c.bfdecDivPrecMax = envSize("MYRIAD_BFDEC_DIV_PREC_MAX", (size_t)(MYRIAD_BFDEC_DIV_PREC_MAX));
+    if (c.bfdecDivPrecMax > c.bfdecPrecMax) c.bfdecDivPrecMax = c.bfdecPrecMax;
     c.bfdecExpDiffMax = envSize("MYRIAD_BFDEC_EXP_DIFF_MAX", (size_t)(MYRIAD_BFDEC_EXP_DIFF_MAX));
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
@@ -1287,6 +1317,9 @@ inline size_t decLeaf() { return runtime().decLeaf; }
 inline size_t decParMin() { return runtime().decParMin; }
 inline size_t decRecMinChunks() { return runtime().decRecMinChunks; }
 inline size_t bfdecPrecMax() { return runtime().bfdecPrecMax; }
+inline size_t bfdecAddPrecMax() { return runtime().bfdecAddPrecMax; }
+inline size_t bfdecSubPrecMax() { return runtime().bfdecSubPrecMax; }
+inline size_t bfdecMulPrecMax() { return runtime().bfdecMulPrecMax; }
 inline size_t bfdecDivPrecMax() { return runtime().bfdecDivPrecMax; }
 inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
 inline size_t sse2Min() { return runtime().sse2Min; }
@@ -9746,6 +9779,318 @@ __asm__(
 ".att_syntax prefix\n");
 #endif
 
+// Fused schoolbook square basecase (Win64 x64, BMI2/ADX).
+// Accumulates off-diagonal products with per-row inline mulx/adcx/adox
+// (no per-row function call), doubles once, then adds diagonal squares.
+#if GJ_WIN64_GNU_ASM
+extern "C" void myriad_sqr_basecase(u64 *r, const u64 *a, size_t n);
+__asm__(
+".text\n"
+".intel_syntax noprefix\n"
+".globl myriad_sqr_basecase\n"
+".weak myriad_sqr_basecase\n"
+"myriad_sqr_basecase:\n"
+"push rbx\n"
+"push rbp\n"
+"push rsi\n"
+"push rdi\n"
+"push r12\n"
+"push r13\n"
+"push r14\n"
+"push r15\n"
+"mov r12, rcx\n"
+"mov r13, rdx\n"
+"mov r14, r8\n"
+"mov rdi, r12\n"
+"lea rcx, [r14+r14]\n"
+"xor eax, eax\n"
+"rep stosq\n"
+"lea rsi, [r13+8]\n"
+"lea rbp, [r12+8]\n"
+"lea r15, [r14-1]\n"
+".Lsq_row_test:\n"
+"mov r10, rsi\n"
+"mov rdi, rbp\n"
+"mov rdx, qword ptr [rsi-8]\n"
+"mov rcx, r15\n"
+"mov rbx, rcx\n"
+"and ebx, 7\n"
+"shr rcx, 3\n"
+"test rcx, rcx\n"
+"jz .Lsq_nogroup\n"
+"xor eax, eax\n"
+"xor r9d, r9d\n"
+".Lsq_loop8:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"mulx r9, rax, qword ptr [r10+24]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+24]\n"
+"mov qword ptr [rdi+24], rax\n"
+"mulx r11, rax, qword ptr [r10+32]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+32]\n"
+"mov qword ptr [rdi+32], rax\n"
+"mulx r9, rax, qword ptr [r10+40]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+40]\n"
+"mov qword ptr [rdi+40], rax\n"
+"mulx r11, rax, qword ptr [r10+48]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+48]\n"
+"mov qword ptr [rdi+48], rax\n"
+"mulx r9, rax, qword ptr [r10+56]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+56]\n"
+"mov qword ptr [rdi+56], rax\n"
+"lea rdi, [rdi+64]\n"
+"lea r10, [r10+64]\n"
+"lea rcx, [rcx-1]\n"
+"jrcxz .Lsq_after8\n"
+"jmp .Lsq_loop8\n"
+".Lsq_after8:\n"
+"jmp .Lsq_dispatch\n"
+".Lsq_nogroup:\n"
+"xor eax, eax\n"
+"xor r9d, r9d\n"
+".Lsq_dispatch:\n"
+"lea rcx, [rip+.Lsq_tab]\n"
+"movsxd rax, dword ptr [rcx+rbx*4]\n"
+"lea rax, [rcx+rax]\n"
+"jmp rax\n"
+".Lsq_tc0:\n"
+"mov rax, r9\n"
+"jmp .Lsq_done\n"
+".Lsq_tc1:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"lea rdi, [rdi+8]\n"
+"lea r10, [r10+8]\n"
+"mov rax, r11\n"
+"jmp .Lsq_done\n"
+".Lsq_tc2:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"lea rdi, [rdi+16]\n"
+"lea r10, [r10+16]\n"
+"mov rax, r9\n"
+"jmp .Lsq_done\n"
+".Lsq_tc3:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"lea rdi, [rdi+24]\n"
+"lea r10, [r10+24]\n"
+"mov rax, r11\n"
+"jmp .Lsq_done\n"
+".Lsq_tc4:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"mulx r9, rax, qword ptr [r10+24]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+24]\n"
+"mov qword ptr [rdi+24], rax\n"
+"lea rdi, [rdi+32]\n"
+"lea r10, [r10+32]\n"
+"mov rax, r9\n"
+"jmp .Lsq_done\n"
+".Lsq_tc5:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"mulx r9, rax, qword ptr [r10+24]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+24]\n"
+"mov qword ptr [rdi+24], rax\n"
+"mulx r11, rax, qword ptr [r10+32]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+32]\n"
+"mov qword ptr [rdi+32], rax\n"
+"lea rdi, [rdi+40]\n"
+"lea r10, [r10+40]\n"
+"mov rax, r11\n"
+"jmp .Lsq_done\n"
+".Lsq_tc6:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"mulx r9, rax, qword ptr [r10+24]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+24]\n"
+"mov qword ptr [rdi+24], rax\n"
+"mulx r11, rax, qword ptr [r10+32]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+32]\n"
+"mov qword ptr [rdi+32], rax\n"
+"mulx r9, rax, qword ptr [r10+40]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+40]\n"
+"mov qword ptr [rdi+40], rax\n"
+"lea rdi, [rdi+48]\n"
+"lea r10, [r10+48]\n"
+"mov rax, r9\n"
+"jmp .Lsq_done\n"
+".Lsq_tc7:\n"
+"mulx r11, rax, qword ptr [r10+0]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+0]\n"
+"mov qword ptr [rdi+0], rax\n"
+"mulx r9, rax, qword ptr [r10+8]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+8]\n"
+"mov qword ptr [rdi+8], rax\n"
+"mulx r11, rax, qword ptr [r10+16]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+16]\n"
+"mov qword ptr [rdi+16], rax\n"
+"mulx r9, rax, qword ptr [r10+24]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+24]\n"
+"mov qword ptr [rdi+24], rax\n"
+"mulx r11, rax, qword ptr [r10+32]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+32]\n"
+"mov qword ptr [rdi+32], rax\n"
+"mulx r9, rax, qword ptr [r10+40]\n"
+"adox rax, r11\n"
+"adcx rax, qword ptr [rdi+40]\n"
+"mov qword ptr [rdi+40], rax\n"
+"mulx r11, rax, qword ptr [r10+48]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi+48]\n"
+"mov qword ptr [rdi+48], rax\n"
+"lea rdi, [rdi+56]\n"
+"lea r10, [r10+56]\n"
+"mov rax, r11\n"
+"jmp .Lsq_done\n"
+".Lsq_tail_setup:\n"
+"mov rcx, rbx\n"
+"jrcxz .Lsq_done\n"
+".Lsq_tail_loop:\n"
+"mulx r11, rax, qword ptr [r10]\n"
+"adox rax, r9\n"
+"adcx rax, qword ptr [rdi]\n"
+"mov qword ptr [rdi], rax\n"
+"mov r9, r11\n"
+"lea rdi, [rdi+8]\n"
+"lea r10, [r10+8]\n"
+"lea rcx, [rcx-1]\n"
+"jrcxz .Lsq_done\n"
+"jmp .Lsq_tail_loop\n"
+".Lsq_done:\n"
+"mov edx, 0\n"
+"adcx rax, rdx\n"
+"adox rax, rdx\n"
+"lea rdi, [rbp+r15*8]\n"
+"add qword ptr [rdi], rax\n"
+"jnc .Lsq_row_next\n"
+".Lsq_row_prop:\n"
+"lea rdi, [rdi+8]\n"
+"adc qword ptr [rdi], 0\n"
+"jc .Lsq_row_prop\n"
+".Lsq_row_next:\n"
+"add rsi, 8\n"
+"add rbp, 16\n"
+"dec r15\n"
+"jnz .Lsq_row_test\n"
+".Lsq_rows_done:\n"
+"mov rdi, r12\n"
+"mov rsi, r13\n"
+"mov rcx, r14\n"
+"xor eax, eax\n"
+".Lsq_post_loop:\n"
+"mov rdx, qword ptr [rsi]\n"
+"mulx r11, rbx, rdx\n"
+"mov rax, qword ptr [rdi]\n"
+"adcx rax, rax\n"
+"adox rax, rbx\n"
+"mov qword ptr [rdi], rax\n"
+"mov rax, qword ptr [rdi+8]\n"
+"adcx rax, rax\n"
+"adox rax, r11\n"
+"mov qword ptr [rdi+8], rax\n"
+"lea rdi, [rdi+16]\n"
+"lea rsi, [rsi+8]\n"
+"lea rcx, [rcx-1]\n"
+"jrcxz .Lsq_done_all\n"
+"jmp .Lsq_post_loop\n"
+".Lsq_done_all:\n"
+"pop r15\n"
+"pop r14\n"
+"pop r13\n"
+"pop r12\n"
+"pop rdi\n"
+"pop rsi\n"
+"pop rbp\n"
+"pop rbx\n"
+"ret\n"
+".Lsq_tab:\n"
+".long .Lsq_tc0-.Lsq_tab\n"
+".long .Lsq_tc1-.Lsq_tab\n"
+".long .Lsq_tc2-.Lsq_tab\n"
+".long .Lsq_tc3-.Lsq_tab\n"
+".long .Lsq_tc4-.Lsq_tab\n"
+".long .Lsq_tc5-.Lsq_tab\n"
+".long .Lsq_tc6-.Lsq_tab\n"
+".long .Lsq_tc7-.Lsq_tab\n"
+".att_syntax prefix\n");
+#endif
+
 inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
 #if GJ_WIN64_GNU_ASM
     if (n > 0 && n <= 4 && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
@@ -9756,8 +10101,12 @@ inline void sqrRaw(const u64 *a, size_t n, u64 *r) {
             case 4: myriad_sqr4u(r, a); return;
         }
     }
-    if (((n >= 5 && n <= 14) || (n >= 25 && n <= 28)) && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
+    if (n >= 5 && n <= 14 && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
         mulRaw(a, n, a, n, r);
+        return;
+    }
+    if (n >= 15 && gjcpu::hasBmi2() && gjcpu::hasAdx()) {
+        myriad_sqr_basecase(r, a, n);
         return;
     }
     std::memset(r, 0, 2 * n * sizeof(u64));
@@ -13291,9 +13640,9 @@ static inline bool fftWins(size_t na, size_t nb, bool square) {
     double fftUs;
     if (square) {
         // Measured on i5-12600KF (pinned CPU11, MYRIAD_DISABLE_PAR=1), cycles/3.7GHz:
-        // M-point forward + M-point inverse. N=8192 ~38-42us, N=16384 ~79-80us.
-        if (n <= 8192) fftUs = 40.0;
-        else if (n <= 16384) fftUs = 80.0;
+        // M-point forward + M-point inverse. N=8192 ~44us, N=16384 ~87us.
+        if (n <= 8192) fftUs = 44.0;
+        else if (n <= 16384) fftUs = 87.0;
         else if (n <= 32768) fftUs = 290.0;
         else if (n <= 65536) fftUs = 620.0;
         else if (n <= 131072) fftUs = 1600.0;
@@ -13305,7 +13654,12 @@ static inline bool fftWins(size_t na, size_t nb, bool square) {
     else if (n <= 131072) fftUs = 2300.0;
     else fftUs = 5600.0;
     double fftCost = fftUs;
-    double kcUs = 1.35e-3 * (double)hi * std::pow((double)lo, 0.585) * (square ? 1.0 : 1.35);
+    // Square Karatsuba was measured at ~0.99e-3 * n^1.585 (us), noticeably
+    // below the general Toom/mul fallback fit; use the measured square
+    // coefficient so N=16384 FFT is not chosen between the 2^k cliffs where
+    // Karatsuba is still faster.
+    double kcCoef = square ? 0.99e-3 : 1.35e-3 * 1.35;
+    double kcUs = kcCoef * (double)hi * std::pow((double)lo, 0.585);
     return kcUs > fftCost;
 }
 
@@ -13540,7 +13894,10 @@ inline bool usable() {
 }
 
 inline int transformLen(size_t na, size_t nb) {
+    if (na == 0 || nb == 0) return 0;
+    if (na > ((size_t)-1) / 2 - nb) return 0;
     size_t needw = 2 * (na + nb) - 1;
+    if (needw > ((size_t)1 << 21)) return 0;
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     return n;
@@ -13549,7 +13906,7 @@ inline int transformLen(size_t na, size_t nb) {
 inline bool autoWants(size_t na, size_t nb) {
     if (!usable()) return false;
     int n = transformLen(na, nb);
-    return n >= (int)::myriad::tuning::cudaMinLimbs() && n <= (1 << 21);
+    return n > 0 && n >= (int)::myriad::tuning::cudaMinLimbs();
 }
 
 // If GPU direct=true on first multiply, it may quickly disable; explicit Gpu::Mul overrides
@@ -13557,7 +13914,7 @@ inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, 
     int la = (int)a.d.size(), lb = (int)b.d.size();
     if (la <= 0 || lb <= 0) return false;
     int n = transformLen((size_t)la, (size_t)lb);
-    if (n > (1 << 21)) return false;
+    if (n <= 0) return false;
     int need = la + lb;
     GjVec od((size_t)need + 4, 0);
     int outLen = 0;
@@ -15202,7 +15559,12 @@ inline bool divVecApproxRaw(const u64 *ap, size_t na, const u64 *bp, size_t nb, 
     bzDivApprN(R, bpn, n, Qlow, qh, ar);
     if (qh != 0) return false;
     u64 guard = Qlow[0];
-    if (guard == 0) return false;
+    // Keep the approximate-quotient guard limb away from both limb boundaries so a
+    // +/-1 low-limb adjustment cannot carry/borrow into the returned high limbs.
+    // Near the boundary the approximate quotient may be one too large (e.g. A=q*B-1
+    // with small guard), so callers must fall back to exact divmod.
+    static const u64 APPROX_GUARD_MARGIN = 4096ULL;
+    if (guard < APPROX_GUARD_MARGIN || guard > ~0ULL - APPROX_GUARD_MARGIN) return false;
     if (guardOut) *guardOut = guard;
     q.resize(n);
     for (size_t i = 0; i + 1 < n; i++) q[i] = Qlow[i + 1];
@@ -16723,6 +17085,91 @@ __asm__(
 "pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
 ".att_syntax prefix\n");
 #endif
+extern "C" int gjasm_lehmer2_eq_ip(u64 *x, u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+extern "C" int gjasm_lehmer2_add_ip(u64 *x, u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+#if GJ_WIN64_GNU_ASM
+__asm__(
+".text\n"
+".intel_syntax noprefix\n"
+".weak gjasm_lehmer2_eq_ip\n"
+".p2align 5\n"
+"gjasm_lehmer2_eq_ip:\n"
+"push rbx\n""push rbp\n""push rdi\n""push rsi\n""push r12\n""push r13\n""push r14\n""push r15\n"
+"mov rdi, rcx\n""mov rsi, rdx\n"
+"mov r10, r9\n""mov r11, qword ptr [rsp+104]\n""mov r12, qword ptr [rsp+112]\n"
+"mov rcx, r8\n""xor r14d, r14d\n""xor r15d, r15d\n"
+".Lmyriad_l2ip_loop:\n"
+"mov rdx, r10\n""mulx rbx, rax, qword ptr [rdi]\n"
+"mov rdx, r11\n""mulx r13, rbp, qword ptr [rsi]\n"
+"sub rax, rbp\n""sbb rbx, r13\n""mov r13, r14\n""sar r13, 63\n""add rax, r14\n""adc rbx, r13\n""mov r14, rbx\n"
+"mov rdx, qword ptr [rsp+120]\n""mulx rbx, rbp, qword ptr [rsi]\n"
+"mov rdx, r12\n""mulx r13, r8, qword ptr [rdi]\n"
+"sub rbp, r8\n""sbb rbx, r13\n""mov r13, r15\n""sar r13, 63\n""add rbp, r15\n""adc rbx, r13\n""mov r15, rbx\n"
+"mov qword ptr [rdi], rax\n""mov qword ptr [rsi], rbp\n"
+"lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2ip_loop\n"
+"mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n"
+"test r14, r14\n""js .Lmyriad_l2ip_fail\n""test r15, r15\n""js .Lmyriad_l2ip_fail\n""mov eax, 1\n""jmp .Lmyriad_l2ip_done\n"
+".Lmyriad_l2ip_fail:\n""xor eax, eax\n"
+".Lmyriad_l2ip_done:\n"
+"pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
+".att_syntax prefix\n");
+__asm__(
+".text\n"
+".intel_syntax noprefix\n"
+".weak gjasm_lehmer2_add_ip\n"
+".p2align 5\n"
+"gjasm_lehmer2_add_ip:\n"
+"push rbx\n""push rbp\n""push rdi\n""push rsi\n""push r12\n""push r13\n""push r14\n""push r15\n"
+"mov rdi, rcx\n""mov rsi, rdx\n"
+"mov r10, r9\n""mov r11, qword ptr [rsp+104]\n""mov r12, qword ptr [rsp+112]\n"
+"mov rcx, r8\n""xor r14d, r14d\n""xor r15d, r15d\n"
+".Lmyriad_l2aip_loop:\n"
+"mov rdx, r10\n""mulx rbx, rax, qword ptr [rdi]\n"
+"mov rdx, r11\n""mulx r13, rbp, qword ptr [rsi]\n"
+"add rax, rbp\n""adc rbx, r13\n""add rax, r14\n""adc rbx, 0\n""mov r14, rbx\n"
+"mov rdx, qword ptr [rsp+120]\n""mulx rbx, rbp, qword ptr [rsi]\n"
+"mov rdx, r12\n""mulx r13, r8, qword ptr [rdi]\n"
+"add rbp, r8\n""adc rbx, r13\n""add rbp, r15\n""adc rbx, 0\n""mov r15, rbx\n"
+"mov qword ptr [rdi], rax\n""mov qword ptr [rsi], rbp\n"
+"lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2aip_loop\n"
+"mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n""mov eax, 1\n"
+"pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
+".att_syntax prefix\n");
+#endif
+inline int myriad_lehmer2_eq_ip(u64 *x, u64 *y, size_t n,
+                                u64 a00, u64 a01, u64 a10, u64 a11) {
+    if (n == 0) { x[0] = 0; y[0] = 0; return 1; }
+#if GJ_WIN64_GNU_ASM
+    if (gj_fastMulAsm()) return gjasm_lehmer2_eq_ip(x, y, n, a00, a01, a10, a11);
+#endif
+    i64 cx = 0, cy = 0;
+    for (size_t i = 0; i < n; i++) {
+        u64 xi = x[i], yi = y[i];
+        u128 dx = (u128)a00 * xi - (u128)a01 * yi + (u128)(i128)cx;
+        u128 dy = (u128)a11 * yi - (u128)a10 * xi + (u128)(i128)cy;
+        x[i] = (u64)dx; cx = (i64)(u64)(dx >> 64);
+        y[i] = (u64)dy; cy = (i64)(u64)(dy >> 64);
+    }
+    x[n] = (u64)cx; y[n] = (u64)cy;
+    return (cx >= 0 && cy >= 0) ? 1 : 0;
+}
+inline int myriad_lehmer2_add_ip(u64 *x, u64 *y, size_t n,
+                                 u64 a00, u64 a01, u64 a10, u64 a11) {
+    if (n == 0) { x[0] = 0; y[0] = 0; return 1; }
+#if GJ_WIN64_GNU_ASM
+    if (gj_fastMulAsm()) return gjasm_lehmer2_add_ip(x, y, n, a00, a01, a10, a11);
+#endif
+    u64 cx = 0, cy = 0;
+    for (size_t i = 0; i < n; i++) {
+        u64 xi = x[i], yi = y[i];
+        u128 tx = (u128)a00 * xi + (u128)a01 * yi + cx;
+        u128 ty = (u128)a11 * yi + (u128)a10 * xi + cy;
+        x[i] = (u64)tx; cx = (u64)(tx >> 64);
+        y[i] = (u64)ty; cy = (u64)(ty >> 64);
+    }
+    x[n] = cx; y[n] = cy;
+    return 1;
+}
 template<size_t CAP>
 inline bool fLehmer2Add(FU<CAP> &ox, FU<CAP> &oy, const FU<CAP> &x, const FU<CAP> &y,
                         u64 a00, u64 a01, u64 a10, u64 a11) {
@@ -16977,20 +17424,88 @@ inline void frCopyRow(FRow &dst, const FRow &src) {
     if (src.n) std::memcpy(dst.p, src.p, src.n * sizeof(u64));
     dst.n = src.n; dst.neg = src.neg && dst.n; frTrim(dst);
 }
+static inline void lehmerIpMul3(u64 v0, u64 v1, u64 v2, u64 m, u64 out[4]) {
+    u128 z = (u128)v0 * m; out[0] = (u64)z;
+    z = (u128)v1 * m + (u64)(z >> 64); out[1] = (u64)z;
+    z = (u128)v2 * m + (u64)(z >> 64); out[2] = (u64)z;
+    out[3] = (u64)(z >> 64);
+}
+static inline bool lehmerIpGeMulSub(u64 x0, u64 x1, u64 x2, u64 cx,
+                                    u64 y0, u64 y1, u64 y2, u64 cy, u64 thresh) {
+    u64 A[4], B[4];
+    lehmerIpMul3(x0, x1, x2, cx, A);
+    lehmerIpMul3(y0, y1, y2, cy, B);
+    u64 d[4]; u64 br = 0;
+    for (int i = 0; i < 4; i++) {
+        u64 bi = B[i] + br;
+        u64 br1 = (bi < B[i]);
+        u64 t = A[i] - bi;
+        u64 br2 = (A[i] < bi);
+        d[i] = t;
+        br = br1 | br2;
+    }
+    if (br) return false;
+    if (thresh == 0) return true;
+    if (d[1] | d[2] | d[3]) return true;
+    return d[0] >= thresh;
+}
+// Cheap 192-bit-prefix check that both Lehmer rows stay non-negative.
+// The in-place asm kernel overwrites its inputs, so this must be checked first.
+static inline bool lehmerIpPrecheck(const FRow &X, const FRow &Y, size_t bx,
+                                    u64 p00, u64 q01, u64 q10, u64 p11) {
+    size_t shift = bx > 192 ? bx - 192 : 0;
+    size_t wi = shift >> 6; unsigned so = (unsigned)(shift & 63);
+    auto getl = [&](const FRow &r, size_t i) -> u64 { return i < r.n ? r.p[i] : 0; };
+    auto ex3 = [&](const FRow &r, u64 out[3]) {
+        u64 a0 = getl(r, wi), a1 = getl(r, wi + 1), a2 = getl(r, wi + 2), a3 = getl(r, wi + 3);
+        if (so == 0) { out[0] = a0; out[1] = a1; out[2] = a2; }
+        else {
+            out[0] = (a0 >> so) | (a1 << (64 - so));
+            out[1] = (a1 >> so) | (a2 << (64 - so));
+            out[2] = (a2 >> so) | (a3 << (64 - so));
+        }
+    };
+    u64 x3[3], y3[3]; ex3(X, x3); ex3(Y, y3);
+    u64 thr1 = shift ? q01 : 0, thr2 = shift ? q10 : 0;
+    if (!lehmerIpGeMulSub(x3[0], x3[1], x3[2], p00, y3[0], y3[1], y3[2], q01, thr1)) return false;
+    if (!lehmerIpGeMulSub(y3[0], y3[1], y3[2], p11, x3[0], x3[1], x3[2], q10, thr2)) return false;
+    return true;
+}
 template<bool WANTY>
 inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t cap = mx * 2 + 64;
     if (cap < 128) cap = 128;
-    std::vector<u64> store(cap * 8, 0);
+    std::vector<u64> store(cap * 4, 0);
     FRow X{store.data() + 0 * cap, 0, false}, Y{store.data() + 1 * cap, 0, false};
-    FRow nX{store.data() + 2 * cap, 0, false}, nY{store.data() + 3 * cap, 0, false};
-    FRow R0{store.data() + 4 * cap, 0, false}, R1{store.data() + 5 * cap, 0, false};
-    FRow oR0{store.data() + 6 * cap, 0, false}, oR1{store.data() + 7 * cap, 0, false};
-    frCopyBig(X, a, cap);
-    frCopyBig(Y, b, cap);
+    FRow R0{store.data() + 2 * cap, 0, false}, R1{store.data() + 3 * cap, 0, false};
+    auto frCopyBig2 = [&](FRow &dst, const BigInt &v) {
+        size_t n = v.d.size(); if (n > cap) n = cap;
+        if (n) std::memcpy(dst.p, v.d.data(), n * sizeof(u64));
+        dst.n = n; dst.neg = (n != 0) && v.neg; frTrim(dst);
+    };
+    frCopyBig2(X, a);
+    frCopyBig2(Y, b);
     R0.p[0] = 1; R0.n = 1; R0.neg = false;
     R1.n = 0; R1.neg = false;
+    auto fallbackGeneric = [&]() -> BigInt {
+        BigInt r0 = a, r1 = b, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
+        if (cmpAbs(r0, r1) < 0) {
+            std::swap(r0, r1); std::swap(s0, s1); std::swap(t0, t1);
+        }
+        while (!r1.isZero()) {
+            BigInt q, r;
+            divmodAbs(r0, r1, q, r);
+            BigInt ns = sub(s0, mul(q, s1));
+            BigInt nt = sub(t0, mul(q, t1));
+            r0 = std::move(r1); r1 = std::move(r);
+            s0 = std::move(s1); s1 = std::move(ns);
+            t0 = std::move(t1); t1 = std::move(nt);
+        }
+        xOut = s0; xOut.norm();
+        if (WANTY) { yOut = t0; yOut.norm(); } else yOut = BigInt();
+        return r0;
+    };
     size_t guard = 0;
     auto plainStep = [&]() {
         BigInt BX = frToBig(X), BY = frToBig(Y), Q, R;
@@ -16998,16 +17513,12 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         SNum s0, s1;
         s0.a.assign(R0.p, R0.p + R0.n); s0.neg = R0.neg && R0.n;
         s1.a.assign(R1.p, R1.p + R1.n); s1.neg = R1.neg && R1.n;
-        BigInt n1 = sub(toBig(s0), mul(Q, toBig(s1)));
-        SNum ns1; setFromBig(ns1, n1);
-        frCopyRow(nX, Y);
-        frCopyBig(nY, R, cap);
-        frCopyRow(oR0, R1);
-        oR1.n = ns1.a.size(); if (oR1.n > cap) oR1.n = cap;
-        if (oR1.n) std::memcpy(oR1.p, ns1.a.data(), oR1.n * sizeof(u64));
-        oR1.neg = ns1.neg && oR1.n; frTrim(oR1);
-        std::swap(X, nX); std::swap(Y, nY);
-        std::swap(R0, oR0); std::swap(R1, oR1);
+        BigInt oldR1 = toBig(s1);
+        BigInt n1 = sub(toBig(s0), mul(Q, oldR1));
+        frCopyBig2(X, BY);
+        frCopyBig2(Y, R);
+        frCopyBig2(R0, oldR1);
+        frCopyBig2(R1, n1);
     };
 
     for (;;) {
@@ -17077,29 +17588,30 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         u64 p00 = (u64)m00, q01 = (u64)(-m01), q10 = (u64)(-m10), p11 = (u64)m11;
         size_t nv = X.n;
         if (nv != Y.n || nv + 2 > cap) { plainStep(); continue; }
+        if (!lehmerIpPrecheck(X, Y, bx, p00, q01, q10, p11)) { plainStep(); continue; }
         for (size_t i = Y.n; i < nv; i++) Y.p[i] = 0;
-        int ok = myriad_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
-        if (!ok) { plainStep(); continue; }
-        size_t lx = nv + 1; while (lx && nX.p[lx - 1] == 0) lx--;
-        size_t ly = nv + 1; while (ly && nY.p[ly - 1] == 0) ly--;
-        if (lx == 0) { plainStep(); continue; }
+        int ok = myriad_lehmer2_eq_ip(X.p, Y.p, nv, p00, q01, q10, p11);
+        if (!ok) return fallbackGeneric();
+        size_t lx = nv + 1; while (lx && X.p[lx - 1] == 0) lx--;
+        size_t ly = nv + 1; while (ly && Y.p[ly - 1] == 0) ly--;
+        if (lx == 0) return fallbackGeneric();
+        X.n = lx; X.neg = false;
+        Y.n = ly; Y.neg = false;
         size_t nc = R0.n > R1.n ? R0.n : R1.n;
-        if (nc + 2 > cap) { plainStep(); continue; }
+        if (nc + 2 > cap) return fallbackGeneric();
+        bool old0nz = R0.n != 0, old1nz = R1.n != 0;
+        bool old0neg = R0.neg, old1neg = R1.neg;
+        bool s0 = old0nz ? old0neg : !(old1nz && old1neg);
+        bool s1 = old1nz ? old1neg : !(old0nz && old0neg);
+        if (!old0nz && !old1nz) { s0 = s1 = false; }
         for (size_t i = R0.n; i < nc; i++) R0.p[i] = 0;
         for (size_t i = R1.n; i < nc; i++) R1.p[i] = 0;
-        if (nc) myriad_lehmer2_add_eq(oR0.p, oR1.p, R0.p, R1.p, nc, p00, q01, q10, p11);
+        if (nc) myriad_lehmer2_add_ip(R0.p, R1.p, nc, p00, q01, q10, p11);
         size_t l0 = nc ? nc + 1 : 0, l1 = nc ? nc + 1 : 0;
-        while (l0 && oR0.p[l0 - 1] == 0) l0--;
-        while (l1 && oR1.p[l1 - 1] == 0) l1--;
-        bool s0 = (R0.n != 0) ? R0.neg : !(R1.n != 0 && R1.neg);
-        bool s1 = (R1.n != 0) ? R1.neg : !(R0.n != 0 && R0.neg);
-        if (!R0.n && !R1.n) { s0 = s1 = false; }
-        nX.n = lx; nX.neg = false;
-        nY.n = ly; nY.neg = false;
-        oR0.n = l0; oR0.neg = (l0 != 0) && s0;
-        oR1.n = l1; oR1.neg = (l1 != 0) && s1;
-        std::swap(X, nX); std::swap(Y, nY);
-        std::swap(R0, oR0); std::swap(R1, oR1);
+        while (l0 && R0.p[l0 - 1] == 0) l0--;
+        while (l1 && R1.p[l1 - 1] == 0) l1--;
+        R0.n = l0; R0.neg = (l0 != 0) && s0;
+        R1.n = l1; R1.neg = (l1 != 0) && s1;
     }
     BigInt gEnd = frToBig(X);
     xOut = frToBig(R0);
@@ -28819,6 +29331,14 @@ public:
     void run(int total, const std::function<void(int, int)> &f) {
         if (total <= 1 || inPoolFlag() || ws.empty()) { f(0, 1); return; }
         std::lock_guard<std::mutex> runLk(runMu);
+        // The calling thread executes shard 0 too. Mark it in-pool as well so a
+        // nested parallelFor() inside f() runs inline instead of re-locking runMu
+        // (workerLoop() already marks worker threads in-pool).
+        struct PoolFlagGuard {
+            bool prev;
+            explicit PoolFlagGuard(bool p) : prev(p) { inPoolFlag() = true; }
+            ~PoolFlagGuard() { inPoolFlag() = prev; }
+        } flagGuard(inPoolFlag());
         int maxw = (int)ws.size() + 1;
         int waves = (total + maxw - 1) / maxw;
                 int n = (total + waves - 1) / waves; // spread tasks per wave to avoid excessive contention
@@ -31024,6 +31544,8 @@ inline bool gpuAllowUnverified() {
 // na/nb are operand limb counts.
 inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb, bool allowUnverified) {
     if (!c.usable) return GpuPlan{false, c.vendor, "backend/device unavailable"};
+    if (na == 0 || nb == 0)
+        return GpuPlan{false, c.vendor, "zero operand"};
     const bool cudaLegacy = (c.vendor == GpuVendor::VendorNvidiaCuda) &&
                             (c.backendApi == GpuApi::ApiNone || c.backendApi == GpuApi::ApiCuda);
     if (!cudaLegacy) {
@@ -31033,7 +31555,12 @@ inline GpuPlan SelectPlan(const GpuCaps &c, size_t na, size_t nb, bool allowUnve
             return GpuPlan{false, c.vendor,
                 "backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"};
     }
+    // Avoid size_t overflow in 2*(na+nb)-1 and int overflow in the power-of-two loop.
+    if (na > ((size_t)-1) / 2 - nb)
+        return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     size_t needw = 2 * (na + nb) - 1;
+    if (needw > ((size_t)1 << 21))
+        return GpuPlan{false, c.vendor, "exceeds device NTT capacity limit"};
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     if (n < (int)tuning::cudaMinLimbs())
@@ -31490,77 +32017,85 @@ inline int MulBatch(const std::vector<BigInt> &A, const std::vector<BigInt> &B,
 #if MYRIAD_ENABLE_CUDA
     {
         std::vector<GpuCaps> bs = Backends();
-        int idx = -1;
-        GpuPlan plan = SelectBestBackend(bs, A[0].d.size(), B[0].d.size(), &idx);
-        if (plan.useGpu && idx >= 0 && bs[(size_t)idx].backendApi == GpuApi::ApiCuda &&
-            gpu_detail::deviceOk()) {
-            // ---- original CUDA batched path (unchanged) ----
+        int cudaIdx = -1;
+        for (size_t bi = 0; bi < bs.size(); ++bi) {
+            if (bs[(size_t)bi].backendApi == GpuApi::ApiCuda && bs[(size_t)bi].usable) {
+                cudaIdx = (int)bi;
+                break;
+            }
+        }
+        if (cudaIdx >= 0 && gpu_detail::deviceOk()) {
             int chunk = (maxJobs > 0) ? maxJobs : ::myriad::tuning::cudaBatchMax();
             if (chunk < 1) chunk = 1;
             if (chunk > 64) chunk = 64;
-            const bool gpu = true;
-            std::vector<int> ns(m, 0), ids;
+            std::vector<int> ns((size_t)m, 0);
             std::vector<int> uniq;
             std::vector<char> got((size_t)m, 0);
+            int eligible = 0;
             for (int i = 0; i < m; i++) {
-                if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) { out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue; }
+                if (A[(size_t)i].isZero() || B[(size_t)i].isZero()) {
+                    out[(size_t)i] = BigInt(); got[(size_t)i] = 1; continue;
+                }
                 int la = (int)A[(size_t)i].d.size(), lb = (int)B[(size_t)i].d.size();
+                GpuPlan p = SelectPlan(bs[(size_t)cudaIdx], (size_t)la, (size_t)lb);
+                if (!p.useGpu) continue;  // below threshold/capacity: CPU fallback for this item
                 int n = gpu_detail::transformLen((size_t)la, (size_t)lb);
-                if (n > (1 << 21)) continue;
+                if (n <= 0 || n > (1 << 21)) continue;
                 ns[(size_t)i] = n;
+                ++eligible;
                 bool seen = false;
                 for (size_t j = 0; j < uniq.size(); j++) if (uniq[j] == n) { seen = true; break; }
                 if (!seen) uniq.push_back(n);
             }
-            for (size_t g = 0; g < uniq.size(); g++) {
-                std::vector<int> pick;
-                for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
-                for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
-                    size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
-                    int jobs = (int)(end - base);
-                    int lda = 1, ldb = 1, n = uniq[g];
-                    for (size_t t = base; t < end; t++) {
-                        int i2 = pick[t];
-                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                        if (la > lda) lda = la;
-                        if (lb > ldb) ldb = lb;
-                    }
-                    GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
-                    std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
-                    for (int j = 0; j < jobs; j++) {
-                        int i2 = pick[(size_t)(base + (size_t)j)];
-                        int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
-                        las[(size_t)j] = la; lbs[(size_t)j] = lb;
-                        std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
-                        std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
-                    }
-                    int ldo = n + 4;
-                    GjVec po((size_t)ldo * jobs, 0);
-                    std::vector<int> olens((size_t)jobs, 0);
-                    int rc = -1;
-                    if (gpu)
-                        rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
-                                                  jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
-                    if (rc == 0) {
+            if (eligible > 0) {
+                for (size_t g = 0; g < uniq.size(); g++) {
+                    std::vector<int> pick;
+                    for (int i = 0; i < m; i++) if (ns[(size_t)i] == uniq[g]) pick.push_back(i);
+                    for (size_t base = 0; base < pick.size(); base += (size_t)chunk) {
+                        size_t end = base + (size_t)chunk; if (end > pick.size()) end = pick.size();
+                        int jobs = (int)(end - base);
+                        int lda = 1, ldb = 1, ldo = 1, n = uniq[g];
+                        for (size_t t = base; t < end; t++) {
+                            int i2 = pick[t];
+                            int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                            if (la > lda) lda = la;
+                            if (lb > ldb) ldb = lb;
+                            if (la + lb > ldo) ldo = la + lb;
+                        }
+                        GjVec pa((size_t)lda * jobs, 0), pb((size_t)ldb * jobs, 0);
+                        std::vector<int> las((size_t)jobs, 0), lbs((size_t)jobs, 0);
                         for (int j = 0; j < jobs; j++) {
                             int i2 = pick[(size_t)(base + (size_t)j)];
-                            if (olens[(size_t)j] < 0) continue;
-                            BigInt r;
-                            r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
-                            r.norm();
-                            r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
-                            out[(size_t)i2] = r;
-                            got[(size_t)i2] = 1;
+                            int la = (int)A[(size_t)i2].d.size(), lb = (int)B[(size_t)i2].d.size();
+                            las[(size_t)j] = la; lbs[(size_t)j] = lb;
+                            std::memcpy(&pa[(size_t)j * lda], A[(size_t)i2].d.data(), (size_t)la * sizeof(u64));
+                            std::memcpy(&pb[(size_t)j * ldb], B[(size_t)i2].d.data(), (size_t)lb * sizeof(u64));
+                        }
+                        GjVec po((size_t)ldo * jobs, 0);
+                        std::vector<int> olens((size_t)jobs, 0);
+                        int rc = myriad_cuda_batch_mul(pa.data(), las.data(), pb.data(), lbs.data(),
+                                                      jobs, lda, ldb, n, 0, po.data(), ldo, olens.data());
+                        if (rc == 0) {
+                            for (int j = 0; j < jobs; j++) {
+                                int i2 = pick[(size_t)(base + (size_t)j)];
+                                if (olens[(size_t)j] < 0) continue;
+                                BigInt r;
+                                r.d.assign(po.begin() + (size_t)j * ldo, po.begin() + (size_t)j * ldo + olens[(size_t)j]);
+                                r.norm();
+                                r.neg = (A[(size_t)i2].neg != B[(size_t)i2].neg) && !r.isZero();
+                                out[(size_t)i2] = r;
+                                got[(size_t)i2] = 1;
+                            }
                         }
                     }
                 }
+                // Fallback: zero, trailing zeros, below-threshold and failed GPU items go to CPU.
+                for (int i = 0; i < m; i++) {
+                    if (got[(size_t)i]) continue;
+                    out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
+                }
+                return m;
             }
-            // Fallback: zero, trailing zeros, infinite modulus, and failed GPU results are all computed on CPU
-            for (int i = 0; i < m; i++) {
-                if (got[(size_t)i]) continue;
-                out[(size_t)i] = mul(A[(size_t)i], B[(size_t)i]);
-            }
-            return m;
         }
     }
 #endif
@@ -31783,11 +32318,24 @@ inline int floorLog2Base(int base) {
 }
 // General radix 2..36 block-power cache: P[j] = (base^K)^(2^j), P[0] is single-limb block base.
 // Decimal still uses BigInt's decimal divide-and-conquer path; power-of-two radices use direct bit packing, not this cache.
+// Value = h * 2^(64*shift); h has no whole zero low limbs.
+struct StrippedPow {
+    BigInt h;
+    size_t shift = 0;
+    size_t chunks = 0; // exponent of base^K
+};
 struct BasePowCache {
     std::mutex mu;
     std::deque<BigInt> v;
+    std::deque<StrippedPow> bin; // M^(2^j) stripped
+    std::deque<StrippedPow> arb; // other M^chunks stripped, cached on demand
+    size_t arbLimbs = 0;
     int K = 0;
     u64 M = 1;
+    double bitsPerChunk = 0;
+    // Preinverse data for repeated single-limb division by M (normalized D = M << preShift)
+    u64 preD = 1, preInv = 0;
+    int preShift = 0;
 };
 inline BasePowCache &basePowCache(int base) {
     static BasePowCache caches[37];
@@ -31805,62 +32353,209 @@ inline const BigInt &basePow(int base, int level, int &K, u64 &M) {
         if (k == 0) { p = (u64)base; k = 1; }
         c.M = p; c.K = k;
         c.v.push_back(BigInt(p));
+        StrippedPow sp0; sp0.h = BigInt(p); sp0.shift = 0; sp0.chunks = 1;
+        c.bin.push_back(std::move(sp0));
+        c.bitsPerChunk = (double)k * (std::log((double)base) / std::log(2.0));
+        int sh = clz64(p);
+        u64 D = p << sh;
+        c.preShift = sh;
+        c.preD = D;
+        u128 qinv = (~(u128)0) / (u128)D;
+        c.preInv = (u64)(qinv - ((u128)1 << 64));
     }
     while ((int)c.v.size() <= level) {
         const BigInt &last = c.v.back();
         c.v.push_back(mulAbs(last, last));
+        const BigInt &full = c.v.back();
+        size_t sh = 0;
+        while (sh < full.d.size() && full.d[sh] == 0) sh++;
+        StrippedPow sp;
+        sp.h.d.assign(full.d.begin() + sh, full.d.end());
+        sp.shift = sh;
+        sp.chunks = (size_t)1 << (c.v.size() - 1);
+        c.bin.push_back(std::move(sp));
     }
     K = c.K; M = c.M;
     return c.v[level];
 }
-// Non-power-of-two radix parsing: leaf covers 2^5=32 base blocks (same idea as decimal parseRecArr leaf=6),
-// replacing lower Karatsuba nodes with sequential small multiplies; format direction keeps leaf threshold 4 (see formatBaseRec).
-inline BigInt parseBaseRec(const u64 *ch, int k, int base, int &K, u64 &M) {
-    if (k <= 5) {
+// Return stripped M^chunks, building non-power-of-two exponents from cached binary powers.
+inline const StrippedPow *getStrippedPow(int base, size_t chunks, int &K, u64 &M) {
+    int hi = 0;
+    for (size_t t = chunks; t > 1; t >>= 1) hi++;
+    basePow(base, hi, K, M);
+    BasePowCache &c = basePowCache(base);
+#if !MYRIAD_DISABLE_PAR
+    std::lock_guard<std::mutex> lk(c.mu);
+#endif
+    if ((chunks & (chunks - 1)) == 0) return &c.bin[hi];
+    for (size_t i = 0; i < c.arb.size(); i++)
+        if (c.arb[i].chunks == chunks) return &c.arb[i];
+    StrippedPow sp;
+    bool first = true;
+    size_t sh = 0;
+    BigInt acc;
+    int j = 0;
+    for (size_t t = chunks; t; t >>= 1, j++) {
+        if (!(t & 1)) continue;
+        const StrippedPow &b = c.bin[j];
+        if (first) { acc = b.h; sh = b.shift; first = false; }
+        else {
+            BigInt prod = mulAbs(acc, b.h);
+            size_t z = 0;
+            while (z < prod.d.size() && prod.d[z] == 0) z++;
+            if (z) {
+                BigInt t2;
+                t2.d.assign(prod.d.begin() + z, prod.d.end());
+                acc = std::move(t2);
+            } else acc = std::move(prod);
+            sh += b.shift + z;
+        }
+    }
+    sp.h = std::move(acc); sp.shift = sh; sp.chunks = chunks;
+    // Bound the per-base cache to ~160 KiB of limbs; overflow rare sizes use thread-local slot.
+    if (c.arbLimbs + sp.h.d.size() <= 20000) {
+        c.arbLimbs += sp.h.d.size();
+        c.arb.push_back(std::move(sp));
+        return &c.arb.back();
+    }
+    static thread_local StrippedPow overflow;
+    overflow = std::move(sp);
+    return &overflow;
+}
+// Multiply hi by stripped power ph*2^(64*sh).
+inline BigInt parseMulPow(const BigInt &hi, const BigInt &ph, size_t sh) {
+    if (sh == 0) return mulAbs(hi, ph);
+    BigInt prod = mulAbs(hi, ph);
+    if (prod.isZero()) return prod;
+    BigInt r;
+    r.d.assign(sh, 0);
+    r.d.insert(r.d.end(), prod.d.begin(), prod.d.end());
+    return r;
+}
+// Non-power-of-two radix parsing: exact-length balanced divide-and-conquer over base^K chunks.
+// Leaf accumulates with fused r = r * M + ch[i] without the separate add pass.
+inline BigInt parseBaseRec(const u64 *ch, size_t len, int base, int &K, u64 &M) {
+    static const size_t PARSE_LEAF_CHUNKS = 32;
+    if (len <= PARSE_LEAF_CHUNKS) {
         BigInt r;
-        size_t n = (size_t)1 << k;
-        for (size_t i = n; i-- > 0;) {
-            r.mulSmallInPlace(M);
-            r.addSmallInPlace(ch[i]);
+        for (size_t i = len; i-- > 0;) {
+            u64 carry = ch[i];
+            for (size_t j = 0; j < r.d.size(); j++) {
+                u128 cur = (u128)r.d[j] * M + carry;
+                r.d[j] = (u64)cur;
+                carry = (u64)(cur >> 64);
+            }
+            if (carry) r.d.push_back(carry);
         }
         return r;
     }
-    size_t half = (size_t)1 << (k - 1);
-    BigInt lo = parseBaseRec(ch, k - 1, base, K, M);
-    BigInt hi = parseBaseRec(ch + half, k - 1, base, K, M);
+    size_t half = len >> 1;
+    size_t p = 1;
+    while ((p << 1) <= half) p <<= 1;
+    if (p == 0) p = 1;
+    BigInt lo = parseBaseRec(ch, p, base, K, M);
+    BigInt hi = parseBaseRec(ch + p, len - p, base, K, M);
     if (hi.isZero()) return lo;
-    const BigInt &pw = basePow(base, k - 1, K, M);
-    BigInt r = mulAbs(hi, pw);
+    const StrippedPow *sp = getStrippedPow(base, p, K, M);
+    BigInt r = parseMulPow(hi, sp->h, sp->shift);
     r.addAbsInPlace(lo);
     return r;
 }
-inline void formatBaseRec(const BigInt &x, int k, GjVec &out, int base, int &K, u64 &M) {
-    if (k <= 4 || x.d.size() <= 20) {
-        size_t chunks = (size_t)1 << k;
-        GjVec cur(x.d.begin(), x.d.end());
-        size_t got = 0;
-        while (got < chunks && !cur.empty()) {
-            u64 rem = 0;
-            for (size_t i = cur.size(); i-- > 0;)
-                cur[i] = div128by64(rem, cur[i], M, rem);
-            while (!cur.empty() && cur.back() == 0) cur.pop_back();
-            out.push_back(rem);
-            got++;
+// One exact division step with normalized divisor d (top bit set) and preinverse
+// dinv = floor((2^128-1)/d) - 2^64; requires nh < d.
+inline void preinvDivStep(u64 nh, u64 nl, u64 d, u64 dinv, u64 &q, u64 &r) {
+    u128 p = (u128)nh * dinv;
+    p += ((u128)(nh + 1) << 64) + nl;
+    u64 qh = (u64)(p >> 64), ql = (u64)p;
+    u64 rr = nl - qh * d;
+    u64 mask = (u64)0 - (u64)(rr > ql);
+    qh += mask;
+    rr += mask & d;
+    if (rr >= d) { rr -= d; qh++; }
+    q = qh; r = rr;
+}
+inline void formatChunkLeaf(const BigInt &x, GjVec &out, u64 M, int base) {
+    const BasePowCache &pc = basePowCache(base);
+    const int sh = pc.preShift;
+    const u64 D = pc.preD, dinv = pc.preInv;
+    GjVec cur(x.d.begin(), x.d.end());
+    while (!cur.empty()) {
+        u64 rem = 0;
+        if (sh != 0) {
+            // Shifted numerator has one extra top limb: carry = top >> (64-sh).
+            u64 carry = cur.back() >> (64 - sh);
+            u64 q;
+            preinvDivStep(rem, carry, D, dinv, q, rem);
         }
-        out.insert(out.end(), chunks - got, 0);
+        for (size_t i = cur.size(); i-- > 0;) {
+            u64 nl = sh == 0 ? cur[i] : ((cur[i] << sh) | (i ? (cur[i - 1] >> (64 - sh)) : 0));
+            u64 q;
+            preinvDivStep(rem, nl, D, dinv, q, rem);
+            cur[i] = q;
+        }
+        out.push_back(sh == 0 ? rem : (rem >> sh));
+        while (!cur.empty() && cur.back() == 0) cur.pop_back();
+    }
+}
+// Divide x by stripped power ph*2^(64*sh). If x = xh*2^(64*sh) + xl,
+// floor(x/pw) = floor(xh/ph) and the full remainder is (xh mod ph)*2^(64*sh) + xl.
+inline void formatDivModStripped(const BigInt &x, const BigInt &ph, size_t sh, BigInt &q, BigInt &r) {
+    if (sh == 0 || sh >= x.d.size()) {
+        divmodAbs(x, ph, q, r);
         return;
     }
-    size_t lowN = (size_t)1 << (k - 1), highN = lowN;
-    const BigInt &pw = basePow(base, k - 1, K, M);
-    if (cmpAbs(x, pw) < 0) {
-        formatBaseRec(x, k - 1, out, base, K, M);
-        out.insert(out.end(), highN, 0);
+    BigInt xh, r2;
+    xh.d.assign(x.d.begin() + sh, x.d.end());
+    xh.neg = x.neg;
+    divmodAbs(xh, ph, q, r2);
+    r.d.assign(x.d.begin(), x.d.begin() + sh);
+    r.d.insert(r.d.end(), r2.d.begin(), r2.d.end());
+    r.neg = false;
+    r.norm();
+}
+// Compare |x| with power ph*2^(64*sh).
+inline int cmpAbsShifted(const BigInt &x, const BigInt &ph, size_t sh) {
+    size_t total = ph.d.size() + sh;
+    if (x.d.size() != total) return x.d.size() < total ? -1 : 1;
+    for (size_t i = ph.d.size(); i-- > 0;) {
+        u64 a = x.d[i + sh], b = ph.d[i];
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+}
+// Balanced divide-and-conquer formatting over base^K chunks: split around half the
+// estimated chunk count, using stripped cached powers of arbitrary chunk exponents.
+inline void formatBaseRec(const BigInt &x, GjVec &out, int base, int &K, u64 &M,
+                          double bitsPerChunk) {
+    static const size_t FORMAT_LEAF_LIMBS = 20;
+    if (x.isZero()) return;
+    if (x.d.size() <= FORMAT_LEAF_LIMBS) {
+        formatChunkLeaf(x, out, M, base);
+        return;
+    }
+    size_t bits = x.bitLength();
+    size_t chunks = bitsPerChunk > 0 ? (size_t)((double)bits / bitsPerChunk) + 1 : bits / 60 + 2;
+    size_t p = chunks >> 1;
+    if (p <= 1) {
+        formatChunkLeaf(x, out, M, base);
+        return;
+    }
+    const StrippedPow *ps = getStrippedPow(base, p, K, M);
+    while (p > 1 && cmpAbsShifted(x, ps->h, ps->shift) < 0) {
+        p--;
+        ps = getStrippedPow(base, p, K, M);
+    }
+    if (p <= 1) {
+        formatChunkLeaf(x, out, M, base);
         return;
     }
     BigInt q, r;
-    divmodAbs(x, pw, q, r);
-    formatBaseRec(r, k - 1, out, base, K, M);
-    formatBaseRec(q, k - 1, out, base, K, M);
+    formatDivModStripped(x, ps->h, ps->shift, q, r);
+    size_t before = out.size();
+    formatBaseRec(r, out, base, K, M, bitsPerChunk);
+    size_t got = out.size() - before;
+    while (got < p) { out.push_back(0); got++; }
+    formatBaseRec(q, out, base, K, M, bitsPerChunk);
 }
 inline bool parseBig(const std::string &text, int base, BigInt &out, std::string *err) {
     if (err) err->clear();
@@ -31935,35 +32630,42 @@ inline bool parseBig(const std::string &text, int base, BigInt &out, std::string
     basePow(base, 0, K, M);
     size_t nd = j - i;
     size_t chunks = (nd + (size_t)K - 1) / (size_t)K;
-    int k = 0;
-    while (((size_t)1 << k) < chunks) k++;
-    GjVec ch((size_t)1 << k, 0);
-    const u64 base2 = (u64)base * (u64)base;
+    GjVec ch(chunks, 0);
+    const signed char *dt = digitTable();
+    u64 powTab[64];
+    powTab[0] = 1;
+    for (int t = 1; t <= K && t < 64; t++) powTab[t] = powTab[t - 1] * (u64)base;
     size_t pos = j, idx = 0;
     while (pos > i) {
         size_t cnt = pos - i; if (cnt > (size_t)K) cnt = (size_t)K;
         size_t st = pos - cnt;
-        size_t p = st;
-        u64 v = 0;
-        if (cnt & 1u) {
-            int d = digitOf(text[p]);
-            if (d < 0 || d >= base) { if (err) *err = "illegal digit"; return false; }
-            v = (u64)d;
-            p++;
+        int dg[64];
+        for (size_t t = 0; t < cnt; t++) {
+            int d = dt[(unsigned char)text[st + t]];
+            if ((unsigned)d >= (unsigned)base) { if (err) *err = "illegal digit"; return false; }
+            dg[t] = d;
         }
-        while (p < pos) {
-            int d1 = digitOf(text[p]), d2 = digitOf(text[p + 1]);
-            if (d1 < 0 || d1 >= base || d2 < 0 || d2 >= base) { if (err) *err = "illegal digit"; return false; }
-            v = v * base2 + (u64)(d1 * base + d2);
-            p += 2;
-        }
-        ch[idx++] = v;
+        size_t h = cnt >> 1;
+        u64 a = 0, b = 0;
+        for (size_t t = 0; t < h; t++) a = a * (u64)base + (u64)dg[t];
+        for (size_t t = h; t < cnt; t++) b = b * (u64)base + (u64)dg[t];
+        ch[idx++] = a * powTab[cnt - h] + b;
         pos = st;
     }
-    out = parseBaseRec(ch.data(), k, base, K, M);
+    out = parseBaseRec(ch.data(), chunks, base, K, M);
     if (out.isZero()) { out.neg = false; return true; }
     out.neg = (sign < 0);
     return true;
+}
+// Divide v < 2^64 by small d using inv = floor((2^64-1)/d); estimate is at most one low.
+inline u64 divModSmallRecip(u64 v, u64 d, u64 inv, u64 &rem) {
+    u64 q = (u64)(((u128)v * inv) >> 64);
+    u64 r = v - q * d;
+    u64 mask = (u64)0 - (u64)(r >= d);
+    r -= d & mask;
+    q += mask & 1;
+    rem = r;
+    return q;
 }
 inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     if (err) err->clear();
@@ -32012,20 +32714,16 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     }
     int K = 0; u64 M = 1;
     basePow(base, 0, K, M);
-    size_t bits = x.bitLength();
-    int fl = floorLog2Base(base);
-    size_t digitsUpper = bits / (size_t)fl + 2;
-    size_t chunksNeed = (digitsUpper + (size_t)K - 1) / (size_t)K;
-    int k = 0;
-    while (((size_t)1 << k) < chunksNeed) k++;
+    BasePowCache &pc = basePowCache(base);
     GjVec parts;
-    formatBaseRec(x, k, parts, base, K, M);
+    formatBaseRec(x, parts, base, K, M, pc.bitsPerChunk);
     size_t top = parts.size();
     while (top > 1 && parts[top - 1] == 0) top--;
     if (top == 0 || (top == 1 && parts[0] == 0)) return "0";
 
     const DigitPair *tab = pairTable(base);
     const u64 base2 = (u64)base * (u64)base;
+    const u64 base2Inv = (~(u64)0) / base2;
 
         // Actual digits of top block (other blocks fixed K digits)
     u64 vTop = parts[top - 1];
@@ -32043,7 +32741,9 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     auto writeBack = [&](u64 v) {
         if (v == 0) { out[--pos] = '0'; return; }
         while (v >= base2) {
-            unsigned pr = (unsigned)(v % base2); v /= base2;
+            u64 rem;
+            v = divModSmallRecip(v, base2, base2Inv, rem);
+            unsigned pr = (unsigned)rem;
             out[--pos] = tab[pr].lo; out[--pos] = tab[pr].hi;
         }
         if (v) {
@@ -32209,8 +32909,76 @@ inline long long negExp(long long a) {
     if (a <= -EXP_LIMIT) throw std::overflow_error("MYRIAD: exponent overflow");
     return -a;
 }
+inline const BigInt &pow10LargeRef(long long k) {
+    // Cache large decimal powers per thread: BigFloat normalization calls
+    // digitCount() repeatedly for the same precision, and rebuilding 10^k with
+    // Pow() dominates add/sub latency at thousands of decimal digits.
+    // Keep a tiny bounded cache so large precisions cannot grow memory without bound.
+    const size_t kMaxCache = 6;
+#if defined(_WIN32)
+    static GjTlsSlot<std::vector<std::pair<long long, BigInt> > > slot;
+    std::vector<std::pair<long long, BigInt> > &cache = slot.get();
+#else
+    static thread_local std::vector<std::pair<long long, BigInt> > cache;
+#endif
+    for (size_t i = 0; i < cache.size(); i++)
+        if (cache[i].first == k) return cache[i].second;
+    if (cache.size() >= kMaxCache) cache.erase(cache.begin());
+    cache.push_back(std::make_pair(k, Pow(BigInt(10), BigInt(k))));
+    return cache.back().second;
+}
 inline BigInt pow10Large(long long k) {
-    return Pow(BigInt(10), BigInt(k));
+    return pow10LargeRef(k);
+}
+        inline const BigInt &pow10Ref(long long k);
+        // Split 10^k = 5^k * 2^k for large rounding divisions: dividing by 5^k (about 30% fewer
+        // limbs than 10^k) after shifting off k low bits yields the same quotient, and rounding
+        // is decided from the remainder against floor(5^k/2) plus the low bits.
+struct Pow5Split {
+    long long k;
+    BigInt p5;
+    BigInt half;
+};
+inline const Pow5Split &pow5SplitRef(long long k) {
+    const size_t kMaxCache = 6;
+#if defined(_WIN32)
+    static GjTlsSlot<std::vector<Pow5Split> > slot;
+    std::vector<Pow5Split> &cache = slot.get();
+#else
+    static thread_local std::vector<Pow5Split> cache;
+#endif
+    for (size_t i = 0; i < cache.size(); i++)
+        if (cache[i].k == k) return cache[i];
+    if (cache.size() >= kMaxCache) cache.erase(cache.begin());
+    const BigInt &p10 = (k <= 2048) ? pow10Ref(k) : pow10LargeRef(k);
+    Pow5Split e;
+    e.k = k;
+    e.p5 = p10;
+    e.p5.shrBitsInPlace((size_t)k);
+    e.half = e.p5;
+    e.half.shrBitsInPlace(1);
+    cache.push_back(std::move(e));
+    return cache.back();
+}
+inline bool bigintBitAt(const BigInt &x, long long bit) {
+    if (bit < 0) return false;
+    size_t li = (size_t)((unsigned long long)bit >> 6);
+    unsigned off = (unsigned)((unsigned long long)bit & 63ULL);
+    if (li >= x.d.size()) return false;
+    return ((x.d[li] >> off) & 1ULL) != 0;
+}
+inline bool bigintLowerBitsZero(const BigInt &x, long long nbits) {
+    if (nbits <= 0) return true;
+    size_t limbs = (size_t)((unsigned long long)nbits >> 6);
+    unsigned off = (unsigned)((unsigned long long)nbits & 63ULL);
+    size_t lim = limbs < x.d.size() ? limbs : x.d.size();
+    for (size_t i = 0; i < lim; i++)
+        if (x.d[i] != 0) return false;
+    if (off && limbs < x.d.size()) {
+        uint64_t mask = (1ULL << off) - 1ULL;
+        if (x.d[limbs] & mask) return false;
+    }
+    return true;
 }
 inline const BigInt &pow10Ref(long long k) {
 #if defined(_WIN32)
@@ -32251,9 +33019,8 @@ inline size_t digitCount(const BigInt &x) {
             if (d > 1 && cmpMagnitudePos(x, pow10Ref((long long)(d - 1))) < 0) { d--; continue; }
             return d;
         }
-        BigInt a = x.isNeg() ? negate(x) : x;
-        if (cmp(a, pow10Large((long long)d)) >= 0) { d++; continue; }
-        if (d > 1 && cmp(a, pow10Large((long long)(d - 1))) < 0) { d--; continue; }
+        if (cmpMagnitudePos(x, pow10LargeRef((long long)d)) >= 0) { d++; continue; }
+        if (d > 1 && cmpMagnitudePos(x, pow10LargeRef((long long)(d - 1))) < 0) { d--; continue; }
         return d;
     }
 }
@@ -32328,28 +33095,140 @@ inline void parseDecimalText(const std::string &in, bool &neg, std::string &digi
 
 inline unsigned decimalMod10(const BigInt &x) {
     if (x.isZero()) return 0;
-    unsigned r = 0;
-    for (size_t i = x.d.size(); i-- > 0;)
-        r = (unsigned)(((unsigned long long)r * 6ULL + (unsigned long long)(x.d[i] % 10ULL)) % 10ULL);
-    return r;
+    // modSmall uses the cached reciprocal/Montgomery small-mod path; avoids one 64-bit
+    // remainder per limb (previously two %10 operations per limb).
+    return (unsigned)modSmall(x, 10);
 }
+
+// Divide the magnitude of q in place by D, returning the remainder.
+// Even divisors are split into 2^t * odd: one right-shift pass plus the Montgomery-style
+// single-limb odd divisor pass (myriad_divrem1_odd), avoiding 128/64 constant-division
+// library calls per limb and avoiding quotient/remainder allocations.
+inline void divSmallAbsInPlace(BigInt &q, uint64_t D, uint64_t &rem) {
+    size_t n = q.d.size();
+    if (n == 0) { rem = 0; return; }
+    if (D == 1) { rem = 0; return; }
+    unsigned t = (unsigned)__builtin_ctzll(D);
+    uint64_t mo = D >> t;
+    if (t == 0) {
+        myriad_divrem1_odd(q.d.data(), q.d.data(), n, D, rem);
+        q.norm();
+        return;
+    }
+    uint64_t mask = (1ULL << t) - 1ULL;
+    uint64_t low = q.d[0] & mask;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t v = q.d[i] >> t;
+        if (i + 1 < n) v |= q.d[i + 1] << (64 - t);
+        q.d[i] = v;
+    }
+    while (n > 0 && q.d[n - 1] == 0) n--;
+    q.d.resize(n);
+    if (n == 0) { q.neg = false; rem = low; return; }
+    if (mo == 1) { rem = low; q.norm(); return; }
+    uint64_t r = 0;
+    myriad_divrem1_odd(q.d.data(), q.d.data(), n, mo, r);
+    q.norm();
+    rem = (r << t) | low;
+}
+template<uint64_t D>
+inline uint64_t divSmallAbsConst(BigInt &q) {
+    uint64_t rem = 0;
+    divSmallAbsInPlace(q, D, rem);
+    return rem;
+}
+
+inline uint64_t pow10U64Small(int k) {
+    static const uint64_t t[19] = {
+        1ULL,
+        10ULL,
+        100ULL,
+        1000ULL,
+        10000ULL,
+        100000ULL,
+        1000000ULL,
+        10000000ULL,
+        100000000ULL,
+        1000000000ULL,
+        10000000000ULL,
+        100000000000ULL,
+        1000000000000ULL,
+        10000000000000ULL,
+        100000000000000ULL,
+        1000000000000000ULL,
+        10000000000000000ULL,
+        100000000000000000ULL,
+        1000000000000000000ULL
+    };
+    return t[k];
+}
+
+inline uint64_t divPow10SmallInPlace(BigInt &q, int k) {
+    switch (k) {
+        case 1:  return divSmallAbsConst<10ULL>(q);
+        case 2:  return divSmallAbsConst<100ULL>(q);
+        case 3:  return divSmallAbsConst<1000ULL>(q);
+        case 4:  return divSmallAbsConst<10000ULL>(q);
+        case 5:  return divSmallAbsConst<100000ULL>(q);
+        case 6:  return divSmallAbsConst<1000000ULL>(q);
+        case 7:  return divSmallAbsConst<10000000ULL>(q);
+        case 8:  return divSmallAbsConst<100000000ULL>(q);
+        case 9:  return divSmallAbsConst<1000000000ULL>(q);
+        case 10: return divSmallAbsConst<10000000000ULL>(q);
+        case 11: return divSmallAbsConst<100000000000ULL>(q);
+        case 12: return divSmallAbsConst<1000000000000ULL>(q);
+        case 13: return divSmallAbsConst<10000000000000ULL>(q);
+        case 14: return divSmallAbsConst<100000000000000ULL>(q);
+        case 15: return divSmallAbsConst<1000000000000000ULL>(q);
+        case 16: return divSmallAbsConst<10000000000000000ULL>(q);
+        case 17: return divSmallAbsConst<100000000000000000ULL>(q);
+        case 18: return divSmallAbsConst<1000000000000000000ULL>(q);
+        default: return 0;
+    }
+}
+
 inline void stripTrailingZeros(BigInt &m, long long &e) {
     if (m.isZero()) { e = 0; return; }
-    if (decimalMod10(m) != 0) return;
-    bool ng = m.isNeg();
-    BigInt a = absVal(m);
-    BigInt ten(10);
-    long long z = 0;
-    while (!a.isZero()) {
-        BigInt q, r;
-        divmod(a, ten, q, r);
-        if (!r.isZero()) break;
-        a = q;
-        z++;
+    if (modSmall(m, 10) != 0) return;
+    long long d = (long long)digitCount(m);
+        // Exact power of ten (e.g. 999...9 + 1 or 10^p): avoid all per-digit divisions.
+    if (d >= 2) {
+        const BigInt &p10 = (d - 1 <= 2048)
+            ? pow10Ref(d - 1)
+            : pow10LargeRef(d - 1);
+        if (cmpMagnitudePos(m, p10) == 0) {
+            long long ne = checkedExp(e, d - 1);
+            m.d.assign(1, 1);
+            e = ne;
+            return;
+        }
     }
-    if (!z) return;
-    e = checkedExp(e, z);
-    m = ng ? negate(a) : a;
+        // Near the exponent limit, keep a backup so a checkedExp overflow leaves m untouched.
+    bool nearLimit = (e > EXP_LIMIT - d);
+    BigInt backup;
+    if (nearLimit) backup = m;
+    size_t z = 0;
+        // Strip 18 decimal zeros per pass across limbs in place (10^18 < 2^60, so modSmall uses
+        // its cached fast path); avoids allocating a quotient/remainder BigInt per stripped zero.
+    static const uint64_t CHUNK = 1000000000000000000ULL;
+    while (modSmall(m, CHUNK) == 0) {
+        divSmallAbsConst<CHUNK>(m);
+        z += 18;
+        if (m.isZero()) break;
+    }
+    while (modSmall(m, 10) == 0) {
+        divSmallAbsConst<10ULL>(m);
+        z++;
+        if (m.isZero()) break;
+    }
+    if (z) {
+        try {
+            e = checkedExp(e, (long long)z);
+        } catch (...) {
+            if (nearLimit) m = std::move(backup);
+            throw;
+        }
+    }
 }
 
 // Round m * 10^e to p significant decimal digits.
@@ -32357,23 +33236,60 @@ inline void stripTrailingZeros(BigInt &m, long long &e) {
 inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
     if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (m.isZero()) { e = 0; return; }
-    bool ng = m.isNeg();
-    BigInt a = absVal(m);
-    long long d = (long long)digitCount(a);
+    long long d = (long long)digitCount(m);
     if (d > (long long)p) {
         long long drop = d - (long long)p;
-        BigInt p10 = pow10(drop);
-        BigInt q, r;
-        divmod(a, p10, q, r);
-        BigInt twice = add(r, r);
-        int c = cmp(twice, p10);
-        if (c > 0 || (c == 0 && !tieDown)) q.addSmallInPlace(1);
-        e = checkedExp(e, drop);
-        a = std::move(q);
+        if (drop <= 18) {
+                // Small drops (especially drop=1 on add/sub carry) divide in place by a constant
+                // 10^drop; avoids full BigInt divmod plus temporary quotient/remainder allocations.
+            long long ne = checkedExp(e, drop);
+            uint64_t rem = divPow10SmallInPlace(m, (int)drop);
+            uint64_t half = pow10U64Small((int)drop) / 2ULL;
+            if (rem > half || (rem == half && !tieDown)) m.addSmallInPlace(1);
+            e = ne;
+        } else if (drop >= 64) {
+                // Large decimal drop: divide by 10^drop = 2^drop * 5^drop. The shifted numerator
+                // (a >> drop bits) divided by 5^drop has the same quotient while the divisor is
+                // ~31% smaller. Rounding is decided from r5 vs floor(5^drop/2) and the low bits.
+            long long ne = checkedExp(e, drop);
+            bool ng = m.isNeg();
+            bool cbit = bigintBitAt(m, drop - 1);
+            BigInt aH = absVal(m);
+            aH.shrBitsInPlace((size_t)drop);
+            const Pow5Split &sp = pow5SplitRef(drop);
+            BigInt q, r5;
+            divmod(aH, sp.p5, q, r5);
+            int c = cmp(r5, sp.half);
+            bool up = false;
+            if (c > 0) up = true;
+            else if (c == 0 && cbit) {
+                if (tieDown) {
+                    bool exactTie = bigintLowerBitsZero(m, drop - 1);
+                    up = !exactTie;
+                } else {
+                    up = true;
+                }
+            }
+            if (up) q.addSmallInPlace(1);
+            if (ng && !q.isZero()) q.neg = true;
+            m = std::move(q);
+            e = ne;
+        } else {
+            bool ng = m.isNeg();
+            BigInt a = absVal(m);
+            BigInt p10 = pow10(drop);
+            BigInt q, r;
+            divmod(a, p10, q, r);
+            BigInt twice = add(r, r);
+            int c = cmp(twice, p10);
+            long long ne = checkedExp(e, drop);
+            if (c > 0 || (c == 0 && !tieDown)) q.addSmallInPlace(1);
+            if (ng && !q.isZero()) q.neg = true;
+            m = std::move(q);
+            e = ne;
+        }
     }
-    stripTrailingZeros(a, e);
-    if (ng) a = negate(a);
-    m = std::move(a);
+    stripTrailingZeros(m, e);
 }
 
 // Signed integer division returning quotient rounded to p significant digits (half away from zero),
@@ -32410,17 +33326,6 @@ inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long 
     return q;
 }
 
-template<uint64_t D>
-inline uint64_t divSmallAbsConst(BigInt &q) {
-    uint64_t rem = 0;
-    for (size_t i = q.d.size(); i-- > 0;) {
-        unsigned __int128 cur = ((unsigned __int128)rem << 64) | q.d[i];
-        q.d[i] = (uint64_t)(cur / D);
-        rem = (uint64_t)(cur % D);
-    }
-    q.norm();
-    return rem;
-}
 inline void addAbsInPlace(BigInt &t, const BigInt &r) {
     size_t rn = r.d.size();
     if (!rn) return;
@@ -32435,45 +33340,50 @@ inline void addAbsInPlace(BigInt &t, const BigInt &r) {
     }
     if (carry) t.d.push_back(carry);
 }
-// BigFloat-specific: when |ma| and |mb| both have <= p significant digits, trial quotient q has
-// p+2 or p+3 digits (shift = p+2+db-da); rounding only handles 1..3 digits, dividing by small
-// integers 10/100/1000, avoiding full BigInt division in generic divmod(q, 10^drop).
+// BigFloat-specific: when |ma| and |mb| both have <= p significant digits, use one decimal
+// guard digit: shift = p+1+db-da, Q = floor(A*10^shift/B) has p+1 or p+2 digits. For
+// x=(A/B)*10^shift, rounding to p significant digits (half away from zero) depends only on
+// the dropped low digits of Q: drop=1 compares Q%10 with 5, drop=2 compares Q%100 with 50
+// (when the dropped part is exactly half, x>=Q and half-away still rounds up). Therefore the
+// exact remainder is unnecessary and quotient-only approximate division (preinverse BZ path)
+// can be used when its guard limb is safe; otherwise fall back to exact divmod.
 inline BigInt divSigToPrecBF(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
+    if (mb.isZero()) throw std::runtime_error("MYRIAD: division by zero");
+    if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
+    if (ma.isZero()) { expAdj = 0; return BigInt(); }
     bool ng = (ma.isNeg() != mb.isNeg());
     BigInt A = absVal(ma), B = absVal(mb);
     long long da = (long long)digitCount(A), db = (long long)digitCount(B);
-    long long shift = (long long)p + 2 + db - da;
-    if (shift < 0) shift = 0;
+    if (da > (long long)p || db > (long long)p) return divSigToPrec(ma, mb, p, expAdj);
+    long long shift = (long long)p + 1 + db - da;
     if (shift > POW10_LIMIT) throw std::overflow_error("MYRIAD: precision too large");
     BigInt N = shift ? mul(A, pow10(shift)) : A;
-    BigInt q, r;
-    divmod(N, B, q, r);
+    BigInt q;
+    bool approx = false;
+    if (B.d.size() > 48 && N.d.size() >= B.d.size() && N.d.size() <= 2 * B.d.size()) {
+        GjVec qv;
+        if (gjdiv::divVecApprox(N.d, B.d, qv)) {
+            q.d.swap(qv);
+            q.neg = false;
+            q.norm();
+            approx = true;
+        }
+    }
+    if (!approx) {
+        BigInt r;
+        divmod(N, B, q, r);
+    }
     long long qd = (long long)digitCount(q);
     long long drop = qd - (long long)p;
-    if (drop <= 0) {
-        expAdj = -shift;
-    } else if (drop <= 3) {
-        uint64_t low, dsmall;
-        if (drop == 1) { low = divSmallAbsConst<10>(q); dsmall = 10; }
-        else if (drop == 2) { low = divSmallAbsConst<100>(q); dsmall = 100; }
-        else { low = divSmallAbsConst<1000>(q); dsmall = 1000; }
-        BigInt t = mulSmall(B, low);
-        addAbsInPlace(t, r);
-        BigInt twice = mulSmall(t, 2);
-        BigInt den = mulSmall(B, dsmall);
-        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
-        expAdj = drop - shift;
+    if (drop != 1 && drop != 2) return divSigToPrec(ma, mb, p, expAdj);
+    if (drop == 1) {
+        uint64_t low = divSmallAbsConst<10>(q);
+        if (low >= 5ULL) q.addSmallInPlace(1);
     } else {
-        BigInt p10 = pow10(drop);
-        BigInt high, lowBig;
-        divmod(q, p10, high, lowBig);
-        q = high;
-        BigInt remNum = add(mul(lowBig, B), r);
-        BigInt twice = add(remNum, remNum);
-        BigInt den = mul(B, p10);
-        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
-        expAdj = checkedExp(-shift, drop);
+        uint64_t low = divSmallAbsConst<100>(q);
+        if (low >= 50ULL) q.addSmallInPlace(1);
     }
+    expAdj = drop - shift;
     if (ng && !q.isZero()) q.neg = true;
     return q;
 }
@@ -32677,15 +33587,18 @@ inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
         }
         bool roundUp = (digit > 5) || (digit == 5 && (!tieDown || lowerNZ));
         int dq = drop / 8, r = drop % 8;
-        if (r) dcDivPow10InPlace(a, n, r);
+            // Drop whole base-1e8 chunks first, then divide the surviving chunks by 10^r.
+            // Mathematically identical to floor(N / (10^r * BASE^dq)) and avoids dividing
+            // chunks that are immediately discarded.
         if (dq) {
             if (dq >= n) n = 0;
             else {
                 for (int i = 0; i + dq < n; i++) a[i] = a[i + dq];
                 n -= dq;
-                dcTrim(a, n);
             }
         }
+        if (r && n > 0) dcDivPow10InPlace(a, n, r);
+        dcTrim(a, n);
         e = checkedExp(e, drop);
         if (roundUp) dcAddOne(a, n);
     }
@@ -32870,9 +33783,13 @@ public:
         int prec;          // max significant decimal digits
     mutable gjtypes::gjbfdec::dc_t dc[gjtypes::gjbfdec::DC_MAX];
     mutable int dcn = 0;
-    mutable uint64_t dcKey = 0;
-    mutable bool dcReady = false;
-        // Decimal chunk cache can be filled by const methods (concurrent reads); mutex prevents data races on publish/read.
+        // Published cache key (0 = not ready). Key hashes only the magnitude limbs: dc chunks
+        // depend exclusively on |sig|, so sign/exponent/precision changes keep the cache valid.
+        // Writers fill dc/dcn then release-store the key; hot readers acquire-load and compare
+        // calcDecKey(), taking dcMu only on a miss/rebuild.
+    mutable std::atomic<uint64_t> dcKeyAtom{0};
+        // Decimal chunk cache can be filled by const methods (concurrent reads); mutex serializes
+        // cache rebuild/publish. Hot reads are lock-free atomics.
     mutable std::mutex dcMu;
 
     BigFloat() : sig(0), exp10(0), prec(50) {}
@@ -32882,14 +33799,17 @@ public:
     BigFloat(const BigRat &r, int p = 50);
     BigFloat(const std::string &s, int p = 50) : sig(0), exp10(0), prec(p) { parse(s); }
     BigFloat(const char *s, int p = 50) : sig(0), exp10(0), prec(p) { parse(std::string(s ? s : "")); }
-        // Mutex is non-copyable/non-movable: copy/move copies only values; cache cleared and rebuilt on demand.
-    BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { dcReady = false; }
-    BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { dcReady = false; }
+        // Mutex is non-copyable/non-movable: copy/move copies values and preserves the immutable
+        // magnitude cache when it is already published (avoids rebuilding it after neg/sub/copy).
+    BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { copyCacheFrom(o); }
+    BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { stealCacheFrom(o); }
     BigFloat &operator=(const BigFloat &o) {
-        sig = o.sig; exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+        if (this == &o) return *this;
+        sig = o.sig; exp10 = o.exp10; prec = o.prec; copyCacheFrom(o); return *this;
     }
     BigFloat &operator=(BigFloat &&o) {
-        sig = std::move(o.sig); exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+        if (this == &o) return *this;
+        sig = std::move(o.sig); exp10 = o.exp10; prec = o.prec; stealCacheFrom(o); return *this;
     }
 
     static BigFloat zero(int p = 50) { return BigFloat(BigInt(0), p); }
@@ -32908,7 +33828,9 @@ public:
     }
     void normalize() {
         if (prec < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
-        dcReady = false;
+            // Do not clear the published key here: if normalization leaves |sig| unchanged (e.g.
+            // a+0 or sign/precision-only edits), the magnitude cache remains valid; if |sig|
+            // changes, the old key no longer matches calcDecKey() and ensureDecCache rebuilds.
         gjtypes::roundSig(sig, exp10, prec, false);
     }
     void setPrecision(int p) {
@@ -32924,10 +33846,30 @@ uint64_t calcDecKey() const {
             h *= 1099511628211ULL;
         }
         h ^= (uint64_t)sig.d.size(); h *= 1099511628211ULL;
-        h ^= (sig.neg ? 1ULL : 0ULL); h *= 1099511628211ULL;
-        h ^= (uint64_t)exp10; h *= 1099511628211ULL;
-        h ^= (uint64_t)prec; h *= 1099511628211ULL;
-        return h;
+        return h ? h : 1ULL;
+    }
+    void copyCacheFrom(const BigFloat &o) {
+        uint64_t k = o.dcKeyAtom.load(std::memory_order_acquire);
+        if (k == 0) {
+            dcKeyAtom.store(0, std::memory_order_relaxed);
+            return;
+        }
+        dcn = o.dcn;
+        if (dcn > 0)
+            std::memcpy(dc, o.dc, (size_t)dcn * sizeof(gjtypes::gjbfdec::dc_t));
+        dcKeyAtom.store(k, std::memory_order_release);
+    }
+    void stealCacheFrom(BigFloat &o) {
+        uint64_t k = o.dcKeyAtom.load(std::memory_order_relaxed);
+        if (k != 0) {
+            dcn = o.dcn;
+            if (dcn > 0)
+                std::memcpy(dc, o.dc, (size_t)dcn * sizeof(gjtypes::gjbfdec::dc_t));
+            dcKeyAtom.store(k, std::memory_order_release);
+        } else {
+            dcKeyAtom.store(0, std::memory_order_relaxed);
+        }
+        o.dcKeyAtom.store(0, std::memory_order_relaxed);
     }
     bool buildDecCache() const {
         if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
@@ -32935,7 +33877,7 @@ uint64_t calcDecKey() const {
         GjVec tmp = sig.d;
         int n = 0;
         while (!tmp.empty()) {
-            if (n >= gjtypes::gjbfdec::DC_MAX) return false;
+            if (n >= gjtypes::gjbfdec::DC_MAX) { dcn = 0; return false; }
             uint64_t rem = 0;
             for (size_t i = tmp.size(); i-- > 0;) {
                 unsigned __int128 cur = ((unsigned __int128)rem << 64) | tmp[i];
@@ -32950,11 +33892,14 @@ uint64_t calcDecKey() const {
     }
     bool ensureDecCache() const {
         if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
-        std::lock_guard<std::mutex> lk(dcMu);
         uint64_t k = calcDecKey();
-        if (dcReady && dcKey == k) return true;
-        if (!buildDecCache()) { dcReady = false; return false; }
-        dcKey = k; dcReady = true;
+        if (dcKeyAtom.load(std::memory_order_acquire) == k) return true;
+        std::lock_guard<std::mutex> lk(dcMu);
+        k = calcDecKey();
+        if (dcKeyAtom.load(std::memory_order_relaxed) == k) return true;
+        dcKeyAtom.store(0, std::memory_order_relaxed);
+        if (!buildDecCache()) { dcn = 0; return false; }
+        dcKeyAtom.store(k, std::memory_order_release);
         return true;
     }
     void setFromDecChunks(const gjtypes::gjbfdec::dc_t *a, int n, bool ng, long long e) {
@@ -32963,7 +33908,7 @@ uint64_t calcDecKey() const {
         sig.d.clear();
         sig.neg = false;
         if (n <= 0) {
-            dcKey = calcDecKey(); dcReady = true;
+            dcKeyAtom.store(calcDecKey(), std::memory_order_release);
             return;
         }
                 // One u64 word per 16 decimal digits; Horner builds binary significant digits from high to low.
@@ -32994,10 +33939,11 @@ uint64_t calcDecKey() const {
         exp10 = e;
         std::memcpy(dc, a, (size_t)n * sizeof(gjtypes::gjbfdec::dc_t));
         dcn = n;
-        dcKey = calcDecKey(); dcReady = true;
+        dcKeyAtom.store(calcDecKey(), std::memory_order_release);
     }
-    bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
+    bool fastAdd(const BigFloat &b, int p, BigFloat &r, bool flipB = false) const {
+        size_t cap = flipB ? ::myriad::tuning::bfdecSubPrecMax() : ::myriad::tuning::bfdecAddPrecMax();
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > cap) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
         int na = 0, nb = 0, nc = 0;
@@ -33015,7 +33961,7 @@ uint64_t calcDecKey() const {
             if (!gjtypes::gjbfdec::dcScale10(b.dc, b.dcn, diff, A, nb)) return false;
             pb = A;
         }
-        bool negA = sig.neg, negB = b.sig.neg;
+        bool negA = sig.neg, negB = (b.sig.neg != flipB);
         bool negR = false;
         if (negA == negB) {
             if (!gjtypes::gjbfdec::dcAdd(pa, na, pb, nb, C, nc)) return false;
@@ -33042,7 +33988,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastMul(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecMulPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t C[gjtypes::gjbfdec::DC_MAX]; int nc = 0;
         if (!gjtypes::gjbfdec::dcMul(dc, dcn, b.dc, b.dcn, C, nc)) return false;
@@ -33355,6 +34301,12 @@ inline BigFloat bigfloatAdd(const BigFloat &a, const BigFloat &b) {
 }
 
 inline BigFloat bigfloatSub(const BigFloat &a, const BigFloat &b) {
+    int p = a.prec > b.prec ? a.prec : b.prec;
+    if (p < 1) p = 1;
+    if (a.isZero()) { BigFloat r = b; r.sig = negate(r.sig); r.prec = p; r.normalize(); return r; }
+    if (b.isZero()) { BigFloat r = a; r.prec = p; r.normalize(); return r; }
+        // Flip b's sign inside fastAdd without copying b (avoids losing its decimal chunk cache).
+    { BigFloat fr; if (a.fastAdd(b, p, fr, true)) return fr; }
     BigFloat nb = b;
     nb.sig = negate(nb.sig);
     return bigfloatAdd(a, nb);

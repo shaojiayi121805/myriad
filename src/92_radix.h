@@ -66,11 +66,24 @@ inline int floorLog2Base(int base) {
 }
 // General radix 2..36 block-power cache: P[j] = (base^K)^(2^j), P[0] is single-limb block base.
 // Decimal still uses BigInt's decimal divide-and-conquer path; power-of-two radices use direct bit packing, not this cache.
+// Value = h * 2^(64*shift); h has no whole zero low limbs.
+struct StrippedPow {
+    BigInt h;
+    size_t shift = 0;
+    size_t chunks = 0; // exponent of base^K
+};
 struct BasePowCache {
     std::mutex mu;
     std::deque<BigInt> v;
+    std::deque<StrippedPow> bin; // M^(2^j) stripped
+    std::deque<StrippedPow> arb; // other M^chunks stripped, cached on demand
+    size_t arbLimbs = 0;
     int K = 0;
     u64 M = 1;
+    double bitsPerChunk = 0;
+    // Preinverse data for repeated single-limb division by M (normalized D = M << preShift)
+    u64 preD = 1, preInv = 0;
+    int preShift = 0;
 };
 inline BasePowCache &basePowCache(int base) {
     static BasePowCache caches[37];
@@ -88,62 +101,209 @@ inline const BigInt &basePow(int base, int level, int &K, u64 &M) {
         if (k == 0) { p = (u64)base; k = 1; }
         c.M = p; c.K = k;
         c.v.push_back(BigInt(p));
+        StrippedPow sp0; sp0.h = BigInt(p); sp0.shift = 0; sp0.chunks = 1;
+        c.bin.push_back(std::move(sp0));
+        c.bitsPerChunk = (double)k * (std::log((double)base) / std::log(2.0));
+        int sh = clz64(p);
+        u64 D = p << sh;
+        c.preShift = sh;
+        c.preD = D;
+        u128 qinv = (~(u128)0) / (u128)D;
+        c.preInv = (u64)(qinv - ((u128)1 << 64));
     }
     while ((int)c.v.size() <= level) {
         const BigInt &last = c.v.back();
         c.v.push_back(mulAbs(last, last));
+        const BigInt &full = c.v.back();
+        size_t sh = 0;
+        while (sh < full.d.size() && full.d[sh] == 0) sh++;
+        StrippedPow sp;
+        sp.h.d.assign(full.d.begin() + sh, full.d.end());
+        sp.shift = sh;
+        sp.chunks = (size_t)1 << (c.v.size() - 1);
+        c.bin.push_back(std::move(sp));
     }
     K = c.K; M = c.M;
     return c.v[level];
 }
-// Non-power-of-two radix parsing: leaf covers 2^5=32 base blocks (same idea as decimal parseRecArr leaf=6),
-// replacing lower Karatsuba nodes with sequential small multiplies; format direction keeps leaf threshold 4 (see formatBaseRec).
-inline BigInt parseBaseRec(const u64 *ch, int k, int base, int &K, u64 &M) {
-    if (k <= 5) {
+// Return stripped M^chunks, building non-power-of-two exponents from cached binary powers.
+inline const StrippedPow *getStrippedPow(int base, size_t chunks, int &K, u64 &M) {
+    int hi = 0;
+    for (size_t t = chunks; t > 1; t >>= 1) hi++;
+    basePow(base, hi, K, M);
+    BasePowCache &c = basePowCache(base);
+#if !MYRIAD_DISABLE_PAR
+    std::lock_guard<std::mutex> lk(c.mu);
+#endif
+    if ((chunks & (chunks - 1)) == 0) return &c.bin[hi];
+    for (size_t i = 0; i < c.arb.size(); i++)
+        if (c.arb[i].chunks == chunks) return &c.arb[i];
+    StrippedPow sp;
+    bool first = true;
+    size_t sh = 0;
+    BigInt acc;
+    int j = 0;
+    for (size_t t = chunks; t; t >>= 1, j++) {
+        if (!(t & 1)) continue;
+        const StrippedPow &b = c.bin[j];
+        if (first) { acc = b.h; sh = b.shift; first = false; }
+        else {
+            BigInt prod = mulAbs(acc, b.h);
+            size_t z = 0;
+            while (z < prod.d.size() && prod.d[z] == 0) z++;
+            if (z) {
+                BigInt t2;
+                t2.d.assign(prod.d.begin() + z, prod.d.end());
+                acc = std::move(t2);
+            } else acc = std::move(prod);
+            sh += b.shift + z;
+        }
+    }
+    sp.h = std::move(acc); sp.shift = sh; sp.chunks = chunks;
+    // Bound the per-base cache to ~160 KiB of limbs; overflow rare sizes use thread-local slot.
+    if (c.arbLimbs + sp.h.d.size() <= 20000) {
+        c.arbLimbs += sp.h.d.size();
+        c.arb.push_back(std::move(sp));
+        return &c.arb.back();
+    }
+    static thread_local StrippedPow overflow;
+    overflow = std::move(sp);
+    return &overflow;
+}
+// Multiply hi by stripped power ph*2^(64*sh).
+inline BigInt parseMulPow(const BigInt &hi, const BigInt &ph, size_t sh) {
+    if (sh == 0) return mulAbs(hi, ph);
+    BigInt prod = mulAbs(hi, ph);
+    if (prod.isZero()) return prod;
+    BigInt r;
+    r.d.assign(sh, 0);
+    r.d.insert(r.d.end(), prod.d.begin(), prod.d.end());
+    return r;
+}
+// Non-power-of-two radix parsing: exact-length balanced divide-and-conquer over base^K chunks.
+// Leaf accumulates with fused r = r * M + ch[i] without the separate add pass.
+inline BigInt parseBaseRec(const u64 *ch, size_t len, int base, int &K, u64 &M) {
+    static const size_t PARSE_LEAF_CHUNKS = 32;
+    if (len <= PARSE_LEAF_CHUNKS) {
         BigInt r;
-        size_t n = (size_t)1 << k;
-        for (size_t i = n; i-- > 0;) {
-            r.mulSmallInPlace(M);
-            r.addSmallInPlace(ch[i]);
+        for (size_t i = len; i-- > 0;) {
+            u64 carry = ch[i];
+            for (size_t j = 0; j < r.d.size(); j++) {
+                u128 cur = (u128)r.d[j] * M + carry;
+                r.d[j] = (u64)cur;
+                carry = (u64)(cur >> 64);
+            }
+            if (carry) r.d.push_back(carry);
         }
         return r;
     }
-    size_t half = (size_t)1 << (k - 1);
-    BigInt lo = parseBaseRec(ch, k - 1, base, K, M);
-    BigInt hi = parseBaseRec(ch + half, k - 1, base, K, M);
+    size_t half = len >> 1;
+    size_t p = 1;
+    while ((p << 1) <= half) p <<= 1;
+    if (p == 0) p = 1;
+    BigInt lo = parseBaseRec(ch, p, base, K, M);
+    BigInt hi = parseBaseRec(ch + p, len - p, base, K, M);
     if (hi.isZero()) return lo;
-    const BigInt &pw = basePow(base, k - 1, K, M);
-    BigInt r = mulAbs(hi, pw);
+    const StrippedPow *sp = getStrippedPow(base, p, K, M);
+    BigInt r = parseMulPow(hi, sp->h, sp->shift);
     r.addAbsInPlace(lo);
     return r;
 }
-inline void formatBaseRec(const BigInt &x, int k, GjVec &out, int base, int &K, u64 &M) {
-    if (k <= 4 || x.d.size() <= 20) {
-        size_t chunks = (size_t)1 << k;
-        GjVec cur(x.d.begin(), x.d.end());
-        size_t got = 0;
-        while (got < chunks && !cur.empty()) {
-            u64 rem = 0;
-            for (size_t i = cur.size(); i-- > 0;)
-                cur[i] = div128by64(rem, cur[i], M, rem);
-            while (!cur.empty() && cur.back() == 0) cur.pop_back();
-            out.push_back(rem);
-            got++;
+// One exact division step with normalized divisor d (top bit set) and preinverse
+// dinv = floor((2^128-1)/d) - 2^64; requires nh < d.
+inline void preinvDivStep(u64 nh, u64 nl, u64 d, u64 dinv, u64 &q, u64 &r) {
+    u128 p = (u128)nh * dinv;
+    p += ((u128)(nh + 1) << 64) + nl;
+    u64 qh = (u64)(p >> 64), ql = (u64)p;
+    u64 rr = nl - qh * d;
+    u64 mask = (u64)0 - (u64)(rr > ql);
+    qh += mask;
+    rr += mask & d;
+    if (rr >= d) { rr -= d; qh++; }
+    q = qh; r = rr;
+}
+inline void formatChunkLeaf(const BigInt &x, GjVec &out, u64 M, int base) {
+    const BasePowCache &pc = basePowCache(base);
+    const int sh = pc.preShift;
+    const u64 D = pc.preD, dinv = pc.preInv;
+    GjVec cur(x.d.begin(), x.d.end());
+    while (!cur.empty()) {
+        u64 rem = 0;
+        if (sh != 0) {
+            // Shifted numerator has one extra top limb: carry = top >> (64-sh).
+            u64 carry = cur.back() >> (64 - sh);
+            u64 q;
+            preinvDivStep(rem, carry, D, dinv, q, rem);
         }
-        out.insert(out.end(), chunks - got, 0);
+        for (size_t i = cur.size(); i-- > 0;) {
+            u64 nl = sh == 0 ? cur[i] : ((cur[i] << sh) | (i ? (cur[i - 1] >> (64 - sh)) : 0));
+            u64 q;
+            preinvDivStep(rem, nl, D, dinv, q, rem);
+            cur[i] = q;
+        }
+        out.push_back(sh == 0 ? rem : (rem >> sh));
+        while (!cur.empty() && cur.back() == 0) cur.pop_back();
+    }
+}
+// Divide x by stripped power ph*2^(64*sh). If x = xh*2^(64*sh) + xl,
+// floor(x/pw) = floor(xh/ph) and the full remainder is (xh mod ph)*2^(64*sh) + xl.
+inline void formatDivModStripped(const BigInt &x, const BigInt &ph, size_t sh, BigInt &q, BigInt &r) {
+    if (sh == 0 || sh >= x.d.size()) {
+        divmodAbs(x, ph, q, r);
         return;
     }
-    size_t lowN = (size_t)1 << (k - 1), highN = lowN;
-    const BigInt &pw = basePow(base, k - 1, K, M);
-    if (cmpAbs(x, pw) < 0) {
-        formatBaseRec(x, k - 1, out, base, K, M);
-        out.insert(out.end(), highN, 0);
+    BigInt xh, r2;
+    xh.d.assign(x.d.begin() + sh, x.d.end());
+    xh.neg = x.neg;
+    divmodAbs(xh, ph, q, r2);
+    r.d.assign(x.d.begin(), x.d.begin() + sh);
+    r.d.insert(r.d.end(), r2.d.begin(), r2.d.end());
+    r.neg = false;
+    r.norm();
+}
+// Compare |x| with power ph*2^(64*sh).
+inline int cmpAbsShifted(const BigInt &x, const BigInt &ph, size_t sh) {
+    size_t total = ph.d.size() + sh;
+    if (x.d.size() != total) return x.d.size() < total ? -1 : 1;
+    for (size_t i = ph.d.size(); i-- > 0;) {
+        u64 a = x.d[i + sh], b = ph.d[i];
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+}
+// Balanced divide-and-conquer formatting over base^K chunks: split around half the
+// estimated chunk count, using stripped cached powers of arbitrary chunk exponents.
+inline void formatBaseRec(const BigInt &x, GjVec &out, int base, int &K, u64 &M,
+                          double bitsPerChunk) {
+    static const size_t FORMAT_LEAF_LIMBS = 20;
+    if (x.isZero()) return;
+    if (x.d.size() <= FORMAT_LEAF_LIMBS) {
+        formatChunkLeaf(x, out, M, base);
+        return;
+    }
+    size_t bits = x.bitLength();
+    size_t chunks = bitsPerChunk > 0 ? (size_t)((double)bits / bitsPerChunk) + 1 : bits / 60 + 2;
+    size_t p = chunks >> 1;
+    if (p <= 1) {
+        formatChunkLeaf(x, out, M, base);
+        return;
+    }
+    const StrippedPow *ps = getStrippedPow(base, p, K, M);
+    while (p > 1 && cmpAbsShifted(x, ps->h, ps->shift) < 0) {
+        p--;
+        ps = getStrippedPow(base, p, K, M);
+    }
+    if (p <= 1) {
+        formatChunkLeaf(x, out, M, base);
         return;
     }
     BigInt q, r;
-    divmodAbs(x, pw, q, r);
-    formatBaseRec(r, k - 1, out, base, K, M);
-    formatBaseRec(q, k - 1, out, base, K, M);
+    formatDivModStripped(x, ps->h, ps->shift, q, r);
+    size_t before = out.size();
+    formatBaseRec(r, out, base, K, M, bitsPerChunk);
+    size_t got = out.size() - before;
+    while (got < p) { out.push_back(0); got++; }
+    formatBaseRec(q, out, base, K, M, bitsPerChunk);
 }
 inline bool parseBig(const std::string &text, int base, BigInt &out, std::string *err) {
     if (err) err->clear();
@@ -218,35 +378,42 @@ inline bool parseBig(const std::string &text, int base, BigInt &out, std::string
     basePow(base, 0, K, M);
     size_t nd = j - i;
     size_t chunks = (nd + (size_t)K - 1) / (size_t)K;
-    int k = 0;
-    while (((size_t)1 << k) < chunks) k++;
-    GjVec ch((size_t)1 << k, 0);
-    const u64 base2 = (u64)base * (u64)base;
+    GjVec ch(chunks, 0);
+    const signed char *dt = digitTable();
+    u64 powTab[64];
+    powTab[0] = 1;
+    for (int t = 1; t <= K && t < 64; t++) powTab[t] = powTab[t - 1] * (u64)base;
     size_t pos = j, idx = 0;
     while (pos > i) {
         size_t cnt = pos - i; if (cnt > (size_t)K) cnt = (size_t)K;
         size_t st = pos - cnt;
-        size_t p = st;
-        u64 v = 0;
-        if (cnt & 1u) {
-            int d = digitOf(text[p]);
-            if (d < 0 || d >= base) { if (err) *err = "illegal digit"; return false; }
-            v = (u64)d;
-            p++;
+        int dg[64];
+        for (size_t t = 0; t < cnt; t++) {
+            int d = dt[(unsigned char)text[st + t]];
+            if ((unsigned)d >= (unsigned)base) { if (err) *err = "illegal digit"; return false; }
+            dg[t] = d;
         }
-        while (p < pos) {
-            int d1 = digitOf(text[p]), d2 = digitOf(text[p + 1]);
-            if (d1 < 0 || d1 >= base || d2 < 0 || d2 >= base) { if (err) *err = "illegal digit"; return false; }
-            v = v * base2 + (u64)(d1 * base + d2);
-            p += 2;
-        }
-        ch[idx++] = v;
+        size_t h = cnt >> 1;
+        u64 a = 0, b = 0;
+        for (size_t t = 0; t < h; t++) a = a * (u64)base + (u64)dg[t];
+        for (size_t t = h; t < cnt; t++) b = b * (u64)base + (u64)dg[t];
+        ch[idx++] = a * powTab[cnt - h] + b;
         pos = st;
     }
-    out = parseBaseRec(ch.data(), k, base, K, M);
+    out = parseBaseRec(ch.data(), chunks, base, K, M);
     if (out.isZero()) { out.neg = false; return true; }
     out.neg = (sign < 0);
     return true;
+}
+// Divide v < 2^64 by small d using inv = floor((2^64-1)/d); estimate is at most one low.
+inline u64 divModSmallRecip(u64 v, u64 d, u64 inv, u64 &rem) {
+    u64 q = (u64)(((u128)v * inv) >> 64);
+    u64 r = v - q * d;
+    u64 mask = (u64)0 - (u64)(r >= d);
+    r -= d & mask;
+    q += mask & 1;
+    rem = r;
+    return q;
 }
 inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     if (err) err->clear();
@@ -295,20 +462,16 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     }
     int K = 0; u64 M = 1;
     basePow(base, 0, K, M);
-    size_t bits = x.bitLength();
-    int fl = floorLog2Base(base);
-    size_t digitsUpper = bits / (size_t)fl + 2;
-    size_t chunksNeed = (digitsUpper + (size_t)K - 1) / (size_t)K;
-    int k = 0;
-    while (((size_t)1 << k) < chunksNeed) k++;
+    BasePowCache &pc = basePowCache(base);
     GjVec parts;
-    formatBaseRec(x, k, parts, base, K, M);
+    formatBaseRec(x, parts, base, K, M, pc.bitsPerChunk);
     size_t top = parts.size();
     while (top > 1 && parts[top - 1] == 0) top--;
     if (top == 0 || (top == 1 && parts[0] == 0)) return "0";
 
     const DigitPair *tab = pairTable(base);
     const u64 base2 = (u64)base * (u64)base;
+    const u64 base2Inv = (~(u64)0) / base2;
 
         // Actual digits of top block (other blocks fixed K digits)
     u64 vTop = parts[top - 1];
@@ -326,7 +489,9 @@ inline std::string formatBig(const BigInt &x, int base, std::string *err) {
     auto writeBack = [&](u64 v) {
         if (v == 0) { out[--pos] = '0'; return; }
         while (v >= base2) {
-            unsigned pr = (unsigned)(v % base2); v /= base2;
+            u64 rem;
+            v = divModSmallRecip(v, base2, base2Inv, rem);
+            unsigned pr = (unsigned)rem;
             out[--pos] = tab[pr].lo; out[--pos] = tab[pr].hi;
         }
         if (v) {

@@ -228,6 +228,24 @@ void edgeScalarCases() {
     }
 }
 
+// 批量里的零操作数（尤其首项为零）：选择器不得下溢，结果应全零。
+void batchZeroCases() {
+    std::vector<BigInt> A(3), B(3), out;
+    A[0] = BigInt(0); B[0] = BigInt("123456789012345678901234567890");
+    A[1] = BigInt("987654321098765432109876543210"); B[1] = BigInt(0);
+    A[2] = BigInt(0); B[2] = BigInt("555555555555555555555555555555");
+    int got = Gpu::MulBatch(A, B, out);
+    for (size_t i = 0; i < A.size(); ++i) {
+        bool ok = got == (int)A.size() && out[i].isZero();
+        ++g_ct.total;
+        if (!ok) {
+            ++g_ct.fail;
+            std::printf("FAIL|batch-zero|i=%zu|got=%d|zero=%d\n",
+                        i, got, (int)out[i].isZero());
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -298,6 +316,7 @@ int main(int argc, char **argv) {
 
     // --- 6. 符号 / 零 / 1 边角 ---
     edgeScalarCases();
+    batchZeroCases();
 
     // --- 7. 接近容量上限（150k 位单次乘法，单轮）---
     singleCase(150000, 150000, 1, "near-capacity");

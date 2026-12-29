@@ -243,15 +243,15 @@ inline void alignedFree(void *p) {
 }
 } // namespace gjport
 
-// ---- GJ_PORT_P3: thread-local block cache; reclaimed on thread exit via GjTlsSlot ----
+// ---- GJ_PORT_P3: thread-local block cache; reclaimed on thread exit via destructor / FLS callback ----
 // Old implementation kept the GjAlloc cache-list pointer directly in TEB TlsSlots; thread exit had no
 // cleanup callback, leaking up to 4 cached blocks per exited worker (24h soak showed
 // clear WS growth from repeated thread create/exit). Use FLS/pthread key for the cache head,
-// release blocks in the thread-exit callback.
+// release blocks in the thread-exit callback; non-Windows thread_local storage releases in ~GjAllocCache.
 struct GjAllocHdr { size_t bytes; size_t pad; };
 struct GjAllocCache {
     GjAllocHdr *head = nullptr;
-    bool dead = false;
+    volatile bool dead = false; // volatile keeps the teardown mark from dead-store elimination
         // Small-object exact-size buckets: 8..128 bytes in 8-byte steps, 16 classes.
         // Fast allocation/free only; other sizes still use the original head list.
     static const int NCLASS = 16;
@@ -276,6 +276,12 @@ struct GjAllocCache {
                 ::operator delete((void*)h);
                 h = nxt;
             }
+        }
+    }
+    ~GjAllocCache() {
+        if (!dead) {
+            dead = true;
+            release();
         }
     }
 #if defined(_WIN32)

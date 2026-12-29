@@ -83,13 +83,13 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 | `test_basic` | `all basic checks passed (15 checks)` |
 | `test_bigtypes` | `checks=95 fails=0` |
 | `test_dispatch` | 后端矩阵（`auto/scalar/sse2/avx1/avx2/avx512`）+ 阈值覆盖 + 单线程自适应：全部通过（`tests/logs/adaptive_dispatch_local_20261227.log`） |
-| `gpu_selector_test` | `checks=15 fail=0`（离线选择器，`MYRIAD_ENABLE_CUDA=0`，`tests/logs/gpu_selector_local_20261227.log`） |
+| `gpu_selector_test` | `checks=19 fail=0`（离线选择器，`MYRIAD_ENABLE_CUDA=0`；含零操作数与 size_t 溢出用例，`tests/logs/gpu_selector_local_20261227.log` 为 15 项历史版本） |
 | `random_gmp_test` | `checks=14328 fails=0` |
 | `verify_small` | `VERIFY_SMALL_TOTAL total=12 fail=0` |
 | `verify_big` | `VERIFY_BIG total=68 fail=0` |
 | `verify_fft` | `VERIFY_FFT_TOTAL total=78 fail=0` |
 | `verify_radix` | `VERIFY_RADIX total=840 fail=0` |
-| `gpu_stress`（需本机 CUDA） | 本机留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致（原始失败日志未留存）已按同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
+| `gpu_stress`（需本机 CUDA） | 2026-12-30 优化后单轮 `total=1924 fail=0 gpuErr=55`（新增批量零操作数用例）；历史留存 11 轮 × 1921 对拍 = 21,131 对拍 `fail=0`（`benchmarks/results/gpu_stress_20261227.log`）；历史 2 次间歇不一致（原始失败日志未留存）已按同签名复现并定位为旋转因子表重建竞态，修复后复测 `fail=0` |
 | `gpu_transition_test`（需本机 CUDA） | legacy 回退路径 500 轮 / 1000 对拍 `fail=0`；默认 fast 路径 500 轮 / 1000 对拍 `fail=0`（`tests/logs/gpu_transition_local_20261227.log`） |
 | `test_regressions` | 模幂栈表正确性 + 素数幂 >u64 不截断：`9 checks pass`（无 GMP/CUDA） |
 | `test_fuzz_regressions` | 素数判定/nextPrime、偶数模 powMod 回归：`checks=24 failed=0`（无 GMP） |
@@ -139,3 +139,9 @@ g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . \
 - `benchmarks/eval_ours_300.cpp`（脚本 `scripts/run_baseline_300.ps1`）：≥300 样本我方基线评测器（GMP 仅用于校验）。脚本编译依赖环境变量 `GMP_PREFIX`（含 `include` 与 `lib/libgmp.a`），编译器默认为 PATH 上的 `g++`（可用 `-Gxx` 指定；不要用 zig，`zig -O2` 会把哨兵计时循环优化掉）。300 轮实测结果：冻结规则下每项接受样本 0（详见 `docs/BENCHMARKS.md` 第 10 节）。
 
 完整数据与口径见 [BENCHMARKS.md](BENCHMARKS.md)。
+
+## BigFloat 除法 guard 位回归（2026-12-30）
+
+- 新增 `tests/test_bigfloat_div_guard.cpp`：随机 <=p 位操作数、短除数/精确半数舍入、超精度回退、零值、`q*B-k` 边界公开 `div()` 与 `divVecApproxRaw()` 对拍。
+- 编译运行：`g++ -O2 -std=c++11 -mprefer-vector-width=128 -DMYRIAD_DISABLE_PAR=1 -I . tests/test_bigfloat_div_guard.cpp -o test_bigfloat_div_guard.exe`；新头 `checks=2539 fails=0`，旧头（备份 `myriad.h.bak-20261230-0349`）`checks=2594 fails=111`（小 guard 时近似商大 1，公开 `div` 亦受影响）。
+- 其它回归（新头）：`test_bigfloat_review`（GMP）`checks=1724 fails=0`；`test_bigtypes` `checks=95 fails=0`；`test_basic` 15/15；`verify_radix` 840/0；`random_gmp_test` 14328/0；单头 `build_single_header.py --check` 通过。

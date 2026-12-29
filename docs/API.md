@@ -215,11 +215,11 @@ if (myriad::Gpu::Available()) {
 - `bool Enabled()`、`void Enable()`、`void Disable()`、`void SetEnabled(bool)`、`void ResetState()`、`void Release()`；
 - `std::string Info()`：设备信息，无 GPU 时返回 `"GPU: none"`；
 - `bool Mul(const BigInt&, const BigInt&, BigInt&)` / `BigInt Mul(const BigInt&, const BigInt&)`：单次 GPU 乘法，失败回退 CPU；
-- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，返回成功个数（空输入返回 -1），失败项由 CPU 兜底；
+- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，逐任务经 `SelectPlan` 判定（低于阈值/零操作数走 CPU，其余项走 GPU），整批复用一套 GPU 上下文，返回成功个数（空输入返回 -1），失败项由 CPU 兜底；
 - 设备能力与后端查询（`MYRIAD_ENABLE_CUDA=0` 时也声明，只返回 NONE 占位）：
   - `struct GpuCaps`：`vendor`、`name`、`ccMajor/ccMinor`、`smCount`、`warpSize`、`integrated`、`totalGlobalMemMB`、`sharedMemPerBlock`、`sharedMemPerBlockOptin`、`coopLaunch`、`maxThreadsPerSM`、`maxNttLog`、`fastPathOk`、`usable`、`note`；
   - `std::vector<GpuCaps> Backends()`、`bool Probe()`、`GpuCaps ActiveCaps()`；
-  - `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb)`：纯函数选择器（不链接 CUDA、可离线单测），按 `usable` → 厂商（仅 `GpuVendor::VendorNvidiaCuda` 可用）→ 规模下限（`tuning::cudaMinLimbs()`）→ `maxNttLog` 容量 → `fastPathOk` 逐级判定，否则返回回退 CPU 及原因；
+  - `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb)`：纯函数选择器（不链接 CUDA、可离线单测），按零操作数/size_t 溢出保护 → `usable` → 厂商（仅 `GpuVendor::VendorNvidiaCuda` 可用）→ 规模下限（`tuning::cudaMinLimbs()`）→ `maxNttLog` 容量 → `fastPathOk` 逐级判定，否则返回回退 CPU 及原因；
   - `namespace GpuVendor`：`VendorNone`、`VendorNvidiaCuda`、`VendorAmdRocm`、`VendorIntel`、`VendorApple`、`VendorOther`。**除 NVIDIA CUDA 外均为枚举占位：未实现、未验证，探测返回不可用，选择器一律回退 CPU**。
 
 底层 C ABI（声明在头文件的 `extern "C"` 区，由 `myriad_cuda.cu` 导出）：`myriad_cuda_probe`、`myriad_cuda_info`、`myriad_cuda_caps`（算力、SM 数、warpSize、显存、共享内存、协作启动、`maxNttLog`、`fastPathOk`、`usable`）、`myriad_cuda_set_enabled`、`myriad_cuda_enabled`、`myriad_cuda_last_error`、`myriad_cuda_release`、`myriad_cuda_release_all`、`myriad_cuda_env_info`、`myriad_cuda_pool_info`、`myriad_cuda_mul`、`myriad_cuda_mul_direct`、`myriad_cuda_batch_mul`，以及全局开关 `myriad_cuda_g_enabled`。
@@ -229,7 +229,7 @@ CUDA 相关编译宏：
 | 宏 | 默认 | 含义 |
 |---|---:|---|
 | `MYRIAD_ENABLE_CUDA` | `0` | 置 1 才把 `Gpu` 接口与 `myriad_cuda_*` 声明编译进头文件 |
-| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（按头文件注释，单位 u32 字） |
+| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（单位 u32 字；`n=16384` 桶覆盖等长操作数约 39k–79k 位，20k 落入 `n=8192` 桶回退 CPU） |
 | `MYRIAD_CUDA_BATCH_MAX` | `32` | 批量接口每批默认上限（实现另外截断到 64） |
 
 GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能与限制见 [BENCHMARKS.md](BENCHMARKS.md)。

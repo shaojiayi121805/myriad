@@ -1,150 +1,156 @@
 # Myriad 阈值盘点表（thresholds inventory）
 
-- 源文件：`myriad.h`（worktree 分支 `agent/thresholds`，基线 head `8fcb838`）
-- 生成日期：2026-12-27
+- 源文件：`config/myriad_thresholds.h`（集中默认值）、`myriad.h`（单头，当前 `#define` 行）、`src/05_tuning.h`（运行期环境覆盖）
+- 生成日期：2026-12-30
+- 基线 HEAD：`59d9289`（worktree `ext-backends`，当前工作树含未提交改动）
 - 配套机器可读清单：`config/thresholds_inventory.json`
-- 单位约定：`limb` = 内部 64 位 limb；`chunks`/`log2 chunks` 见用途；`decimal-digit` = 十进制有效位。
-- 证据来源：
-  - `measured`：源码注释明示在某机器（多为 i5-12600KF）或某次 microbench 实测；
-  - `conservative`：注释标注待验/保守估计；
-  - `unknown`：注释未注明来源，按保守默认保留。
-- 可测性：`indirect` = 公开接口只能测到整体代价曲线，无法在不改源码的情况下隔离单条路径；`no` = 依赖线程/GPU/内部实现，本机无法隔离测量。
-
-> 本阶段不修改 `myriad.h`；下表行号用于后续把集中头接入拆分后的 `src/` 模块。
+- 单位约定：`limb` = 内部 64 位 limb；`chunks`/`log2 chunks` 见用途；`decimal-digit` = 十进制有效位；`NTT transform length (u32 words)` 为 GPU 分桶用的 NTT 变换长度（沿用历史宏名 `MYRIAD_CUDA_MIN_LIMBS`，但单位不是 limb）。
+- 行号约定：`myriad.h 定义行` 是当前单头中的 `#define` 行；`调用点（src）` 为当前源码首个调用位置（完整列表见 JSON `call_sites`）；标 `无后续调用点` 表示当前源码仅在 `05_tuning.h` 登记/读环境变量。
+- 证据来源：`measured` = 源码注释明示实测（多数在 i5-12600KF）；`conservative` = 注释标注待验/保守估计；`unknown` = 注释未注明来源。
+- 可测性：`indirect` = 公开接口只能测整体代价曲线；`no` = 依赖线程/GPU/内部实现或当前无调用点，本机无法隔离测量。
 
 ## 一、乘法 / 平方路径切换阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| GJ_NTT_THRESHOLD | 224 | 187 | GJ_ 旧命名空间 NTT 路由下限 | limb | indirect | unknown |
-| MYRIAD_KARA_THRESH | 48 | 16899 | 普通乘法 Karatsuba 递归下限 | limb | indirect | unknown |
-| MYRIAD_SQR_KARA_THRESH | 56 | 16915 | 平方 Karatsuba 递归下限 | limb | indirect | unknown |
-| MYRIAD_TOOM_THRESH | 384 | 16888 | Toom-3 切换阈值 | limb | indirect | unknown |
-| MYRIAD_TOOM_MUL_THRESH | 560 | 16896 | Toom-3 均衡乘上界（`toom3EqWins`） | limb | indirect | unknown |
-| MYRIAD_TOOM4_THRESH | 1000000000 | 16893 | Toom-4 启用阈值；默认极大值即禁用 | limb | no | measured（7 路拆分在目标机慢于 Toom-3，需手动覆盖开启） |
-| MYRIAD_KPAR_MIN | 112 | 16902 | Karatsuba 并行拆分下限 | limb | no | unknown |
-| MYRIAD_KPAR_MAX | 220 | 16905 | Karatsuba 并行拆分上限 | limb | no | unknown |
-| MYRIAD_NTT_THRESH | 2048 | 16921 | NTT 路由下限；达到后由代价模型决定是否走 NTT | limb | indirect | measured（2026-12-24 microbench：1024 以下 NTT 劣于 Toom/Kara） |
-| MYRIAD_FFT_THRESH | 960 | 16930 | AVX2 double-FFT 路由下限 | limb | indirect | measured（i5-12600KF 绑核、`MYRIAD_DISABLE_PAR=1`，8192 点带 ~1000 limb 起 FFT 胜出） |
-| MYRIAD_FFT_MAX_N | 262144 | 16935 | FFT 计划最大 N（17-bit 数字精确性上界） | fft-point | no | measured（最坏系数 <2^51，已对 GMP 验证；正确性边界，非性能阈值） |
-| GJ_MPN_KARA_TH | 24 | 4022 | `namespace GJ_MPN` 模乘 Karatsuba 阈值（源码内名 `KARA_TH`） | limb | no | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| GJ_NTT_THRESHOLD | 224 | 635 | 05_tuning.h:134（无后续调用点） | GJ_ 旧命名空间 NTT 路由 | limb | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| MYRIAD_KARA_THRESH | 48 | 640 | 35_mul_fast.h:170 等 14 处 | mulKaraNeed / mulKaraA 分派 | limb | indirect | unknown |
+| MYRIAD_SQR_KARA_THRESH | 56 | 645 | 35_mul_fast.h:1246 等 3 处 | sqrKaraA 分派 | limb | indirect | unknown |
+| MYRIAD_TOOM_THRESH | 384 | 650 | 35_mul_fast.h:1250 等 2 处 | Toom-3 分派 | limb | indirect | unknown |
+| MYRIAD_TOOM_MUL_THRESH | 560 | 655 | 35_mul_fast.h:1141 等 3 处 | toom3EqWins | limb | indirect | unknown |
+| MYRIAD_TOOM4_THRESH | 1000000000 | 661 | 35_mul_fast.h:1202 等 4 处 | mulKaraNeed | limb | no | measured（注释: 7 路拆分在目标机慢于 Toom-3，需手动覆盖才开启） |
+| MYRIAD_KPAR_MIN | 112 | 666 | 35_mul_fast.h:169 等 4 处 | mulKaraNeed 并行分支 | limb | no | unknown |
+| MYRIAD_KPAR_MAX | 220 | 671 | 35_mul_fast.h:169 等 4 处 | mulKaraNeed 并行分支 | limb | no | unknown |
+| MYRIAD_NTT_THRESH | 2048 | 677 | 35_mul_fast.h:36 等 10 处 | nttWins 路由 | limb | indirect | measured（注释: 2026-12-24 microbench，1024 以下 NTT 劣于 Toom/Kara） |
+| MYRIAD_FFT_THRESH | 960 | 684 | 35_mul_fast.h:3477 | fftWins 路由 | limb | indirect | measured（注释: i5-12600KF 绑核、MYRIAD_DISABLE_PAR=1，8192 点带 ~1000 limb 起 FFT 胜出） |
+| MYRIAD_FFT_MAX_N | 262144 | 690 | 35_mul_fast.h:2650 等 5 处 | fftWins / fftMulRaw 正确性边界 | fft-point | no | measured（注释: 最坏情况系数 <2^51，已对 GMP 验证；属正确性边界而非性能阈值） |
+| GJ_MPN_KARA_TH | 24 | 695 | 05_tuning.h:135（无后续调用点） | namespace GJ_MPN mul/sqr | limb | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
 
 ## 二、除法阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| GJ_BZ_THRESHOLD | 2000 | 3403 | Burnikel-Ziegler 除法门限 | limb | indirect | unknown |
-| GJ_BZ_BASE | 32 | 3406 | BZ 基（参数，非切换阈值） | base | no | unknown |
-| MYRIAD_BZ_BASE | 131 | 21731 | `namespace gjdiv` 分治除法 BZ 基 | base | no | unknown |
-| GJ_DIVNEWTON_MIN | 2000 | 3562 | Newton 迭代除法最小规模 | limb | indirect | unknown |
-| MYRIAD_DIV_DC_MIN | 48 | 21523 | 分治除法最小规模 | limb | indirect | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| GJ_BZ_THRESHOLD | 2000 | 704 | 05_tuning.h:136（无后续调用点） | BZ 除法分派 | limb | indirect | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| GJ_BZ_BASE | 32 | 709 | 05_tuning.h:137（无后续调用点） | BZ 除法 | base | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| MYRIAD_BZ_BASE | 131 | 714 | 40_divmod.h:800 等 3 处 | namespace gjdiv | base | no | unknown |
+| GJ_DIVNEWTON_MIN | 2000 | 719 | 05_tuning.h:139（无后续调用点） | Newton 除法分派 | limb | indirect | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| MYRIAD_DIV_DC_MIN | 48 | 724 | 40_divmod.h:1576 | gjdiv 入口 | limb | indirect | unknown |
 
 ## 三、GCD / 扩展 GCD 阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| MYRIAD_EGCD_HALF_STOP | 192 | 24200 | 半 GCD 递归停止规模 | limb | no | unknown |
-| MYRIAD_EGCD_HALF_MIN | 2300 | 24203 | 半 GCD 加速启用下限 | limb | no | unknown |
-| MYRIAD_EGCD_HALF_NUM | 52 | 24650 | 半 GCD 缩减目标分子（/DEN） | ratio | no | unknown |
-| MYRIAD_EGCD_HALF_DEN | 100 | 24653 | 半 GCD 缩减目标分母 | ratio | no | unknown |
-| MYRIAD_HGCD_BASE | 192 | 24905 | hgcd 基数 / 停止规模 | limb | no | unknown |
-| MYRIAD_HGCD_ONE_STEP_MIN | 1950 | 24908 | 单步 hgcd 启用下限 | limb | no | measured（40k 规模调优，缩减到 ~0.75n 后接固定 Lehmer 尾） |
-| MYRIAD_HGCD_FIXED_SWITCH | 2190 | 25088 | 固定 Lehmer 尾切换点；25090/25112/25126/25130 等处仍有 `2190` 内联字面量待替换 | limb | no | measured |
-| MYRIAD_HGCD_ONE_NUM | 3 | 25096 | 单步缩减目标分子（/DEN，~0.75n） | ratio | no | measured |
-| MYRIAD_HGCD_ONE_DEN | 4 | 25097 | 单步缩减目标分母 | ratio | no | measured |
-| MYRIAD_HGCD_TARGET_NUM | 54 | 25135 | hgcd 主循环缩减目标分子（/DEN） | ratio | no | measured |
-| MYRIAD_HGCD_TARGET_DEN | 100 | 25138 | hgcd 主循环缩减目标分母 | ratio | no | measured |
-| MYRIAD_GCD_FIXED_MAX | 4380 | 25162 | GCD 固定尾部分派上界 | limb | no | measured |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| MYRIAD_EGCD_HALF_STOP | 192 | 733 | 50_gcd.h:1494 等 3 处 | egcdLehmerT | limb | no | unknown |
+| MYRIAD_EGCD_HALF_MIN | 2300 | 738 | 50_gcd.h:1494 | egcd 分派 | limb | no | unknown |
+| MYRIAD_EGCD_HALF_NUM | 52 | 743 | 50_gcd.h:1946 | egcdHalf | ratio_num | no | unknown |
+| MYRIAD_EGCD_HALF_DEN | 100 | 748 | 50_gcd.h:1946 | egcdHalf | ratio_den | no | unknown |
+| MYRIAD_HGCD_BASE | 192 | 753 | 50_gcd.h:2230 等 2 处 | hgcd | limb | no | unknown |
+| MYRIAD_HGCD_ONE_STEP_MIN | 1950 | 759 | 50_gcd.h:2383 | gcdHalf | limb | no | measured（注释: 40k 规模调优，缩减到 ~0.75n 后接固定 Lehmer 尾） |
+| MYRIAD_HGCD_FIXED_SWITCH | 2190 | 766 | 50_gcd.h:2382 等 4 处 | gcdHalf 分派 | limb | no | measured（源码注释 measured；旧版盘点中的 25090/25112/25126/25130 行号已过时） |
+| MYRIAD_HGCD_ONE_NUM | 3 | 771 | 50_gcd.h:2387 | gcdHalf 单步 | ratio_num | no | measured |
+| MYRIAD_HGCD_ONE_DEN | 4 | 776 | 50_gcd.h:2387 | gcdHalf 单步 | ratio_den | no | measured |
+| MYRIAD_HGCD_TARGET_NUM | 54 | 781 | 50_gcd.h:2422 | gcdHalf 主循环 | ratio_num | no | measured |
+| MYRIAD_HGCD_TARGET_DEN | 100 | 786 | 50_gcd.h:2422 | gcdHalf 主循环 | ratio_den | no | measured |
+| MYRIAD_GCD_FIXED_MAX | 4380 | 791 | 50_gcd.h:2402 等 2 处 | gcdLehmer | limb | no | measured |
 
 ## 四、并行阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| MYRIAD_PAR_MIN | 200 | 17390 | 通用并行下限 | limb | no | unknown |
-| MYRIAD_PAR_MAX | 1500 | 17393 | 通用并行上限 | limb | no | unknown |
-| MYRIAD_PARSE_PAR_MIN_K | 10 | 22591 | 字符串解析并行下限（k：2^k 个 19 位块） | log2 chunks | no | unknown |
-| MYRIAD_DEC_PAR_MIN | 160 | 22769 | 十进制格式化并行下限 | chunks | no | unknown |
-| GJDEC_PAR_THRESHOLD | 200000 | 739 | `gjdecParThreshold()` 运行期静态变量；十进制加减并行阈值，运行期可经函数调整，非编译期宏 | limb | no | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| MYRIAD_PAR_MIN | 200 | 800 | 35_mul_fast.h:739 等 11 处 | ParJob 分派 | limb | no | unknown |
+| MYRIAD_PAR_MAX | 1500 | 805 | 35_mul_fast.h:739 等 8 处 | ParJob 分派 | limb | no | unknown |
+| MYRIAD_PARSE_PAR_MIN_K | 10 | 810 | 45_decimal_io.h:67 | parseRecArr | log2 chunks | no | unknown |
+| MYRIAD_DEC_PAR_MIN | 160 | 815 | 45_decimal_io.h:270 | rec（十进制格式化） | chunks | no | unknown |
 
 ## 五、解析 / 格式化叶阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| MYRIAD_PARSE_LEAF | 6 | 22596 | 解析递归叶阈值（k） | log2 chunks | indirect | unknown |
-| MYRIAD_DEC_LEAF | 20 | 22766 | 格式化递归叶阈值 | chunks | indirect | unknown |
-| DEC_REC_MIN_CHUNKS | 3 | 22775 | 格式化递归下限 `chunks <= 3`（当前为内联数字，未提宏） | chunks | no | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| MYRIAD_PARSE_LEAF | 6 | 824 | 45_decimal_io.h:56 | parseRecArr | log2 chunks | indirect | unknown |
+| MYRIAD_DEC_LEAF | 20 | 829 | 45_decimal_io.h:246 | rec（十进制格式化） | chunks | indirect | unknown |
+| DEC_REC_MIN_CHUNKS | 3 | 835 | 45_decimal_io.h:246 | toDec 递归展开 | chunks | no | unknown（当前源码通过 05_tuning.h 读取，不再使用内联字面量） |
 
 ## 六、SIMD 后端分派阈值（u64 limbs）
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| MYRIAD_SSE2_MIN | 64 | 8861 | SSE2 加/减下限 | limb | no | measured（SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用） |
-| MYRIAD_AVX2_MIN | 1024 | 8862 | AVX2 加/减下限 | limb | no | measured（n<=512 与标量往返，n>=1024 起稳定胜出） |
-| MYRIAD_AVX512_MIN | 256 | 8863 | AVX512 加/减下限 | limb | no | conservative（未在真实 AVX512 机实测，待验，保守阈值） |
-| MYRIAD_XOR_SSE2_MIN | 32 | 8864 | SSE2 xor 下限 | limb | no | unknown |
-| MYRIAD_XOR_AVX1_MIN | 32 | 8865 | AVX1 xor 下限 | limb | no | unknown |
-| MYRIAD_XOR_AVX2_MIN | 64 | 8866 | AVX2 xor 下限 | limb | no | unknown |
-| MYRIAD_XOR_AVX512_MIN | 64 | 8867 | AVX512 xor 下限 | limb | no | conservative |
-| MYRIAD_SHIFT_SSE2_MIN | 64 | 8868 | SSE2 移位下限 | limb | no | unknown |
-| MYRIAD_SHIFT_AVX2_MIN | 1024 | 8869 | AVX2 移位下限 | limb | no | unknown |
-| MYRIAD_SHIFT_AVX512_MIN | 256 | 8870 | AVX512 移位下限 | limb | no | conservative |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| MYRIAD_SSE2_MIN | 64 | 844 | 10_limb_kernel.h:777 等 6 处 | add/sub SIMD 分派 | limb | no | measured（注释: SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用） |
+| MYRIAD_AVX2_MIN | 1024 | 849 | 10_limb_kernel.h:776 等 2 处 | add/sub SIMD 分派 | limb | no | measured（注释: n<=512 与标量往返，n>=1024 起稳定胜出） |
+| MYRIAD_AVX512_MIN | 256 | 854 | 10_limb_kernel.h:775 等 2 处 | add/sub SIMD 分派 | limb | no | conservative（注释: 未在真实 AVX512 机实测（待验），保守阈值） |
+| MYRIAD_NEON_MIN | 64 | 859 | 10_limb_kernel.h:780 等 4 处 | 10_limb_kernel.h:780/791/870/889（neonMin()） | limb | no | conservative（源码注释：conservative (not measured on hardware)） |
+| MYRIAD_XOR_SSE2_MIN | 32 | 864 | 10_limb_kernel.h:800 | xor SIMD 分派 | limb | no | unknown |
+| MYRIAD_XOR_AVX1_MIN | 32 | 869 | 10_limb_kernel.h:799 | xor SIMD 分派 | limb | no | unknown |
+| MYRIAD_XOR_AVX2_MIN | 64 | 874 | 10_limb_kernel.h:798 | xor SIMD 分派 | limb | no | unknown |
+| MYRIAD_XOR_AVX512_MIN | 64 | 879 | 10_limb_kernel.h:797 | xor SIMD 分派 | limb | no | conservative |
+| MYRIAD_XOR_NEON_MIN | 32 | 884 | 10_limb_kernel.h:803 | 10_limb_kernel.h:803（xorNeonMin()） | limb | no | conservative（源码注释：conservative (not measured on hardware)） |
+| MYRIAD_SHIFT_SSE2_MIN | 64 | 889 | 05_tuning.h:181（无后续调用点） | shl/shr SIMD 分派 | limb | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| MYRIAD_SHIFT_AVX2_MIN | 1024 | 894 | 10_limb_kernel.h:810 等 2 处 | shl/shr SIMD 分派 | limb | no | unknown |
+| MYRIAD_SHIFT_AVX512_MIN | 256 | 899 | 10_limb_kernel.h:809 等 2 处 | shl/shr SIMD 分派 | limb | no | conservative |
+| MYRIAD_SHIFT_NEON_MIN | 64 | 904 | 10_limb_kernel.h:813 等 2 处 | 10_limb_kernel.h:813/823（shiftNeonMin()） | limb | no | conservative（源码注释：conservative (not measured on hardware)） |
 
 ## 七、GPU / CUDA 阈值
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| GJ_CUDA_MIN_LIMBS | 4096 | 199 | 旧 GJ 命名空间 GPU 乘法下限 | limb | no | unknown |
-| GJ_CUDA_BATCH_MAX | 32 | 202 | 旧 GJ 命名空间批量接口分批上限 | count | no | unknown |
-| MYRIAD_CUDA_MIN_LIMBS | 16384 | 8448 | GPU 乘法下限 | limb | no | unknown |
-| MYRIAD_CUDA_BATCH_MAX | 32 | 8451 | 批量接口分批上限 | count | no | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| GJ_CUDA_MIN_LIMBS | 4096 | 913 | 05_tuning.h:186（无后续调用点） | GJ_ CUDA 分派 | limb | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| GJ_CUDA_BATCH_MAX | 32 | 918 | 05_tuning.h:187（无后续调用点） | GJ_ CUDA 批量 | count | no | unknown（当前源码仅 05_tuning.h 读取，无实际调用点） |
+| MYRIAD_CUDA_MIN_LIMBS | 16384 | 925 | 35_mul_fast.h:3760 等 2 处 | 普通乘法/GPU 自适应分流 | NTT transform length (u32 words) | no | measured（源码注释：measured 2026-12-30；沿用历史宏名 MYRIAD_CUDA_MIN_LIMBS，但单位不是 limb） |
+| MYRIAD_CUDA_BATCH_MAX | 32 | 930 | 85_gpu_runtime.h:189 | MYRIAD CUDA 批量 | count | no | unknown |
 
 ## 八、BigFloat 十进制分块快路径门限
 
-| 建议宏名 | 当前默认值 | 行号 | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
-|---|---:|---:|---|---|---|---|
-| MYRIAD_BFDEC_PREC_MAX | 200 | 39297 | 快路径 prec 上限（另见 39316/39351/39392） | decimal-digit | indirect | unknown |
-| MYRIAD_BFDEC_DIV_PREC_MAX | 120 | 39404 | 快路径除法 prec 上限 | decimal-digit | indirect | unknown |
-| MYRIAD_BFDEC_EXP_DIFF_MAX | 420 | 39357 | 快路径允许的指数差上界 | decimal-exponent | no | unknown |
-| MYRIAD_BFDEC_DC_MAX | 56 | 38877 | 固定容量 10^8 块数（容量边界，非性能阈值） | chunk | no | unknown |
+| 宏名 | 当前默认值 | myriad.h 定义行 | 调用点（src） | 所在函数 / 用途 | 单位 | 可测性 | 证据来源 |
+|---|---:|---:|---|---|---|---|---|
+| MYRIAD_BFDEC_PREC_MAX | 200 | 939 | 95_bigtypes.h:1010 等 5 处 | BigFloat 十进制分块快路径 | decimal-digit | indirect | unknown（源码注释 Source unknown；05_tuning.h:160-168 读取并把各子 cap 夹紧到总上限） |
+| MYRIAD_BFDEC_ADD_PREC_MAX | 120 | 944 | 95_bigtypes.h:1080 | 95_bigtypes.h:1080（bfdecAddPrecMax()，flipB=false） | decimal-digit | indirect | measured（源码注释：measured crossover 2026-12-30） |
+| MYRIAD_BFDEC_SUB_PREC_MAX | 180 | 949 | 95_bigtypes.h:1080 | 95_bigtypes.h:1080（bfdecSubPrecMax()，flipB=true） | decimal-digit | indirect | measured（源码注释：measured crossover 2026-12-30） |
+| MYRIAD_BFDEC_MUL_PREC_MAX | 200 | 954 | 95_bigtypes.h:1126 | 95_bigtypes.h:1126（bfdecMulPrecMax()） | decimal-digit | indirect | measured（源码注释：measured crossover 2026-12-30） |
+| MYRIAD_BFDEC_DIV_PREC_MAX | 40 | 959 | 95_bigtypes.h:1138 | BigFloat fastDiv | decimal-digit | indirect | measured（源码注释：measured crossover 2026-12-30；当前默认 40（旧盘点 120/48 已过时）） |
+| MYRIAD_BFDEC_EXP_DIFF_MAX | 420 | 964 | 95_bigtypes.h:1087 | BigFloat 加减大指数差 | decimal-exponent | no | unknown |
+| MYRIAD_BFDEC_DC_MAX | 56 | 969 | 95_bigtypes.h:536 | BigFloat globals（编译期固定容量常量 gjbfdec::DC_MAX） | chunk | no | unknown |
 
-## 九、容量 / 正确性边界（本阶段不集中，仅备查）
+## 九、CPU feature profile 档位别名（非独立数字默认值）
 
-| 宏名 | 当前默认值 | 行号 | 说明 |
-|---|---:|---:|---|
-| GJ_CAP_DIGITS | 19327352823 | 158 | 精度容量上限 |
-| GJ_INPUT_CAP | 19327352823 | 161 | 输入容量上限 |
-| GJ_RESULT_CAP | 19327352823 | 164 | 结果容量上限 |
-| GJ_HARD_MAX_LIMBS | 0x3fffffff | 582 | `checkCap` 硬上限 |
-| GJ_NTT_CACHE_LIMIT | 16777216 | 192 | NTT 缓存规模上限 |
-| GJ_MAX_NTT_LOG | 27 | 1041 | NTT 最大长度对数 |
-| GJ_SPLIT_CHUNK_LIMBS | (1 << 22) | 1670 | 分块乘法 chunk 大小 |
-| GJ_CPU_THREADS | 0 | 1054 | 线程池线程数上限，0=自动 |
-| kFftBits | 17 | 19536 | FFT 数字位宽 |
+| 宏名 | 当前默认值（别名） | myriad.h 定义行 | 运行期读取 | 用途 | 证据来源 |
+|---|---|---:|---|---|---|
+| MYRIAD_PROFILE_AVX512_MIN | MYRIAD_AVX512_MIN（=256） | 991 | src/05_tuning.h:173 | avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏 | conservative |
+| MYRIAD_PROFILE_XOR_AVX512_MIN | MYRIAD_XOR_AVX512_MIN（=64） | 996 | src/05_tuning.h:179 | avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏 | conservative |
+| MYRIAD_PROFILE_SHIFT_AVX512_MIN | MYRIAD_SHIFT_AVX512_MIN（=256） | 1001 | src/05_tuning.h:184 | avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏 | conservative |
 
 ## 十、代价模型系数（非离散阈值，标定参数，记录备查）
 
-| 位置 | 行号 | 取值 | 说明 |
+| 位置 | 源码行号 | 取值 | 说明 |
 |---|---:|---|---|
-| nttCostUs | 18974 | 7.3e-4 | NTT 变换阶段 us/点·log2 系数（i5-12600KF 标定） |
-| nttCostUs | 18975 | 0.0075 | CRT 还原阶段 us/need 项系数 |
-| nttCostUs | 18981 | 0.62 | 并行因子中位估计（非 DISABLE_PAR 时） |
-| nttCostUs | 18989 | 1.05e-3 / 0.585 / 0.9 | Toom/Kara 对比项系数（平方 ×0.9） |
-| fftWins（sqr） | 20392 | 40/80/290/620/1600/5700 us | 平方 FFT 分档实测表 |
-| fftWins（general） | 20398 | 100/180/320/760/2300/5600 us | 通用 FFT 分档实测表 |
-| fftWins | 20405 | 1.35e-3 / 0.585 / 1.35 | Toom/Kara 对比项系数（不等长 ×1.35） |
-| binMulGcd | 24486 | 82/160/330/760/2300 us | GCD 专用 FFT 分档表 |
+| nttCostUs | src/35_mul_fast.h:2070 | 7.3e-4 | NTT 变换阶段 us/点·log2 系数（i5-12600KF 标定） |
+| nttCostUs | src/35_mul_fast.h:2071 | 0.0075 | CRT 还原阶段 us/need 项系数 |
+| nttCostUs | src/35_mul_fast.h:2077 | 0.62 | 并行因子中位估计（非 DISABLE_PAR 时） |
+| nttWins | src/35_mul_fast.h:2085 | 1.05e-3 / 0.585 / 0.9 | Toom/Kara 对比项系数（平方 ×0.9） |
+| fftWins (square) | src/35_mul_fast.h:3494-3499 | 44/87/290/620/1600/5700 us | 平方 FFT 分档实测表（N<=8192/16384/32768/65536/131072/更大） |
+| fftWins (general) | src/35_mul_fast.h:3500-3506 | 100/180/320/760/2300/5600 us | 通用 FFT 分档实测表 |
+| fftWins | src/35_mul_fast.h:3512 | 0.99e-3 / (1.35e-3*1.35) | 平方/通用 Karatsuba 对比项系数 |
+| binMulGcd | src/50_gcd.h:1761 | 82/160/330/760/2300 us | GCD 专用 FFT 分档表（nb>=900 时启用比较） |
+| binMulGcd | src/50_gcd.h:1767-1772 | 2.8e-3 / 0.94 | GCD 乘法代价拟合系数与 FFT 胜出裕量 |
 
-## 十一、其他派生 / 功能参数（不集中，记录备查）
+## 十一、容量 / 正确性边界与其他派生参数（记录备查）
 
-| 位置 | 行号 | 取值 | 说明 |
+| 位置 | 源码行号 | 取值 | 说明 |
 |---|---:|---|---|
-| smallTrialPrimes（GJ_） | 4782 | LIM=2000 | 试除小素数筛法上限 |
-| smallTrialPrimes（BigFloat 段） | 35897 | LIM=5000 | 试除小素数筛法上限 |
-| NextPrime | 4900 | c<2001 | 小候选直接 Miller-Rabin 分支 |
-| NextPrime | 4905 | B=256 | 筛窗口大小 |
-| Fac | 5328 | LEAF_LIMBS=128 | 阶乘分块叶大小 |
-| Comb | 5452 | LEAF_LIMBS=32 | 组合数分块叶大小 |
-| GJ_NTT | 1849 | BP=4096 | NTT 旋转因子批处理块大小 |
-| toom3EqWins | 18182 | 150..190 | 嵌入式 Toom-3 胜区间（实测注释） |
-| toom3EqWins | 18183 | 300..380 | 嵌入式 Toom-3 胜区间（实测注释） |
-| binMulGcd | 24478 | nb>=900 | GCD 专用 FFT 门限（内联字面量） |
+| （旧版硬容量项已移除） | — | — | 当前源码未保留 `GJ_CAP_DIGITS` / `GJ_INPUT_CAP` / `GJ_RESULT_CAP` / `GJ_HARD_MAX_LIMBS` 等旧上限 |
+| smallTrialPrimes | src/75_prime.h:10 | LIM=5000 | 试除/筛法小素数表上限 |
+| hasSmallPrimeFactor | src/75_prime.h:279-281 | <=2000 | 试除只用到 2000，以上素数留给 nextPrime 筛 |
+| nextPrime 筛 | src/75_prime.h:442 | B=1024 | 候选筛窗口大小 |
+| facSmallTable | src/80_expr.h:886 | lim=4096 | 阶乘小表上限 |
+| facSwingU / fac | src/80_expr.h:916 | n<=4000000 | Swing 阶乘快速路径上限 |
+| combU 入口 | src/80_expr.h:1237 | n<=1000000 | comb 参数上限 |
+| formatBaseRec | src/92_radix.h:278 | FORMAT_LEAF_LIMBS=20 | 任意进制格式化叶阈值（limb） |
+| toom3EqWins | src/35_mul_fast.h:1276-1290 | 150..190 / 300..380 / >=450 | 嵌入式 Toom-3 胜区间（实测注释，配合 MYRIAD_TOOM_MUL_THRESH） |
+| binMulGcd | src/50_gcd.h:1753 | nb>=900 | GCD 专用 FFT 门限（内联字面量） |
+| kFftBits | src/35_mul_fast.h:2639 | 17 | FFT 数字位宽（正确性边界） |
+
+## 十二、生成说明
+
+- 本表按当前 `config/myriad_thresholds.h` 重生成：数字型集中宏 **60** 个，CPU profile 别名 **3** 个；旧版盘点中的 `GJDEC_PAR_THRESHOLD`、`GJ_CAP_DIGITS` 等在当前源码已无对应符号，不再列入。
+- `MYRIAD_CUDA_MIN_LIMBS` 的单位按当前头注释更新为 NTT 变换长度（u32 字），默认 16384 桶覆盖等长操作数约 39k–79k 位。
+- 新增/变更的 BigFloat 上限：`MYRIAD_BFDEC_ADD_PREC_MAX=120`、`MYRIAD_BFDEC_SUB_PREC_MAX=180`、`MYRIAD_BFDEC_MUL_PREC_MAX=200`、`MYRIAD_BFDEC_DIV_PREC_MAX=40`（旧值 120/48 已过时）。
+- 运行期覆盖入口统一在 `src/05_tuning.h`（同名环境变量优先于编译期默认值；`MYRIAD_BFDEC_*` 子上限会 clamp 到 `MYRIAD_BFDEC_PREC_MAX`）。
+- 回归核对：`tools/calibrate_thresholds.cpp --emit-defaults` 的宏名与默认值须与本表一致。

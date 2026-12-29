@@ -178,21 +178,25 @@ void runFormat(bool csv) {
 }
 
 void runBigFloat(bool csv) {
-    const int precs[] = {20, 50, 80, 120, 160, 200, 260};
-    if (!csv) std::printf("\n== bigfloat（BigFloat 加/乘/除，按 prec）==\n"), printHumanHeader();
+    const int precs[] = {20, 40, 50, 80, 120, 160, 180, 200, 260};
+    if (!csv) std::printf("\n== bigfloat（BigFloat 加/减/乘/除，按 prec）==\n"), printHumanHeader();
     for (int p : precs) {
         std::string sa = randDigits(p), sb = randDigits(p);
         BigFloat x(sa, p), y(sb, p);
         Result ra = benchOp(80, [&]() { BigFloat z = x + y; bfSink() = z; });
+        Result rs = benchOp(80, [&]() { BigFloat z = x - y; bfSink() = z; });
         Result rm = benchOp(80, [&]() { BigFloat z = x * y; bfSink() = z; });
         Result rd = benchOp(40, [&]() { BigFloat z = x / y; bfSink() = z; });
         if (csv) {
             printCsvRow("bf_add", p, ra);
+            printCsvRow("bf_sub", p, rs);
             printCsvRow("bf_mul", p, rm);
             printCsvRow("bf_div", p, rd);
         } else {
             std::printf("%-12s %8d %12.1f %6d %12.3f %12.3f\n",
                         "bf_add", p, p / kDigitsPerLimb, ra.reps, ra.medianUs, ra.minUs);
+            std::printf("%-12s %8d %12.1f %6d %12.3f %12.3f\n",
+                        "bf_sub", p, p / kDigitsPerLimb, rs.reps, rs.medianUs, rs.minUs);
             std::printf("%-12s %8d %12.1f %6d %12.3f %12.3f\n",
                         "bf_mul", p, p / kDigitsPerLimb, rm.reps, rm.medianUs, rm.minUs);
             std::printf("%-12s %8d %12.1f %6d %12.3f %12.3f\n",
@@ -232,64 +236,75 @@ void runProbe() {
 
 /* ------------------------- emit 模式：默认值片段 ------------------------ */
 
-struct DefMacro { const char *name; long long value; const char *status; };
+struct DefMacro { const char *name; long long value; const char *status; const char *expr; };
 
-/* 与 config/myriad_thresholds.h 一一对应；status 标注本机标定状态。 */
+/* 与 config/myriad_thresholds.h 一一对应（63 个宏：60 个数字型 + 3 个 profile 别名）；
+ * status 标注本机标定状态；expr 非空时 --emit-header 保留宏别名表达式，
+ * --emit-defaults 始终输出解析后的数值便于与头文件逐项比对。 */
 const DefMacro kDefaults[] = {
-    {"GJ_NTT_THRESHOLD",        GJ_NTT_THRESHOLD,        "default; not measured"},
-    {"MYRIAD_KARA_THRESH",      MYRIAD_KARA_THRESH,      "default; not measured"},
-    {"MYRIAD_SQR_KARA_THRESH",  MYRIAD_SQR_KARA_THRESH,  "default; not measured"},
-    {"MYRIAD_TOOM_THRESH",      MYRIAD_TOOM_THRESH,      "default; not measured"},
-    {"MYRIAD_TOOM_MUL_THRESH",  MYRIAD_TOOM_MUL_THRESH,  "default; not measured"},
-    {"MYRIAD_TOOM4_THRESH",     MYRIAD_TOOM4_THRESH,     "default; disabled by design"},
-    {"MYRIAD_KPAR_MIN",         MYRIAD_KPAR_MIN,         "default; parallel, not measured"},
-    {"MYRIAD_KPAR_MAX",         MYRIAD_KPAR_MAX,         "default; parallel, not measured"},
-    {"MYRIAD_NTT_THRESH",       MYRIAD_NTT_THRESH,       "default; source: measured on i5-12600KF"},
-    {"MYRIAD_FFT_THRESH",       MYRIAD_FFT_THRESH,       "default; source: measured on i5-12600KF"},
-    {"MYRIAD_FFT_MAX_N",        MYRIAD_FFT_MAX_N,        "correctness boundary"},
-    {"GJ_MPN_KARA_TH",          GJ_MPN_KARA_TH,          "default; internal, not measured"},
-    {"GJ_BZ_THRESHOLD",         GJ_BZ_THRESHOLD,         "default; not measured"},
-    {"GJ_BZ_BASE",              GJ_BZ_BASE,              "parameter"},
-    {"MYRIAD_BZ_BASE",          MYRIAD_BZ_BASE,          "parameter"},
-    {"GJ_DIVNEWTON_MIN",        GJ_DIVNEWTON_MIN,        "default; not measured"},
-    {"MYRIAD_DIV_DC_MIN",       MYRIAD_DIV_DC_MIN,       "default; not measured"},
-    {"MYRIAD_EGCD_HALF_STOP",   MYRIAD_EGCD_HALF_STOP,  "default; not measured"},
-    {"MYRIAD_EGCD_HALF_MIN",    MYRIAD_EGCD_HALF_MIN,    "default; not measured"},
-    {"MYRIAD_EGCD_HALF_NUM",    MYRIAD_EGCD_HALF_NUM,    "ratio"},
-    {"MYRIAD_EGCD_HALF_DEN",    MYRIAD_EGCD_HALF_DEN,    "ratio"},
-    {"MYRIAD_HGCD_BASE",        MYRIAD_HGCD_BASE,        "default; not measured"},
-    {"MYRIAD_HGCD_ONE_STEP_MIN",MYRIAD_HGCD_ONE_STEP_MIN,"default; source: measured"},
-    {"MYRIAD_HGCD_FIXED_SWITCH",MYRIAD_HGCD_FIXED_SWITCH,"default; source: measured"},
-    {"MYRIAD_HGCD_ONE_NUM",     MYRIAD_HGCD_ONE_NUM,     "ratio"},
-    {"MYRIAD_HGCD_ONE_DEN",     MYRIAD_HGCD_ONE_DEN,     "ratio"},
-    {"MYRIAD_HGCD_TARGET_NUM",  MYRIAD_HGCD_TARGET_NUM,  "ratio"},
-    {"MYRIAD_HGCD_TARGET_DEN",  MYRIAD_HGCD_TARGET_DEN,   "ratio"},
-    {"MYRIAD_GCD_FIXED_MAX",    MYRIAD_GCD_FIXED_MAX,    "default; source: measured"},
-    {"MYRIAD_PAR_MIN",          MYRIAD_PAR_MIN,         "default; parallel, not measured"},
-    {"MYRIAD_PAR_MAX",          MYRIAD_PAR_MAX,          "default; parallel, not measured"},
-    {"MYRIAD_PARSE_PAR_MIN_K",  MYRIAD_PARSE_PAR_MIN_K,  "default; parallel, not measured"},
-    {"MYRIAD_DEC_PAR_MIN",      MYRIAD_DEC_PAR_MIN,      "default; parallel, not measured"},
-    {"MYRIAD_PARSE_LEAF",       MYRIAD_PARSE_LEAF,       "default; not measured"},
-    {"MYRIAD_DEC_LEAF",         MYRIAD_DEC_LEAF,         "default; not measured"},
-    {"DEC_REC_MIN_CHUNKS",      DEC_REC_MIN_CHUNKS,      "default; inline literal to be promoted"},
-    {"MYRIAD_SSE2_MIN",         MYRIAD_SSE2_MIN,         "default; source: measured"},
-    {"MYRIAD_AVX2_MIN",         MYRIAD_AVX2_MIN,         "default; source: measured"},
-    {"MYRIAD_AVX512_MIN",       MYRIAD_AVX512_MIN,       "conservative; unverified on real AVX512"},
-    {"MYRIAD_XOR_SSE2_MIN",     MYRIAD_XOR_SSE2_MIN,     "default; not measured"},
-    {"MYRIAD_XOR_AVX1_MIN",     MYRIAD_XOR_AVX1_MIN,     "default; not measured"},
-    {"MYRIAD_XOR_AVX2_MIN",     MYRIAD_XOR_AVX2_MIN,     "default; not measured"},
-    {"MYRIAD_XOR_AVX512_MIN",   MYRIAD_XOR_AVX512_MIN,   "conservative; unverified"},
-    {"MYRIAD_SHIFT_SSE2_MIN",   MYRIAD_SHIFT_SSE2_MIN,   "default; not measured"},
-    {"MYRIAD_SHIFT_AVX2_MIN",   MYRIAD_SHIFT_AVX2_MIN,   "default; not measured"},
-    {"MYRIAD_SHIFT_AVX512_MIN", MYRIAD_SHIFT_AVX512_MIN, "conservative; unverified"},
-    {"GJ_CUDA_MIN_LIMBS",       GJ_CUDA_MIN_LIMBS,       "default; no GPU on host"},
-    {"GJ_CUDA_BATCH_MAX",       GJ_CUDA_BATCH_MAX,       "default; no GPU on host"},
-    {"MYRIAD_CUDA_MIN_LIMBS",   MYRIAD_CUDA_MIN_LIMBS,   "default; no GPU on host"},
-    {"MYRIAD_CUDA_BATCH_MAX",   MYRIAD_CUDA_BATCH_MAX,   "default; no GPU on host"},
-    {"MYRIAD_BFDEC_PREC_MAX",       MYRIAD_BFDEC_PREC_MAX,      "default; functional gate"},
-    {"MYRIAD_BFDEC_DIV_PREC_MAX",   MYRIAD_BFDEC_DIV_PREC_MAX,  "default; functional gate"},
-    {"MYRIAD_BFDEC_EXP_DIFF_MAX",   MYRIAD_BFDEC_EXP_DIFF_MAX,  "default; functional gate"},
-    {"MYRIAD_BFDEC_DC_MAX",         MYRIAD_BFDEC_DC_MAX,        "capacity boundary"},
+    {"GJ_NTT_THRESHOLD",        GJ_NTT_THRESHOLD,        "default; not measured", nullptr},
+    {"MYRIAD_KARA_THRESH",      MYRIAD_KARA_THRESH,      "default; not measured", nullptr},
+    {"MYRIAD_SQR_KARA_THRESH",  MYRIAD_SQR_KARA_THRESH,  "default; not measured", nullptr},
+    {"MYRIAD_TOOM_THRESH",      MYRIAD_TOOM_THRESH,      "default; not measured", nullptr},
+    {"MYRIAD_TOOM_MUL_THRESH",  MYRIAD_TOOM_MUL_THRESH,  "default; not measured", nullptr},
+    {"MYRIAD_TOOM4_THRESH",     MYRIAD_TOOM4_THRESH,     "default; disabled by design", nullptr},
+    {"MYRIAD_KPAR_MIN",         MYRIAD_KPAR_MIN,         "default; parallel, not measured", nullptr},
+    {"MYRIAD_KPAR_MAX",         MYRIAD_KPAR_MAX,         "default; parallel, not measured", nullptr},
+    {"MYRIAD_NTT_THRESH",       MYRIAD_NTT_THRESH,       "default; source: measured on i5-12600KF", nullptr},
+    {"MYRIAD_FFT_THRESH",       MYRIAD_FFT_THRESH,       "default; source: measured on i5-12600KF", nullptr},
+    {"MYRIAD_FFT_MAX_N",        MYRIAD_FFT_MAX_N,        "correctness boundary", nullptr},
+    {"GJ_MPN_KARA_TH",          GJ_MPN_KARA_TH,          "default; internal, not measured", nullptr},
+    {"GJ_BZ_THRESHOLD",         GJ_BZ_THRESHOLD,         "default; not measured", nullptr},
+    {"GJ_BZ_BASE",              GJ_BZ_BASE,              "parameter", nullptr},
+    {"MYRIAD_BZ_BASE",          MYRIAD_BZ_BASE,          "parameter", nullptr},
+    {"GJ_DIVNEWTON_MIN",        GJ_DIVNEWTON_MIN,        "default; not measured", nullptr},
+    {"MYRIAD_DIV_DC_MIN",       MYRIAD_DIV_DC_MIN,       "default; not measured", nullptr},
+    {"MYRIAD_EGCD_HALF_STOP",   MYRIAD_EGCD_HALF_STOP,   "default; not measured", nullptr},
+    {"MYRIAD_EGCD_HALF_MIN",    MYRIAD_EGCD_HALF_MIN,    "default; not measured", nullptr},
+    {"MYRIAD_EGCD_HALF_NUM",    MYRIAD_EGCD_HALF_NUM,    "ratio", nullptr},
+    {"MYRIAD_EGCD_HALF_DEN",    MYRIAD_EGCD_HALF_DEN,    "ratio", nullptr},
+    {"MYRIAD_HGCD_BASE",        MYRIAD_HGCD_BASE,        "default; not measured", nullptr},
+    {"MYRIAD_HGCD_ONE_STEP_MIN",MYRIAD_HGCD_ONE_STEP_MIN,"default; source: measured", nullptr},
+    {"MYRIAD_HGCD_FIXED_SWITCH",MYRIAD_HGCD_FIXED_SWITCH,"default; source: measured", nullptr},
+    {"MYRIAD_HGCD_ONE_NUM",     MYRIAD_HGCD_ONE_NUM,     "ratio", nullptr},
+    {"MYRIAD_HGCD_ONE_DEN",     MYRIAD_HGCD_ONE_DEN,     "ratio", nullptr},
+    {"MYRIAD_HGCD_TARGET_NUM",  MYRIAD_HGCD_TARGET_NUM,  "ratio", nullptr},
+    {"MYRIAD_HGCD_TARGET_DEN",  MYRIAD_HGCD_TARGET_DEN,  "ratio", nullptr},
+    {"MYRIAD_GCD_FIXED_MAX",    MYRIAD_GCD_FIXED_MAX,    "default; source: measured", nullptr},
+    {"MYRIAD_PAR_MIN",          MYRIAD_PAR_MIN,          "default; parallel, not measured", nullptr},
+    {"MYRIAD_PAR_MAX",          MYRIAD_PAR_MAX,          "default; parallel, not measured", nullptr},
+    {"MYRIAD_PARSE_PAR_MIN_K",  MYRIAD_PARSE_PAR_MIN_K,  "default; parallel, not measured", nullptr},
+    {"MYRIAD_DEC_PAR_MIN",      MYRIAD_DEC_PAR_MIN,      "default; parallel, not measured", nullptr},
+    {"MYRIAD_PARSE_LEAF",       MYRIAD_PARSE_LEAF,       "default; not measured", nullptr},
+    {"MYRIAD_DEC_LEAF",         MYRIAD_DEC_LEAF,         "default; not measured", nullptr},
+    {"DEC_REC_MIN_CHUNKS",      DEC_REC_MIN_CHUNKS,      "default; wired via decRecMinChunks()", nullptr},
+    {"MYRIAD_SSE2_MIN",         MYRIAD_SSE2_MIN,         "default; source: measured", nullptr},
+    {"MYRIAD_AVX2_MIN",         MYRIAD_AVX2_MIN,         "default; source: measured", nullptr},
+    {"MYRIAD_AVX512_MIN",       MYRIAD_AVX512_MIN,       "conservative; unverified on real AVX512", nullptr},
+    {"MYRIAD_NEON_MIN",         MYRIAD_NEON_MIN,         "conservative; unverified on real NEON", nullptr},
+    {"MYRIAD_XOR_SSE2_MIN",     MYRIAD_XOR_SSE2_MIN,     "default; not measured", nullptr},
+    {"MYRIAD_XOR_AVX1_MIN",     MYRIAD_XOR_AVX1_MIN,     "default; not measured", nullptr},
+    {"MYRIAD_XOR_AVX2_MIN",     MYRIAD_XOR_AVX2_MIN,     "default; not measured", nullptr},
+    {"MYRIAD_XOR_AVX512_MIN",   MYRIAD_XOR_AVX512_MIN,   "conservative; unverified", nullptr},
+    {"MYRIAD_XOR_NEON_MIN",     MYRIAD_XOR_NEON_MIN,     "conservative; unverified on real NEON", nullptr},
+    {"MYRIAD_SHIFT_SSE2_MIN",   MYRIAD_SHIFT_SSE2_MIN,   "default; not measured", nullptr},
+    {"MYRIAD_SHIFT_AVX2_MIN",   MYRIAD_SHIFT_AVX2_MIN,   "default; not measured", nullptr},
+    {"MYRIAD_SHIFT_AVX512_MIN", MYRIAD_SHIFT_AVX512_MIN, "conservative; unverified", nullptr},
+    {"MYRIAD_SHIFT_NEON_MIN",   MYRIAD_SHIFT_NEON_MIN,   "conservative; unverified on real NEON", nullptr},
+    {"GJ_CUDA_MIN_LIMBS",       GJ_CUDA_MIN_LIMBS,       "default; no GPU on host", nullptr},
+    {"GJ_CUDA_BATCH_MAX",       GJ_CUDA_BATCH_MAX,       "default; no GPU on host", nullptr},
+    {"MYRIAD_CUDA_MIN_LIMBS",   MYRIAD_CUDA_MIN_LIMBS,   "default; source: measured 2026-12-30 (unit: NTT n, u32 words)", nullptr},
+    {"MYRIAD_CUDA_BATCH_MAX",   MYRIAD_CUDA_BATCH_MAX,   "default; no GPU on host", nullptr},
+    {"MYRIAD_BFDEC_PREC_MAX",       MYRIAD_BFDEC_PREC_MAX,       "default; functional gate (master switch)", nullptr},
+    {"MYRIAD_BFDEC_ADD_PREC_MAX",   MYRIAD_BFDEC_ADD_PREC_MAX,   "default; source: measured crossover 2026-12-30", nullptr},
+    {"MYRIAD_BFDEC_SUB_PREC_MAX",   MYRIAD_BFDEC_SUB_PREC_MAX,   "default; source: measured crossover 2026-12-30", nullptr},
+    {"MYRIAD_BFDEC_MUL_PREC_MAX",   MYRIAD_BFDEC_MUL_PREC_MAX,   "default; source: measured crossover 2026-12-30", nullptr},
+    {"MYRIAD_BFDEC_DIV_PREC_MAX",   MYRIAD_BFDEC_DIV_PREC_MAX,   "default; source: measured crossover 2026-12-30", nullptr},
+    {"MYRIAD_BFDEC_EXP_DIFF_MAX",   MYRIAD_BFDEC_EXP_DIFF_MAX,   "default; functional gate", nullptr},
+    {"MYRIAD_BFDEC_DC_MAX",         MYRIAD_BFDEC_DC_MAX,         "capacity boundary", nullptr},
+    {"MYRIAD_PROFILE_AVX512_MIN",       MYRIAD_PROFILE_AVX512_MIN,       "alias; conservative (unverified on real AVX512)", "MYRIAD_AVX512_MIN"},
+    {"MYRIAD_PROFILE_XOR_AVX512_MIN",   MYRIAD_PROFILE_XOR_AVX512_MIN,   "alias; conservative (unverified on real AVX512)", "MYRIAD_XOR_AVX512_MIN"},
+    {"MYRIAD_PROFILE_SHIFT_AVX512_MIN", MYRIAD_PROFILE_SHIFT_AVX512_MIN, "alias; conservative (unverified on real AVX512)", "MYRIAD_SHIFT_AVX512_MIN"},
 };
 
 void emitHeader() {
@@ -297,7 +312,10 @@ void emitHeader() {
     std::printf(" * Values below are the centralized defaults; host measurement did not\n");
     std::printf(" * replace them unless status says measured. Do not auto-measure at runtime. */\n");
     for (const auto &m : kDefaults) {
-        std::printf("#define %-28s %-6lld /* %s */\n", m.name, m.value, m.status);
+        if (m.expr)
+            std::printf("#define %-28s %-6s /* %s */\n", m.name, m.expr, m.status);
+        else
+            std::printf("#define %-28s %-6lld /* %s */\n", m.name, m.value, m.status);
     }
 }
 

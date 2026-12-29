@@ -320,7 +320,9 @@
 #define GJ_CUDA_BATCH_MAX 32
 #endif
 
-/* GPU multiply minimum (unit: limb). Source: unknown. */
+/* GPU multiply minimum (unit: NTT transform length n, power-of-two u32 words;
+ * 16384 is the bucket covering equal operands from ~39k to ~79k decimal digits,
+ * so 20k (n=8192) falls back to CPU while 50k (n=16384) uses GPU. Measured 2026-12-30. */
 #ifndef MYRIAD_CUDA_MIN_LIMBS
 #define MYRIAD_CUDA_MIN_LIMBS 16384
 #endif
@@ -334,14 +336,29 @@
   * 8. BigFloat decimal chunk fast-path thresholds
  * ------------------------------------------------------------------------ */
 
-/* Fast-path prec cap (decimal significant digits). Source: unknown. */
+/* Fast-path prec cap (decimal significant digits); master switch for all BigFloat decimal paths. Source: unknown. */
 #ifndef MYRIAD_BFDEC_PREC_MAX
 #define MYRIAD_BFDEC_PREC_MAX 200
 #endif
 
-/* Fast-path division prec cap (decimal significant digits). Source: unknown. */
+/* Fast-path addition prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_ADD_PREC_MAX
+#define MYRIAD_BFDEC_ADD_PREC_MAX 120
+#endif
+
+/* Fast-path subtraction prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_SUB_PREC_MAX
+#define MYRIAD_BFDEC_SUB_PREC_MAX 180
+#endif
+
+/* Fast-path multiplication prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
+#ifndef MYRIAD_BFDEC_MUL_PREC_MAX
+#define MYRIAD_BFDEC_MUL_PREC_MAX 200
+#endif
+
+/* Fast-path division prec cap (decimal significant digits). Source: measured crossover 2026-12-30. */
 #ifndef MYRIAD_BFDEC_DIV_PREC_MAX
-#define MYRIAD_BFDEC_DIV_PREC_MAX 120
+#define MYRIAD_BFDEC_DIV_PREC_MAX 40
 #endif
 
 /* Fast-path exponent-difference upper bound (decimal exponent). Source: unknown. */
