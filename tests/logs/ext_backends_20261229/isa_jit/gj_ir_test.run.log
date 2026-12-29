@@ -1,0 +1,4 @@
+EXIT_CODE=0
+----- stdout -----
+GJ_IR_V03 OK fails=0 checks=160
+----- stderr -----

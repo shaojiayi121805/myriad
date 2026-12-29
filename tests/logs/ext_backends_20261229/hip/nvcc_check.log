@@ -1,0 +1,12 @@
+=== nvcc attempt 1: nvcc -std=c++17 -fsyntax-only wrapper.cu ===
+EXIT CODE: 1
+nvcc fatal   : Unknown option '-fsyntax-only'
+
+=== nvcc attempt 2: nvcc -std=c++17 -c wrapper.cu (host compiler must exist) ===
+EXIT CODE: 1
+nvcc fatal   : Cannot find compiler 'cl.exe' in PATH
+
+NOTE: nvcc on Windows requires the MSVC host compiler (cl.exe). cl.exe is not in
+PATH on this machine, so nvcc cannot complete either parse. This is a toolchain
+limitation, NOT a verified CUDA/HIP compile of the backend. No device code was
+emitted or run.

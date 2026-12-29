@@ -82,11 +82,15 @@ int main() {
     expectCpu(none, 20000, 20000, "zero-caps", "unavailable");
     expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 21, 32, 0), 20000, 20000, "unusable", "unavailable");
 
-    // 6. 超小规模：低于 GPU 最小阈值 → 回退 CPU。
+    // 6. 超小规模 / 零操作数：低于 GPU 最小阈值或零值直接回退 CPU。
     expectCpu(mockNvidia(12, 0, 1), 100, 100, "tiny", "threshold");
+    expectCpu(mockNvidia(12, 0, 1), 0, 0, "zero-zero", "zero operand");
+    expectCpu(mockNvidia(12, 0, 1), 0, 100, "zero-a", "zero operand");
+    expectCpu(mockNvidia(12, 0, 1), 100, 0, "zero-b", "zero operand");
 
-    // 7. 超大规模：n 超出设备 maxNttLog → 回退 CPU。
+    // 7. 超大规模：n 超出设备 maxNttLog 或 size_t 溢出保护 → 回退 CPU。
     expectCpu(mockNvidia(12, 0, 1, 48 * 1024, 15), 200000, 200000, "oversized", "capacity");
+    expectCpu(mockNvidia(12, 0, 1), ((size_t)-1) / 2, 2, "overflow", "capacity");
 
     // 8. 不等长混合：能力满足时走 GPU。
     expectGpu(mockNvidia(12, 0, 1), 12000, 26000, "unequal-len");

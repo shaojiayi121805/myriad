@@ -1,0 +1,69 @@
+EXIT_CODE=0
+----- stdout -----
+# EXT_BENCH host=x86_64-win64 jit_supported=1
+EXT_BENCH|op=mul|impl=myriad_basecase|n=8|us=0.0675|median_us=0.0675|min_us=0.0423|note=raw preallocated buffers
+EXT_BENCH|op=mul|impl=isa_interp|n=8|us=0.5363|median_us=0.5363|min_us=0.4497|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_vm|n=8|us=7.1008|median_us=7.1008|min_us=6.7818|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_engine|n=8|us=0.0832|median_us=0.0832|min_us=0.0723|note=engine direct call
+EXT_BENCH|op=mul|impl=myriad_basecase|n=16|us=0.1073|median_us=0.1073|min_us=0.0951|note=raw preallocated buffers
+EXT_BENCH|op=mul|impl=isa_interp|n=16|us=0.5733|median_us=0.5733|min_us=0.4747|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_vm|n=16|us=7.3036|median_us=7.3036|min_us=7.1109|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_engine|n=16|us=0.2546|median_us=0.2546|min_us=0.2021|note=engine direct call
+EXT_BENCH|op=mul|impl=myriad_basecase|n=32|us=0.3620|median_us=0.3620|min_us=0.3579|note=raw preallocated buffers
+EXT_BENCH|op=mul|impl=isa_interp|n=32|us=0.8249|median_us=0.8249|min_us=0.7429|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_vm|n=32|us=7.6936|median_us=7.6936|min_us=7.1543|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_engine|n=32|us=0.6533|median_us=0.6533|min_us=0.5342|note=engine direct call
+EXT_BENCH|op=mul|impl=myriad_basecase|n=64|us=2.1726|median_us=2.1726|min_us=1.8107|note=raw preallocated buffers
+EXT_BENCH|op=mul|impl=isa_interp|n=64|us=2.3881|median_us=2.3881|min_us=2.3319|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_vm|n=64|us=10.3306|median_us=10.3306|min_us=9.7583|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_engine|n=64|us=2.5868|median_us=2.5868|min_us=2.4339|note=engine direct call
+EXT_BENCH|op=mul|impl=myriad_basecase|n=128|us=6.2640|median_us=6.2640|min_us=5.8347|note=raw preallocated buffers
+EXT_BENCH|op=mul|impl=isa_interp|n=128|us=7.2480|median_us=7.2480|min_us=6.2118|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_vm|n=128|us=16.6160|median_us=16.6160|min_us=15.5968|note=VM dispatch + result vector
+EXT_BENCH|op=mul|impl=jit_engine|n=128|us=8.1662|median_us=8.1662|min_us=7.9402|note=engine direct call
+EXT_BENCH|op=sqr|impl=myriad_basecase|n=8|us=0.0275|median_us=0.0275|min_us=0.0271|note=raw preallocated buffers
+EXT_BENCH|op=sqr|impl=isa_interp|n=8|us=0.4130|median_us=0.4130|min_us=0.3680|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_vm|n=8|us=6.9290|median_us=6.9290|min_us=6.7659|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_engine|n=8|us=0.0820|median_us=0.0820|min_us=0.0663|note=engine direct call
+EXT_BENCH|op=sqr|impl=myriad_basecase|n=16|us=0.1435|median_us=0.1435|min_us=0.0981|note=raw preallocated buffers
+EXT_BENCH|op=sqr|impl=isa_interp|n=16|us=0.4507|median_us=0.4507|min_us=0.3927|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_vm|n=16|us=7.2997|median_us=7.2997|min_us=6.6319|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_engine|n=16|us=0.3065|median_us=0.3065|min_us=0.2875|note=engine direct call
+EXT_BENCH|op=sqr|impl=myriad_basecase|n=32|us=0.3996|median_us=0.3996|min_us=0.3444|note=raw preallocated buffers
+EXT_BENCH|op=sqr|impl=isa_interp|n=32|us=1.1127|median_us=1.1127|min_us=1.0782|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_vm|n=32|us=8.8096|median_us=8.8096|min_us=8.6500|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_engine|n=32|us=0.9652|median_us=0.9652|min_us=0.9032|note=engine direct call
+EXT_BENCH|op=sqr|impl=myriad_basecase|n=64|us=2.1636|median_us=2.1636|min_us=2.0499|note=raw preallocated buffers
+EXT_BENCH|op=sqr|impl=isa_interp|n=64|us=2.8059|median_us=2.8059|min_us=2.5647|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_vm|n=64|us=10.7858|median_us=10.7858|min_us=10.3827|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_engine|n=64|us=3.8119|median_us=3.8119|min_us=3.5987|note=engine direct call
+EXT_BENCH|op=sqr|impl=myriad_basecase|n=128|us=8.8600|median_us=8.8600|min_us=7.2467|note=raw preallocated buffers
+EXT_BENCH|op=sqr|impl=isa_interp|n=128|us=7.5905|median_us=7.5905|min_us=6.6372|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_vm|n=128|us=19.5535|median_us=19.5535|min_us=16.2853|note=VM dispatch + result vector
+EXT_BENCH|op=sqr|impl=jit_engine|n=128|us=9.1245|median_us=9.1245|min_us=7.8420|note=engine direct call
+EXT_BENCH|op=add|impl=myriad_raw|n=1000|us=0.2200|median_us=0.2200|min_us=0.2195|note=raw preallocated buffers
+EXT_BENCH|op=add|impl=isa_interp|n=1000|us=1.7160|median_us=1.7160|min_us=1.5410|note=VM dispatch + result vector
+EXT_BENCH|op=add|impl=jit_vm|n=1000|us=6.6570|median_us=6.6570|min_us=5.5640|note=VM dispatch + result vector
+EXT_BENCH|op=add|impl=jit_engine|n=1000|us=0.4005|median_us=0.4005|min_us=0.3980|note=engine direct call
+EXT_BENCH|op=sub|impl=myriad_raw|n=1000|us=0.2205|median_us=0.2205|min_us=0.2205|note=raw preallocated buffers
+EXT_BENCH|op=sub|impl=isa_interp|n=1000|us=1.7095|median_us=1.7095|min_us=1.5790|note=VM dispatch + result vector
+EXT_BENCH|op=sub|impl=jit_vm|n=1000|us=7.2885|median_us=7.2885|min_us=5.4535|note=VM dispatch + result vector
+EXT_BENCH|op=sub|impl=jit_engine|n=1000|us=0.4135|median_us=0.4135|min_us=0.4130|note=engine direct call
+EXT_BENCH|op=ntt|impl=scalar|n=1|us=0.0000|median_us=0.0000|min_us=0.0000|note=scalar mod arithmetic
+EXT_BENCH|op=ntt|impl=isa_interp|n=1|us=0.7605|median_us=0.7605|min_us=0.7344|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_vm|n=1|us=5.7837|median_us=5.7837|min_us=5.5714|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_engine|n=1|us=0.0029|median_us=0.0029|min_us=0.0029|note=engine direct call
+EXT_BENCH|op=ntt|impl=scalar|n=1|us=0.0000|median_us=0.0000|min_us=0.0000|note=scalar mod arithmetic
+EXT_BENCH|op=ntt|impl=isa_interp|n=1|us=0.7221|median_us=0.7221|min_us=0.6882|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_vm|n=1|us=6.0151|median_us=6.0151|min_us=5.8761|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_engine|n=1|us=0.0043|median_us=0.0043|min_us=0.0042|note=engine direct call
+EXT_BENCH|op=ntt|impl=scalar|n=1|us=0.0000|median_us=0.0000|min_us=0.0000|note=scalar mod arithmetic
+EXT_BENCH|op=ntt|impl=isa_interp|n=1|us=0.9157|median_us=0.9157|min_us=0.7416|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_vm|n=1|us=5.8009|median_us=5.8009|min_us=5.7112|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_engine|n=1|us=0.0036|median_us=0.0036|min_us=0.0031|note=engine direct call
+EXT_BENCH|op=ntt|impl=scalar|n=1|us=0.0000|median_us=0.0000|min_us=0.0000|note=scalar mod arithmetic
+EXT_BENCH|op=ntt|impl=isa_interp|n=1|us=0.8592|median_us=0.8592|min_us=0.6786|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_vm|n=1|us=6.3832|median_us=6.3832|min_us=6.2808|note=VM dispatch + result vector
+EXT_BENCH|op=ntt|impl=jit_engine|n=1|us=0.0044|median_us=0.0044|min_us=0.0044|note=engine direct call
+# EXT_BENCH done
+----- stderr -----

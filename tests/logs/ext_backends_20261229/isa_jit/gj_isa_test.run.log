@@ -1,0 +1,32 @@
+EXIT_CODE=0
+----- stdout -----
+ok: encoding roundtrip (34 instructions)
+ok: scalar/limb output count
+ok: scalar/limb out[0]=121932631112635269
+ok: scalar/limb out[1]=0
+ok: scalar/limb out[2]=123456789
+ok: scalar/limb out[3]=0
+ok: scalar/limb out[4]=68
+ok: scalar/limb out[5]=15
+ok: scalar/limb out[6]=35
+ok: scalar/limb out[7]=18446744073709551595
+ok: scalar/limb out[8]=1
+ok: mcmp m0<m2 returns -1
+ok: msubmul1 non-negative ok flag
+ok: m0 limbs = [7,5]
+ok: m2 limbs = [21,15]
+ok: jump loop factorial 10 = 3628800
+ok: encoding roundtrip (27 instructions)
+ok: initial ok flag
+ok: bigint output count
+ok: bigint out[0]=123456789111111111011111111100
+ok: bigint out[1]=12193263113702179522496570642237463801111263526900
+ok: bigint out[2]=90
+ok: bigint out[3]=90
+ok: bigint out[4]=90
+ok: bigint out[5]=6
+ok: bigint out[6]=8
+ok: bigint out[7]=1
+ok: bigint out[8]=1000000009
+GJ-ISA ALL OK fails=0
+----- stderr -----

@@ -3491,9 +3491,9 @@ static inline bool fftWins(size_t na, size_t nb, bool square) {
     double fftUs;
     if (square) {
         // Measured on i5-12600KF (pinned CPU11, MYRIAD_DISABLE_PAR=1), cycles/3.7GHz:
-        // M-point forward + M-point inverse. N=8192 ~38-42us, N=16384 ~79-80us.
-        if (n <= 8192) fftUs = 40.0;
-        else if (n <= 16384) fftUs = 80.0;
+        // M-point forward + M-point inverse. N=8192 ~44us, N=16384 ~87us.
+        if (n <= 8192) fftUs = 44.0;
+        else if (n <= 16384) fftUs = 87.0;
         else if (n <= 32768) fftUs = 290.0;
         else if (n <= 65536) fftUs = 620.0;
         else if (n <= 131072) fftUs = 1600.0;
@@ -3505,7 +3505,12 @@ static inline bool fftWins(size_t na, size_t nb, bool square) {
     else if (n <= 131072) fftUs = 2300.0;
     else fftUs = 5600.0;
     double fftCost = fftUs;
-    double kcUs = 1.35e-3 * (double)hi * std::pow((double)lo, 0.585) * (square ? 1.0 : 1.35);
+    // Square Karatsuba was measured at ~0.99e-3 * n^1.585 (us), noticeably
+    // below the general Toom/mul fallback fit; use the measured square
+    // coefficient so N=16384 FFT is not chosen between the 2^k cliffs where
+    // Karatsuba is still faster.
+    double kcCoef = square ? 0.99e-3 : 1.35e-3 * 1.35;
+    double kcUs = kcCoef * (double)hi * std::pow((double)lo, 0.585);
     return kcUs > fftCost;
 }
 
@@ -3740,7 +3745,10 @@ inline bool usable() {
 }
 
 inline int transformLen(size_t na, size_t nb) {
+    if (na == 0 || nb == 0) return 0;
+    if (na > ((size_t)-1) / 2 - nb) return 0;
     size_t needw = 2 * (na + nb) - 1;
+    if (needw > ((size_t)1 << 21)) return 0;
     int n = 1;
     while ((size_t)n < needw) n <<= 1;
     return n;
@@ -3749,7 +3757,7 @@ inline int transformLen(size_t na, size_t nb) {
 inline bool autoWants(size_t na, size_t nb) {
     if (!usable()) return false;
     int n = transformLen(na, nb);
-    return n >= (int)::myriad::tuning::cudaMinLimbs() && n <= (1 << 21);
+    return n > 0 && n >= (int)::myriad::tuning::cudaMinLimbs();
 }
 
 // If GPU direct=true on first multiply, it may quickly disable; explicit Gpu::Mul overrides
@@ -3757,7 +3765,7 @@ inline bool callMul(const BigInt &a, const BigInt &b, bool square, bool direct, 
     int la = (int)a.d.size(), lb = (int)b.d.size();
     if (la <= 0 || lb <= 0) return false;
     int n = transformLen((size_t)la, (size_t)lb);
-    if (n > (1 << 21)) return false;
+    if (n <= 0) return false;
     int need = la + lb;
     GjVec od((size_t)need + 4, 0);
     int outLen = 0;

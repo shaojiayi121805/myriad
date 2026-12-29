@@ -51,7 +51,7 @@ int main() {
     printf("Available=%d\n", (int)Gpu::Available());
     printf("Info=%s\n", Gpu::Info().c_str());
 
-    int fail = 0, total = 0;
+    int fail = 0, total = 0, fallback = 0;
 
     // ---------- correctness: single mul / square ----------
     {
@@ -60,13 +60,24 @@ int main() {
             BigInt A(rndDigits(digits[k], 1003 + k * 31));
             BigInt B(rndDigits(digits[k], 2003 + k * 31));
             BigInt Rc = mul(A, B);
+            Rc.norm(); Rc.neg = A.neg != B.neg;
             BigInt Rg;
             bool ok = Gpu::Mul(A, B, Rg);
             total++;
-            if (!ok || !limbEq(Rg, Rc)) {
+            bool expectGpu = Gpu::SelectPlan(Gpu::ActiveCaps(), A.d.size(), B.d.size()).useGpu;
+            if (!ok && !expectGpu) {
+                BigInt Rf = Gpu::Mul(A, B);
+                if (limbEq(Rf, Rc)) {
+                    fallback++;
+                    printf("FALLBACK|GPU_MUL|digits=%zu|reason=below_threshold_cpu_fallback\n", digits[k]);
+                } else {
+                    fail++;
+                    printf("FAIL|GPU_MUL_FALLBACK|digits=%zu\n", digits[k]);
+                }
+            } else if (!ok || !limbEq(Rg, Rc)) {
                 fail++;
-                printf("FAIL|GPU_MUL|digits=%zu|ok=%d|ncpu=%zu|ngpu=%zu\n", digits[k], (int)ok,
-                       Rc.d.size(), Rg.d.size());
+                printf("FAIL|GPU_MUL|digits=%zu|ok=%d|expect_gpu=%d|ncpu=%zu|ngpu=%zu\n",
+                       digits[k], (int)ok, (int)expectGpu, Rc.d.size(), Rg.d.size());
             } else {
                 mpz_t ga, gb, gr;
                 mpz_init(ga); mpz_init(gb); mpz_init(gr);
@@ -78,7 +89,21 @@ int main() {
             BigInt Sg;
             bool oks = Gpu::Mul(A, A, Sg);
             total++;
-            if (!oks || !limbEq(Sg, Sc)) { fail++; printf("FAIL|GPU_SQR|digits=%zu|ok=%d\n", digits[k], (int)oks); }
+            bool expectGpuS = Gpu::SelectPlan(Gpu::ActiveCaps(), A.d.size(), A.d.size()).useGpu;
+            if (!oks && !expectGpuS) {
+                BigInt Sf = Gpu::Mul(A, A);
+                if (limbEq(Sf, Sc)) {
+                    fallback++;
+                    printf("FALLBACK|GPU_SQR|digits=%zu|reason=below_threshold_cpu_fallback\n", digits[k]);
+                } else {
+                    fail++;
+                    printf("FAIL|GPU_SQR_FALLBACK|digits=%zu\n", digits[k]);
+                }
+            } else if (!oks || !limbEq(Sg, Sc)) {
+                fail++;
+                printf("FAIL|GPU_SQR|digits=%zu|ok=%d|expect_gpu=%d\n",
+                       digits[k], (int)oks, (int)expectGpuS);
+            }
         }
     }
 
@@ -120,7 +145,7 @@ int main() {
             printf("FAIL|BATCH_EDGE|jobs=%d|bad=%d|got=%d\n", jobs, bad, got);
         }
     }
-    printf("=== CORRECTNESS === total=%d fail=%d\n", total, fail);
+    printf("=== CORRECTNESS === total=%d fail=%d fallback=%d\n", total, fail, fallback);
 
     // ---------- track 1: single-call latency ----------
     printf("=== SINGLE-CALL LATENCY (ms, min of reps; full H2D+kernel+D2H) ===\n");
@@ -149,8 +174,12 @@ int main() {
             { double v = ms(t0, t1); if (v < tM) tM = v; }
             mpz_clear(ga); mpz_clear(gb); mpz_clear(gr);
         }
-        printf("digits=%zu | cpu=%.3f | gmp=%.3f | gpu=%.3f | cpu/gpu=%.2f | gmp/gpu=%.2f\n",
-               digits[k], tC, tM, tG, tG > 0 ? tC / tG : 0.0, tG > 0 ? tM / tG : 0.0);
+        if (tG < 1e29)
+            printf("digits=%zu | cpu=%.3f | gmp=%.3f | gpu=%.3f | cpu/gpu=%.2f | gmp/gpu=%.2f | fallback=0\n",
+                   digits[k], tC, tM, tG, tC / tG, tM / tG);
+        else
+            printf("digits=%zu | cpu=%.3f | gmp=%.3f | gpu=fallback_cpu | cpu/gpu=0.00 | gmp/gpu=0.00 | fallback=1\n",
+                   digits[k], tC, tM);
     }
 
     // ---------- track 2: batch throughput ----------

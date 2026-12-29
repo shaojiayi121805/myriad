@@ -1,0 +1,14 @@
+Myriad extensions integration regression (2026-12-29, Windows x64, g++ 16.2.0)
+worktree: agent/ext-backends (base main 3123d2c)
+- test_basic: 15 checks passed (exit 0)
+- test_dispatch: passed (exit 0)
+- test_profiles: passed (exit 0)
+- test_regressions: 668 checks passed (exit 0)
+- gpu_selector_test: checks=15 fail=0 (exit 0)
+- test_bigtypes: checks=95 fails=0 (exit 0)
+- test_24h default smoke (--seconds 1 --no-strict-ratios --seed 0x1234): RESULT=PASS, ext_backend_checks=0, EXT_BACKENDS_SKIP=not_requested (exit 0)
+- test_24h compiled with -DMYRIAD_ENABLE_OPENCL=1 + extensions/opencl/myriad_opencl.cpp: compile exit 0; NOT run with --ext-backends opencl on local GPU
+- test_24h with --ext-backends opencl (stub build): FAIL at iter=8 (rc=-3) as expected
+- test_24h with --ext-backends isa,jit (-DMYRIAD_24H_ENABLE_ISA_JIT=1, --seconds 10 --max-iters 24): RESULT=PASS, ext_backend_checks=6, ext_backend_ops=3
+- gpu_transition_test: not compiled (gmp.h missing on host; environment limitation)
+- scripts/build_single_header.py --check: myriad.h up to date (1092957 bytes, pure ASCII, no BOM)

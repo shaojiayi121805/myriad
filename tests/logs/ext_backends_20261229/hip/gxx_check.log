@@ -1,0 +1,10 @@
+=== g++ -std=c++17 -fsyntax-only hostcheck.cpp (host-only stubs) ===
+EXIT CODE: 0
+
+
+NOTE: hostcheck.cpp is a transformed copy under C:\dsh-work\ext-hip (the
+deliverable source is untouched). CUDA/HIP launch syntax, __global__/__device__
+qualifiers and runtime calls are replaced by host stubs (stub_host.h). This
+validates host orchestration syntax, C ABI symbols, type shapes against stubs
+and brace balance ONLY. It is NOT a HIP/ROCm compile and says nothing about
+device-code correctness on AMD hardware.

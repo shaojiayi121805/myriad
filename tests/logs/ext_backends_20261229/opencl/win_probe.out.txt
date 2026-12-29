@@ -1,0 +1,6 @@
+backend 0: api=0 vendor=0 usable=0 verified=0 fastPathOk=0 name=""
+  note="CUDA backend not compiled (MYRIAD_ENABLE_CUDA=0)"
+  plan: useGpu=0 reason="backend/device unavailable"
+backend 1: api=2 vendor=1 usable=1 verified=0 fastPathOk=1 name="NVIDIA GeForce RTX 5060"
+  note="OpenCL backend; device: GPU; verified=0 (not verified on real GPU)"
+  plan: useGpu=0 reason="backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"

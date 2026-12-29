@@ -29,7 +29,7 @@ struct RuntimeConfig {
     size_t hgcdTargetNum, hgcdTargetDen, gcdFixedMax;
         // parallel / radix / BigFloat fast path
     size_t parMin, parMax, parseParMinK, parseParMin, decParMin, parseLeaf, decLeaf, decRecMinChunks;
-    size_t bfdecPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
+    size_t bfdecPrecMax, bfdecAddPrecMax, bfdecSubPrecMax, bfdecMulPrecMax, bfdecDivPrecMax, bfdecExpDiffMax;
         // SIMD dispatch thresholds
     size_t sse2Min, avx2Min, avx512Min, neonMin;
     size_t xorSse2Min, xorAvx1Min, xorAvx2Min, xorAvx512Min, xorNeonMin;
@@ -158,7 +158,14 @@ inline RuntimeConfig makeConfig() {
     c.decParMin = envSize("MYRIAD_DEC_PAR_MIN", (size_t)(MYRIAD_DEC_PAR_MIN));
     c.decRecMinChunks = envSize("DEC_REC_MIN_CHUNKS", (size_t)(DEC_REC_MIN_CHUNKS));
     c.bfdecPrecMax = envSize("MYRIAD_BFDEC_PREC_MAX", (size_t)(MYRIAD_BFDEC_PREC_MAX));
+    c.bfdecAddPrecMax = envSize("MYRIAD_BFDEC_ADD_PREC_MAX", (size_t)(MYRIAD_BFDEC_ADD_PREC_MAX));
+    if (c.bfdecAddPrecMax > c.bfdecPrecMax) c.bfdecAddPrecMax = c.bfdecPrecMax;
+    c.bfdecSubPrecMax = envSize("MYRIAD_BFDEC_SUB_PREC_MAX", (size_t)(MYRIAD_BFDEC_SUB_PREC_MAX));
+    if (c.bfdecSubPrecMax > c.bfdecPrecMax) c.bfdecSubPrecMax = c.bfdecPrecMax;
+    c.bfdecMulPrecMax = envSize("MYRIAD_BFDEC_MUL_PREC_MAX", (size_t)(MYRIAD_BFDEC_MUL_PREC_MAX));
+    if (c.bfdecMulPrecMax > c.bfdecPrecMax) c.bfdecMulPrecMax = c.bfdecPrecMax;
     c.bfdecDivPrecMax = envSize("MYRIAD_BFDEC_DIV_PREC_MAX", (size_t)(MYRIAD_BFDEC_DIV_PREC_MAX));
+    if (c.bfdecDivPrecMax > c.bfdecPrecMax) c.bfdecDivPrecMax = c.bfdecPrecMax;
     c.bfdecExpDiffMax = envSize("MYRIAD_BFDEC_EXP_DIFF_MAX", (size_t)(MYRIAD_BFDEC_EXP_DIFF_MAX));
     c.sse2Min = envSize("MYRIAD_SSE2_MIN", (size_t)(MYRIAD_SSE2_MIN));
     c.avx2Min = envSize("MYRIAD_AVX2_MIN", (size_t)(MYRIAD_AVX2_MIN));
@@ -245,6 +252,9 @@ inline size_t decLeaf() { return runtime().decLeaf; }
 inline size_t decParMin() { return runtime().decParMin; }
 inline size_t decRecMinChunks() { return runtime().decRecMinChunks; }
 inline size_t bfdecPrecMax() { return runtime().bfdecPrecMax; }
+inline size_t bfdecAddPrecMax() { return runtime().bfdecAddPrecMax; }
+inline size_t bfdecSubPrecMax() { return runtime().bfdecSubPrecMax; }
+inline size_t bfdecMulPrecMax() { return runtime().bfdecMulPrecMax; }
 inline size_t bfdecDivPrecMax() { return runtime().bfdecDivPrecMax; }
 inline size_t bfdecExpDiffMax() { return runtime().bfdecExpDiffMax; }
 inline size_t sse2Min() { return runtime().sse2Min; }

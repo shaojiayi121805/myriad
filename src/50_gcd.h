@@ -927,6 +927,91 @@ __asm__(
 "pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
 ".att_syntax prefix\n");
 #endif
+extern "C" int gjasm_lehmer2_eq_ip(u64 *x, u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+extern "C" int gjasm_lehmer2_add_ip(u64 *x, u64 *y, size_t n, u64 a00, u64 a01, u64 a10, u64 a11);
+#if GJ_WIN64_GNU_ASM
+__asm__(
+".text\n"
+".intel_syntax noprefix\n"
+".weak gjasm_lehmer2_eq_ip\n"
+".p2align 5\n"
+"gjasm_lehmer2_eq_ip:\n"
+"push rbx\n""push rbp\n""push rdi\n""push rsi\n""push r12\n""push r13\n""push r14\n""push r15\n"
+"mov rdi, rcx\n""mov rsi, rdx\n"
+"mov r10, r9\n""mov r11, qword ptr [rsp+104]\n""mov r12, qword ptr [rsp+112]\n"
+"mov rcx, r8\n""xor r14d, r14d\n""xor r15d, r15d\n"
+".Lmyriad_l2ip_loop:\n"
+"mov rdx, r10\n""mulx rbx, rax, qword ptr [rdi]\n"
+"mov rdx, r11\n""mulx r13, rbp, qword ptr [rsi]\n"
+"sub rax, rbp\n""sbb rbx, r13\n""mov r13, r14\n""sar r13, 63\n""add rax, r14\n""adc rbx, r13\n""mov r14, rbx\n"
+"mov rdx, qword ptr [rsp+120]\n""mulx rbx, rbp, qword ptr [rsi]\n"
+"mov rdx, r12\n""mulx r13, r8, qword ptr [rdi]\n"
+"sub rbp, r8\n""sbb rbx, r13\n""mov r13, r15\n""sar r13, 63\n""add rbp, r15\n""adc rbx, r13\n""mov r15, rbx\n"
+"mov qword ptr [rdi], rax\n""mov qword ptr [rsi], rbp\n"
+"lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2ip_loop\n"
+"mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n"
+"test r14, r14\n""js .Lmyriad_l2ip_fail\n""test r15, r15\n""js .Lmyriad_l2ip_fail\n""mov eax, 1\n""jmp .Lmyriad_l2ip_done\n"
+".Lmyriad_l2ip_fail:\n""xor eax, eax\n"
+".Lmyriad_l2ip_done:\n"
+"pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
+".att_syntax prefix\n");
+__asm__(
+".text\n"
+".intel_syntax noprefix\n"
+".weak gjasm_lehmer2_add_ip\n"
+".p2align 5\n"
+"gjasm_lehmer2_add_ip:\n"
+"push rbx\n""push rbp\n""push rdi\n""push rsi\n""push r12\n""push r13\n""push r14\n""push r15\n"
+"mov rdi, rcx\n""mov rsi, rdx\n"
+"mov r10, r9\n""mov r11, qword ptr [rsp+104]\n""mov r12, qword ptr [rsp+112]\n"
+"mov rcx, r8\n""xor r14d, r14d\n""xor r15d, r15d\n"
+".Lmyriad_l2aip_loop:\n"
+"mov rdx, r10\n""mulx rbx, rax, qword ptr [rdi]\n"
+"mov rdx, r11\n""mulx r13, rbp, qword ptr [rsi]\n"
+"add rax, rbp\n""adc rbx, r13\n""add rax, r14\n""adc rbx, 0\n""mov r14, rbx\n"
+"mov rdx, qword ptr [rsp+120]\n""mulx rbx, rbp, qword ptr [rsi]\n"
+"mov rdx, r12\n""mulx r13, r8, qword ptr [rdi]\n"
+"add rbp, r8\n""adc rbx, r13\n""add rbp, r15\n""adc rbx, 0\n""mov r15, rbx\n"
+"mov qword ptr [rdi], rax\n""mov qword ptr [rsi], rbp\n"
+"lea rdi, [rdi+8]\n""lea rsi, [rsi+8]\n""dec rcx\n""jnz .Lmyriad_l2aip_loop\n"
+"mov qword ptr [rdi], r14\n""mov qword ptr [rsi], r15\n""mov eax, 1\n"
+"pop r15\n""pop r14\n""pop r13\n""pop r12\n""pop rsi\n""pop rdi\n""pop rbp\n""pop rbx\n""ret\n"
+".att_syntax prefix\n");
+#endif
+inline int myriad_lehmer2_eq_ip(u64 *x, u64 *y, size_t n,
+                                u64 a00, u64 a01, u64 a10, u64 a11) {
+    if (n == 0) { x[0] = 0; y[0] = 0; return 1; }
+#if GJ_WIN64_GNU_ASM
+    if (gj_fastMulAsm()) return gjasm_lehmer2_eq_ip(x, y, n, a00, a01, a10, a11);
+#endif
+    i64 cx = 0, cy = 0;
+    for (size_t i = 0; i < n; i++) {
+        u64 xi = x[i], yi = y[i];
+        u128 dx = (u128)a00 * xi - (u128)a01 * yi + (u128)(i128)cx;
+        u128 dy = (u128)a11 * yi - (u128)a10 * xi + (u128)(i128)cy;
+        x[i] = (u64)dx; cx = (i64)(u64)(dx >> 64);
+        y[i] = (u64)dy; cy = (i64)(u64)(dy >> 64);
+    }
+    x[n] = (u64)cx; y[n] = (u64)cy;
+    return (cx >= 0 && cy >= 0) ? 1 : 0;
+}
+inline int myriad_lehmer2_add_ip(u64 *x, u64 *y, size_t n,
+                                 u64 a00, u64 a01, u64 a10, u64 a11) {
+    if (n == 0) { x[0] = 0; y[0] = 0; return 1; }
+#if GJ_WIN64_GNU_ASM
+    if (gj_fastMulAsm()) return gjasm_lehmer2_add_ip(x, y, n, a00, a01, a10, a11);
+#endif
+    u64 cx = 0, cy = 0;
+    for (size_t i = 0; i < n; i++) {
+        u64 xi = x[i], yi = y[i];
+        u128 tx = (u128)a00 * xi + (u128)a01 * yi + cx;
+        u128 ty = (u128)a11 * yi + (u128)a10 * xi + cy;
+        x[i] = (u64)tx; cx = (u64)(tx >> 64);
+        y[i] = (u64)ty; cy = (u64)(ty >> 64);
+    }
+    x[n] = cx; y[n] = cy;
+    return 1;
+}
 template<size_t CAP>
 inline bool fLehmer2Add(FU<CAP> &ox, FU<CAP> &oy, const FU<CAP> &x, const FU<CAP> &y,
                         u64 a00, u64 a01, u64 a10, u64 a11) {
@@ -1181,20 +1266,88 @@ inline void frCopyRow(FRow &dst, const FRow &src) {
     if (src.n) std::memcpy(dst.p, src.p, src.n * sizeof(u64));
     dst.n = src.n; dst.neg = src.neg && dst.n; frTrim(dst);
 }
+static inline void lehmerIpMul3(u64 v0, u64 v1, u64 v2, u64 m, u64 out[4]) {
+    u128 z = (u128)v0 * m; out[0] = (u64)z;
+    z = (u128)v1 * m + (u64)(z >> 64); out[1] = (u64)z;
+    z = (u128)v2 * m + (u64)(z >> 64); out[2] = (u64)z;
+    out[3] = (u64)(z >> 64);
+}
+static inline bool lehmerIpGeMulSub(u64 x0, u64 x1, u64 x2, u64 cx,
+                                    u64 y0, u64 y1, u64 y2, u64 cy, u64 thresh) {
+    u64 A[4], B[4];
+    lehmerIpMul3(x0, x1, x2, cx, A);
+    lehmerIpMul3(y0, y1, y2, cy, B);
+    u64 d[4]; u64 br = 0;
+    for (int i = 0; i < 4; i++) {
+        u64 bi = B[i] + br;
+        u64 br1 = (bi < B[i]);
+        u64 t = A[i] - bi;
+        u64 br2 = (A[i] < bi);
+        d[i] = t;
+        br = br1 | br2;
+    }
+    if (br) return false;
+    if (thresh == 0) return true;
+    if (d[1] | d[2] | d[3]) return true;
+    return d[0] >= thresh;
+}
+// Cheap 192-bit-prefix check that both Lehmer rows stay non-negative.
+// The in-place asm kernel overwrites its inputs, so this must be checked first.
+static inline bool lehmerIpPrecheck(const FRow &X, const FRow &Y, size_t bx,
+                                    u64 p00, u64 q01, u64 q10, u64 p11) {
+    size_t shift = bx > 192 ? bx - 192 : 0;
+    size_t wi = shift >> 6; unsigned so = (unsigned)(shift & 63);
+    auto getl = [&](const FRow &r, size_t i) -> u64 { return i < r.n ? r.p[i] : 0; };
+    auto ex3 = [&](const FRow &r, u64 out[3]) {
+        u64 a0 = getl(r, wi), a1 = getl(r, wi + 1), a2 = getl(r, wi + 2), a3 = getl(r, wi + 3);
+        if (so == 0) { out[0] = a0; out[1] = a1; out[2] = a2; }
+        else {
+            out[0] = (a0 >> so) | (a1 << (64 - so));
+            out[1] = (a1 >> so) | (a2 << (64 - so));
+            out[2] = (a2 >> so) | (a3 << (64 - so));
+        }
+    };
+    u64 x3[3], y3[3]; ex3(X, x3); ex3(Y, y3);
+    u64 thr1 = shift ? q01 : 0, thr2 = shift ? q10 : 0;
+    if (!lehmerIpGeMulSub(x3[0], x3[1], x3[2], p00, y3[0], y3[1], y3[2], q01, thr1)) return false;
+    if (!lehmerIpGeMulSub(y3[0], y3[1], y3[2], p11, x3[0], x3[1], x3[2], q10, thr2)) return false;
+    return true;
+}
 template<bool WANTY>
 inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
     size_t mx = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t cap = mx * 2 + 64;
     if (cap < 128) cap = 128;
-    std::vector<u64> store(cap * 8, 0);
+    std::vector<u64> store(cap * 4, 0);
     FRow X{store.data() + 0 * cap, 0, false}, Y{store.data() + 1 * cap, 0, false};
-    FRow nX{store.data() + 2 * cap, 0, false}, nY{store.data() + 3 * cap, 0, false};
-    FRow R0{store.data() + 4 * cap, 0, false}, R1{store.data() + 5 * cap, 0, false};
-    FRow oR0{store.data() + 6 * cap, 0, false}, oR1{store.data() + 7 * cap, 0, false};
-    frCopyBig(X, a, cap);
-    frCopyBig(Y, b, cap);
+    FRow R0{store.data() + 2 * cap, 0, false}, R1{store.data() + 3 * cap, 0, false};
+    auto frCopyBig2 = [&](FRow &dst, const BigInt &v) {
+        size_t n = v.d.size(); if (n > cap) n = cap;
+        if (n) std::memcpy(dst.p, v.d.data(), n * sizeof(u64));
+        dst.n = n; dst.neg = (n != 0) && v.neg; frTrim(dst);
+    };
+    frCopyBig2(X, a);
+    frCopyBig2(Y, b);
     R0.p[0] = 1; R0.n = 1; R0.neg = false;
     R1.n = 0; R1.neg = false;
+    auto fallbackGeneric = [&]() -> BigInt {
+        BigInt r0 = a, r1 = b, s0(1ULL), s1(0ULL), t0(0ULL), t1(1ULL);
+        if (cmpAbs(r0, r1) < 0) {
+            std::swap(r0, r1); std::swap(s0, s1); std::swap(t0, t1);
+        }
+        while (!r1.isZero()) {
+            BigInt q, r;
+            divmodAbs(r0, r1, q, r);
+            BigInt ns = sub(s0, mul(q, s1));
+            BigInt nt = sub(t0, mul(q, t1));
+            r0 = std::move(r1); r1 = std::move(r);
+            s0 = std::move(s1); s1 = std::move(ns);
+            t0 = std::move(t1); t1 = std::move(nt);
+        }
+        xOut = s0; xOut.norm();
+        if (WANTY) { yOut = t0; yOut.norm(); } else yOut = BigInt();
+        return r0;
+    };
     size_t guard = 0;
     auto plainStep = [&]() {
         BigInt BX = frToBig(X), BY = frToBig(Y), Q, R;
@@ -1202,16 +1355,12 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         SNum s0, s1;
         s0.a.assign(R0.p, R0.p + R0.n); s0.neg = R0.neg && R0.n;
         s1.a.assign(R1.p, R1.p + R1.n); s1.neg = R1.neg && R1.n;
-        BigInt n1 = sub(toBig(s0), mul(Q, toBig(s1)));
-        SNum ns1; setFromBig(ns1, n1);
-        frCopyRow(nX, Y);
-        frCopyBig(nY, R, cap);
-        frCopyRow(oR0, R1);
-        oR1.n = ns1.a.size(); if (oR1.n > cap) oR1.n = cap;
-        if (oR1.n) std::memcpy(oR1.p, ns1.a.data(), oR1.n * sizeof(u64));
-        oR1.neg = ns1.neg && oR1.n; frTrim(oR1);
-        std::swap(X, nX); std::swap(Y, nY);
-        std::swap(R0, oR0); std::swap(R1, oR1);
+        BigInt oldR1 = toBig(s1);
+        BigInt n1 = sub(toBig(s0), mul(Q, oldR1));
+        frCopyBig2(X, BY);
+        frCopyBig2(Y, R);
+        frCopyBig2(R0, oldR1);
+        frCopyBig2(R1, n1);
     };
 
     for (;;) {
@@ -1281,29 +1430,30 @@ inline BigInt egcdLehmerPos(const BigInt &a, const BigInt &b, BigInt &xOut, BigI
         u64 p00 = (u64)m00, q01 = (u64)(-m01), q10 = (u64)(-m10), p11 = (u64)m11;
         size_t nv = X.n;
         if (nv != Y.n || nv + 2 > cap) { plainStep(); continue; }
+        if (!lehmerIpPrecheck(X, Y, bx, p00, q01, q10, p11)) { plainStep(); continue; }
         for (size_t i = Y.n; i < nv; i++) Y.p[i] = 0;
-        int ok = myriad_lehmer2_eq(nX.p, nY.p, X.p, Y.p, nv, p00, q01, q10, p11);
-        if (!ok) { plainStep(); continue; }
-        size_t lx = nv + 1; while (lx && nX.p[lx - 1] == 0) lx--;
-        size_t ly = nv + 1; while (ly && nY.p[ly - 1] == 0) ly--;
-        if (lx == 0) { plainStep(); continue; }
+        int ok = myriad_lehmer2_eq_ip(X.p, Y.p, nv, p00, q01, q10, p11);
+        if (!ok) return fallbackGeneric();
+        size_t lx = nv + 1; while (lx && X.p[lx - 1] == 0) lx--;
+        size_t ly = nv + 1; while (ly && Y.p[ly - 1] == 0) ly--;
+        if (lx == 0) return fallbackGeneric();
+        X.n = lx; X.neg = false;
+        Y.n = ly; Y.neg = false;
         size_t nc = R0.n > R1.n ? R0.n : R1.n;
-        if (nc + 2 > cap) { plainStep(); continue; }
+        if (nc + 2 > cap) return fallbackGeneric();
+        bool old0nz = R0.n != 0, old1nz = R1.n != 0;
+        bool old0neg = R0.neg, old1neg = R1.neg;
+        bool s0 = old0nz ? old0neg : !(old1nz && old1neg);
+        bool s1 = old1nz ? old1neg : !(old0nz && old0neg);
+        if (!old0nz && !old1nz) { s0 = s1 = false; }
         for (size_t i = R0.n; i < nc; i++) R0.p[i] = 0;
         for (size_t i = R1.n; i < nc; i++) R1.p[i] = 0;
-        if (nc) myriad_lehmer2_add_eq(oR0.p, oR1.p, R0.p, R1.p, nc, p00, q01, q10, p11);
+        if (nc) myriad_lehmer2_add_ip(R0.p, R1.p, nc, p00, q01, q10, p11);
         size_t l0 = nc ? nc + 1 : 0, l1 = nc ? nc + 1 : 0;
-        while (l0 && oR0.p[l0 - 1] == 0) l0--;
-        while (l1 && oR1.p[l1 - 1] == 0) l1--;
-        bool s0 = (R0.n != 0) ? R0.neg : !(R1.n != 0 && R1.neg);
-        bool s1 = (R1.n != 0) ? R1.neg : !(R0.n != 0 && R0.neg);
-        if (!R0.n && !R1.n) { s0 = s1 = false; }
-        nX.n = lx; nX.neg = false;
-        nY.n = ly; nY.neg = false;
-        oR0.n = l0; oR0.neg = (l0 != 0) && s0;
-        oR1.n = l1; oR1.neg = (l1 != 0) && s1;
-        std::swap(X, nX); std::swap(Y, nY);
-        std::swap(R0, oR0); std::swap(R1, oR1);
+        while (l0 && R0.p[l0 - 1] == 0) l0--;
+        while (l1 && R1.p[l1 - 1] == 0) l1--;
+        R0.n = l0; R0.neg = (l0 != 0) && s0;
+        R1.n = l1; R1.neg = (l1 != 0) && s1;
     }
     BigInt gEnd = frToBig(X);
     xOut = frToBig(R0);
@@ -1770,7 +1920,7 @@ inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     Z.d = add(binMulOpt(X.c, Y.b), binMulOpt(X.d, Y.d));
     return Z;
 }
-inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
+inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr, int *callBudget = nullptr);
 // Extended GCD accelerated by recursive half-GCD matrices (large inputs).
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
@@ -2039,20 +2189,38 @@ inline size_t binHSafeApplyBound(const BinHMat &M, size_t highBound, size_t sh) 
 }
 inline size_t binHSafeKeepLen(const BinHMat &M, size_t highBound, size_t sh, size_t inputLimbs) {
     size_t bound = binHSafeApplyBound(M, highBound, sh);
-    // Truncating products to `bound` limbs is exact; near input size the
-    // truncated path has no benefit, so use the full multiply (keep=0).
-    if (bound >= inputLimbs + 2) return 0;
-    return bound;
+    // Keep two guard limbs above the positive bound.  A negative half-GCD
+    // result wraps to near B^keep and is then detected by
+    // binHApplyOverflow(); callers fall back to an exact signed apply.
+    size_t keep = bound + 2;
+    // Truncating products to `keep` limbs is only useful when it is
+    // meaningfully smaller than the full multiply.
+    if (keep >= inputLimbs + 2) return 0;
+    return keep;
+}
+inline bool binHApplyOverflow(const BigInt &x, size_t keep) {
+    return keep != 0 && x.d.size() > keep - 2;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep = 0, size_t *outBound = nullptr,
-                           BigInt *outC, BigInt *outD) {
-    if (b.isZero() || (int)b.d.size() <= target) {
+                           BigInt *outC, BigInt *outD, int *callBudget) {
+    // Every top-level call owns a call budget shared by the whole recursion
+    // tree.  Pathological inputs can make the target shrink by only a few
+    // limbs per level, turning the earlier dep<=200 guard into an exponential
+    // recursion that allocates gigabytes without making progress (observed
+    // 2026-12-29 16:54 during the long soak: egcdHalf -> binHalfGcdT depth
+    // ~190 with WS > 3 GB).  Abort the subtree as identity when the budget is
+    // exhausted; callers verify that both outputs actually shrank and fall
+    // back to a plain Euclidean step otherwise.
+    int localBudget = 0;
+    if (!callBudget) callBudget = &localBudget;
+    ++(*callBudget);
+    if (dep > 40 || *callBudget > 1024) {
         if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
         if (outC) *outC = a;
         if (outD) *outD = b;
         return binHId();
     }
-    if (dep > 200) {
+    if (b.isZero() || (int)b.d.size() <= target) {
         if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
         if (outC) *outC = a;
         if (outD) *outD = b;
@@ -2073,11 +2241,16 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
     int rt = (int)a1.d.size() / 2 + 4;
     size_t rBound = 0;
-    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1, &rBound);
+    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1, &rBound, nullptr, nullptr, callBudget);
     size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t keep = (outC || outD) ? 0 : binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
     bool signFixed = false;
+    if (keep && (binHApplyOverflow(c, keep) || binHApplyOverflow(d, keep))) {
+        c = binHApplyR0(R, a, b);
+        d = binHApplyR1(R, a, b);
+        signFixed = true;
+    }
     if (c.neg) { c.neg = false; signFixed = true; }
     if (d.neg) { d.neg = false; signFixed = true; }
     auto emitApplied = [&](const BinHMat &M, BigInt &oc, BigInt &od) {
@@ -2119,7 +2292,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
     size_t sBound = 0;
-    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1, &sBound);
+    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1, &sBound, nullptr, nullptr, callBudget);
     BinHMat M = binHMul(S, R);
     if (outBound) {
         if (!binHIsId(S)) *outBound = binHSafeApplyBound(S, sBound, (size_t)k);
@@ -2143,15 +2316,13 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
 }
 // Top-level half-GCD that directly reduces the full operands instead of building
 // and applying the final 2x2 matrix. Saves one full matrix multiply and one full apply.
-inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
-    if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return; }
+inline bool binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &outC, BigInt &outD, int rTarget = 0) {
+    if (b.isZero() || (int)b.d.size() <= target) { outC = a; outD = b; return true; }
     int n = (int)a.d.size();
     if (n <= ::myriad::tuning::hgcdBase()) {
         BinHMat M = binHalfGcdBase(a, b, target);
         outC = binHApplyR0(M, a, b); outD = binHApplyR1(M, a, b);
-        if (outC.neg) outC.neg = false;
-        if (outD.neg) outD.neg = false;
-        return;
+        return !outC.neg && !outD.neg;
     }
     int sh = n / 2;
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
@@ -2161,27 +2332,37 @@ inline void binHalfGcdTop(const BigInt &a, const BigInt &b, int target, BigInt &
     size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t keep = binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
-    if (c.neg) c.neg = false;
-    if (d.neg) d.neg = false;
-    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return; }
+    if (keep && (binHApplyOverflow(c, keep) || binHApplyOverflow(d, keep))) {
+        c = binHApplyR0(R, a, b);
+        d = binHApplyR1(R, a, b);
+    }
+    // A half-GCD matrix built from the high halves can map the full pair to
+    // a negative value.  Do not take its absolute value: the caller will
+    // fall back to a plain Euclidean step.
+    if (c.neg || d.neg) { outC = std::move(c); outD = std::move(d); return false; }
+    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return true; }
     BigInt q, r;
     if (c.d.size() >= d.d.size() && c.d.size() <= d.d.size() + 2)
         divmodAbsKnuth(c, d, q, r);
     else
         divmod(c, d, q, r);
     c = std::move(d); d = std::move(r);
-    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return; }
+    if (d.isZero() || (int)d.d.size() <= target) { outC = std::move(c); outD = std::move(d); return true; }
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
     size_t sBound = 0;
     BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, 1, &sBound);
-    if (binHIsId(S)) { outC = std::move(c); outD = std::move(d); return; }
+    if (binHIsId(S)) { outC = std::move(c); outD = std::move(d); return true; }
     size_t inCD = c.d.size() > d.d.size() ? c.d.size() : d.d.size();
     size_t keepS = binHSafeKeepLen(S, sBound, (size_t)k, inCD);
     BigInt na = binHApplyR0(S, c, d, keepS), nb = binHApplyR1(S, c, d, keepS);
-    if (na.neg) na.neg = false;
-    if (nb.neg) nb.neg = false;
+    if (keepS && (binHApplyOverflow(na, keepS) || binHApplyOverflow(nb, keepS))) {
+        na = binHApplyR0(S, c, d);
+        nb = binHApplyR1(S, c, d);
+    }
+    if (na.neg || nb.neg) { outC = std::move(na); outD = std::move(nb); return false; }
     outC = std::move(na); outD = std::move(nb);
+    return true;
 }
 inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
     BigInt a = absVal(aIn), b = absVal(bIn);
@@ -2205,7 +2386,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
                 // still paying full matrix apply cost; ~0.75*n balances the two.
                 int rt = (asize * ::myriad::tuning::hgcdOneNum()) / ::myriad::tuning::hgcdOneDen();
                 BigInt na, nb;
-                binHalfGcdTop(a, b, rt, na, nb, 0);
+                if (!binHalfGcdTop(a, b, rt, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
                 halfDone = true;
                 if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
                 if (nb.isZero()) return absVal(na);
@@ -2224,7 +2405,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
             int lt = (asize * 3) / 5;
             if (lt < 64) lt = 64;
             BigInt na, nb;
-            binHalfGcdTop(a, b, lt, na, nb, 0);
+            if (!binHalfGcdTop(a, b, lt, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
             halfDone = true;
             if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
             if (nb.isZero()) return absVal(na);
@@ -2241,7 +2422,7 @@ inline BigInt gcdHalf(const BigInt &aIn, const BigInt &bIn) {
         int target = (asize * ::myriad::tuning::hgcdTargetNum()) / ::myriad::tuning::hgcdTargetDen();
         if (target < 64) target = 64;
         BigInt na, nb;
-        binHalfGcdTop(a, b, target, na, nb, 0);
+        if (!binHalfGcdTop(a, b, target, na, nb, 0)) { halfDone = false; plainDivStep(); continue; }
         halfDone = true;
         if (na.neg || nb.neg) { halfDone = false; plainDivStep(); continue; }
         if (nb.isZero()) return absVal(na);

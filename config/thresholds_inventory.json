@@ -1,655 +1,1221 @@
 {
   "schema_version": "1.0",
-  "generated_on": "2026-12-27",
-  "source_file": "myriad.h",
-  "source_head": "8fcb838",
-  "note": "默认值与当前 myriad.h 有效值逐一一致。unit=limb 指内部 64 位 limb；calibratable=yes 表示理论上可由独立微基准测量交叉点；evidence 取值: measured(注释明示实测) / conservative(保守估计或待验) / unknown(注释未注明来源)。",
+  "generated_on": "2026-12-30",
+  "source_file": "config/myriad_thresholds.h",
+  "source_header": "myriad.h",
+  "source_head": "59d9289",
+  "note": "按当前集中头与源码重新生成：thresholds 为 60 个数字型集中宏（line 为当前 myriad.h 的 #define 行，call_sites 为当前 src/ 实际调用点）；profile_aliases 为 3 个 CPU profile 别名；旧版中已不存在的 GJDEC_PAR_THRESHOLD/GJ_CAP_* 等不再列入。unit=limb 指内部 64 位 limb；calibratable=yes/indirect/no 表示理论可测性；evidence 取值: measured / conservative / unknown。",
   "thresholds": [
     {
       "group": "mul_sqr",
       "macro": "GJ_NTT_THRESHOLD",
       "default": 224,
       "unit": "limb",
-      "line": 187,
+      "line": 635,
       "location": "GJ_ 旧命名空间 NTT 路由",
-      "purpose": "旧 GJ 命名空间 NTT 乘法路由下限",
-      "calibratable": "indirect",
-      "evidence": "unknown"
+      "purpose": "旧 GJ 命名空间 NTT 乘法路由下限（历史保留；当前源码仅运行期登记，无调用点）",
+      "calibratable": "no",
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:134",
+      "accessor": "tuning::gjNttThreshold()",
+      "call_sites": []
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_KARA_THRESH",
       "default": 48,
       "unit": "limb",
-      "line": 16899,
+      "line": 640,
       "location": "mulKaraNeed / mulKaraA 分派",
       "purpose": "普通乘法 Karatsuba 递归下限",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:124",
+      "accessor": "tuning::karaThresh()",
+      "call_sites": [
+        "35_mul_fast.h:170",
+        "35_mul_fast.h:1200",
+        "35_mul_fast.h:1286",
+        "35_mul_fast.h:1306",
+        "35_mul_fast.h:1307",
+        "35_mul_fast.h:1308",
+        "35_mul_fast.h:1384",
+        "35_mul_fast.h:3815",
+        "35_mul_fast.h:3825",
+        "35_mul_fast.h:4024",
+        "35_mul_fast.h:4033",
+        "40_divmod.h:682",
+        "40_divmod.h:953",
+        "40_divmod.h:957"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_SQR_KARA_THRESH",
       "default": 56,
       "unit": "limb",
-      "line": 16915,
+      "line": 645,
       "location": "sqrKaraA 分派",
       "purpose": "平方 Karatsuba 递归下限",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:125",
+      "accessor": "tuning::sqrKaraThresh()",
+      "call_sites": [
+        "35_mul_fast.h:1246",
+        "35_mul_fast.h:1321",
+        "35_mul_fast.h:1420"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_TOOM_THRESH",
       "default": 384,
       "unit": "limb",
-      "line": 16888,
+      "line": 650,
       "location": "Toom-3 分派",
       "purpose": "Toom-3 切换阈值",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:126",
+      "accessor": "tuning::toomThresh()",
+      "call_sites": [
+        "35_mul_fast.h:1250",
+        "35_mul_fast.h:1330"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_TOOM_MUL_THRESH",
       "default": 560,
       "unit": "limb",
-      "line": 16896,
+      "line": 655,
       "location": "toom3EqWins",
       "purpose": "Toom-3 均衡乘上界（超过则按普通 Kara 递归）",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:127",
+      "accessor": "tuning::toomMulThresh()",
+      "call_sites": [
+        "35_mul_fast.h:1141",
+        "35_mul_fast.h:1277",
+        "35_mul_fast.h:1280"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_TOOM4_THRESH",
       "default": 1000000000,
       "unit": "limb",
-      "line": 16893,
+      "line": 661,
       "location": "mulKaraNeed",
       "purpose": "Toom-4 启用阈值；默认极大值即禁用",
       "calibratable": "no",
       "evidence": "measured",
-      "evidence_note": "注释: 7 路拆分在目标机慢于 Toom-3，需手动覆盖才开启"
+      "evidence_note": "注释: 7 路拆分在目标机慢于 Toom-3，需手动覆盖才开启",
+      "runtime_line": "src/05_tuning.h:128",
+      "accessor": "tuning::toom4Thresh()",
+      "call_sites": [
+        "35_mul_fast.h:1202",
+        "35_mul_fast.h:1248",
+        "35_mul_fast.h:1288",
+        "35_mul_fast.h:1322"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_KPAR_MIN",
       "default": 112,
       "unit": "limb",
-      "line": 16902,
+      "line": 666,
       "location": "mulKaraNeed 并行分支",
       "purpose": "Karatsuba 并行拆分下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:129",
+      "accessor": "tuning::kparMin()",
+      "call_sites": [
+        "35_mul_fast.h:169",
+        "35_mul_fast.h:1249",
+        "35_mul_fast.h:1301",
+        "35_mul_fast.h:1326"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_KPAR_MAX",
       "default": 220,
       "unit": "limb",
-      "line": 16905,
+      "line": 671,
       "location": "mulKaraNeed 并行分支",
       "purpose": "Karatsuba 并行拆分上限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:130",
+      "accessor": "tuning::kparMax()",
+      "call_sites": [
+        "35_mul_fast.h:169",
+        "35_mul_fast.h:1249",
+        "35_mul_fast.h:1301",
+        "35_mul_fast.h:1326"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_NTT_THRESH",
       "default": 2048,
       "unit": "limb",
-      "line": 16921,
+      "line": 677,
       "location": "nttWins 路由",
       "purpose": "NTT 路由下限；达到该规模后由代价模型决定是否走 NTT",
       "calibratable": "indirect",
       "evidence": "measured",
-      "evidence_note": "注释: 2026-12-24 microbench，1024 以下 NTT 劣于 Toom/Kara"
+      "evidence_note": "注释: 2026-12-24 microbench，1024 以下 NTT 劣于 Toom/Kara",
+      "runtime_line": "src/05_tuning.h:131",
+      "accessor": "tuning::nttThresh()",
+      "call_sites": [
+        "35_mul_fast.h:36",
+        "35_mul_fast.h:171",
+        "35_mul_fast.h:1201",
+        "35_mul_fast.h:1247",
+        "35_mul_fast.h:3818",
+        "35_mul_fast.h:3827",
+        "35_mul_fast.h:4027",
+        "35_mul_fast.h:4034",
+        "40_divmod.h:683",
+        "40_divmod.h:958"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_FFT_THRESH",
       "default": 960,
       "unit": "limb",
-      "line": 16930,
+      "line": 684,
       "location": "fftWins 路由",
       "purpose": "AVX2 double-FFT 路由下限",
       "calibratable": "indirect",
       "evidence": "measured",
-      "evidence_note": "注释: i5-12600KF 绑核、MYRIAD_DISABLE_PAR=1，8192 点带 ~1000 limb 起 FFT 胜出"
+      "evidence_note": "注释: i5-12600KF 绑核、MYRIAD_DISABLE_PAR=1，8192 点带 ~1000 limb 起 FFT 胜出",
+      "runtime_line": "src/05_tuning.h:132",
+      "accessor": "tuning::fftThresh()",
+      "call_sites": [
+        "35_mul_fast.h:3477"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "MYRIAD_FFT_MAX_N",
       "default": 262144,
       "unit": "fft-point",
-      "line": 16935,
+      "line": 690,
       "location": "fftWins / fftMulRaw 正确性边界",
       "purpose": "17-bit 数字精确性上界，超出回退 NTT/Toom",
       "calibratable": "no",
       "evidence": "measured",
-      "evidence_note": "注释: 最坏情况系数 <2^51，已对 GMP 验证；属正确性边界而非性能阈值"
+      "evidence_note": "注释: 最坏情况系数 <2^51，已对 GMP 验证；属正确性边界而非性能阈值",
+      "runtime_line": "src/05_tuning.h:133",
+      "accessor": "tuning::fftMaxN()",
+      "call_sites": [
+        "35_mul_fast.h:2650",
+        "35_mul_fast.h:3484",
+        "35_mul_fast.h:3528",
+        "35_mul_fast.h:3617",
+        "50_gcd.h:1760"
+      ]
     },
     {
       "group": "mul_sqr",
       "macro": "GJ_MPN_KARA_TH",
       "default": 24,
       "unit": "limb",
-      "line": 4022,
+      "line": 695,
       "location": "namespace GJ_MPN mul/sqr",
-      "purpose": "MPN 内部模乘 Karatsuba 阈值（源码内名 KARA_TH）",
+      "purpose": "MPN 内部模乘 Karatsuba 阈值（源码内名 KARA_TH；历史保留；当前源码仅运行期登记）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:135",
+      "accessor": "tuning::gjMpnKaraTh()",
+      "call_sites": []
     },
     {
       "group": "division",
       "macro": "GJ_BZ_THRESHOLD",
       "default": 2000,
       "unit": "limb",
-      "line": 3403,
+      "line": 704,
       "location": "BZ 除法分派",
-      "purpose": "Burnikel-Ziegler 除法门限",
+      "purpose": "Burnikel-Ziegler 除法门限（历史保留；当前源码仅运行期登记）",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:136",
+      "accessor": "tuning::gjBzThreshold()",
+      "call_sites": []
     },
     {
       "group": "division",
       "macro": "GJ_BZ_BASE",
       "default": 32,
       "unit": "base",
-      "line": 3406,
+      "line": 709,
       "location": "BZ 除法",
-      "purpose": "GJ_BZ_BASE BZ 基（参数，非切换阈值）",
+      "purpose": "BZ 基（参数，非切换阈值；历史保留；当前源码仅运行期登记）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:137",
+      "accessor": "tuning::gjBzBase()",
+      "call_sites": []
     },
     {
       "group": "division",
       "macro": "MYRIAD_BZ_BASE",
       "default": 131,
       "unit": "base",
-      "line": 21731,
+      "line": 714,
       "location": "namespace gjdiv",
       "purpose": "gjdiv 分治除法 BZ 基",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:138",
+      "accessor": "tuning::bzBase()",
+      "call_sites": [
+        "40_divmod.h:800",
+        "80_expr.h:357",
+        "80_expr.h:442"
+      ]
     },
     {
       "group": "division",
       "macro": "GJ_DIVNEWTON_MIN",
       "default": 2000,
       "unit": "limb",
-      "line": 3562,
+      "line": 719,
       "location": "Newton 除法分派",
-      "purpose": "Newton 迭代除法最小规模",
+      "purpose": "Newton 迭代除法最小规模（历史保留；当前源码仅运行期登记）",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:139",
+      "accessor": "tuning::gjDivNewtonMin()",
+      "call_sites": []
     },
     {
       "group": "division",
       "macro": "MYRIAD_DIV_DC_MIN",
       "default": 48,
       "unit": "limb",
-      "line": 21523,
+      "line": 724,
       "location": "gjdiv 入口",
       "purpose": "分治除法最小规模",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:140",
+      "accessor": "tuning::divDcMin()",
+      "call_sites": [
+        "40_divmod.h:1576"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_EGCD_HALF_STOP",
       "default": 192,
       "unit": "limb",
-      "line": 24200,
+      "line": 733,
       "location": "egcdLehmerT",
       "purpose": "半 GCD 递归停止规模",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:141",
+      "accessor": "tuning::egcdHalfStop()",
+      "call_sites": [
+        "50_gcd.h:1494",
+        "50_gcd.h:1945",
+        "50_gcd.h:1947"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_EGCD_HALF_MIN",
       "default": 2300,
       "unit": "limb",
-      "line": 24203,
+      "line": 738,
       "location": "egcd 分派",
       "purpose": "半 GCD 加速启用下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:142",
+      "accessor": "tuning::egcdHalfMin()",
+      "call_sites": [
+        "50_gcd.h:1494"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_EGCD_HALF_NUM",
       "default": 52,
       "unit": "ratio_num",
-      "line": 24650,
+      "line": 743,
       "location": "egcdHalf",
       "purpose": "半 GCD 缩减目标分子（/DEN）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:143",
+      "accessor": "tuning::egcdHalfNum()",
+      "call_sites": [
+        "50_gcd.h:1946"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_EGCD_HALF_DEN",
       "default": 100,
       "unit": "ratio_den",
-      "line": 24653,
+      "line": 748,
       "location": "egcdHalf",
       "purpose": "半 GCD 缩减目标分母",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:144",
+      "accessor": "tuning::egcdHalfDen()",
+      "call_sites": [
+        "50_gcd.h:1946"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_BASE",
       "default": 192,
       "unit": "limb",
-      "line": 24905,
+      "line": 753,
       "location": "hgcd",
       "purpose": "hgcd 基数/停止规模",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:145",
+      "accessor": "tuning::hgcdBase()",
+      "call_sites": [
+        "50_gcd.h:2230",
+        "50_gcd.h:2322"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_ONE_STEP_MIN",
       "default": 1950,
       "unit": "limb",
-      "line": 24908,
+      "line": 759,
       "location": "gcdHalf",
       "purpose": "单步 hgcd 启用下限",
       "calibratable": "no",
       "evidence": "measured",
-      "evidence_note": "注释: 40k 规模调优，缩减到 ~0.75n 后接固定 Lehmer 尾"
+      "evidence_note": "注释: 40k 规模调优，缩减到 ~0.75n 后接固定 Lehmer 尾",
+      "runtime_line": "src/05_tuning.h:146",
+      "accessor": "tuning::hgcdOneStepMin()",
+      "call_sites": [
+        "50_gcd.h:2383"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_FIXED_SWITCH",
       "default": 2190,
       "unit": "limb",
-      "line": 25088,
+      "line": 766,
       "location": "gcdHalf 分派",
-      "purpose": "固定 Lehmer 尾切换点；注意 25090/25112/25126/25130 等处仍有 2190 内联字面量待替换",
+      "purpose": "固定 Lehmer 尾切换点；src/50_gcd.h:2445 仍有内联字面量 2190 待替换（2200 为模板容量非阈值）",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "evidence_note": "源码注释 measured；旧版盘点中的 25090/25112/25126/25130 行号已过时",
+      "runtime_line": "src/05_tuning.h:147",
+      "accessor": "tuning::hgcdFixedSwitch()",
+      "call_sites": [
+        "50_gcd.h:2382",
+        "50_gcd.h:2400",
+        "50_gcd.h:2417",
+        "50_gcd.h:2418"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_ONE_NUM",
       "default": 3,
       "unit": "ratio_num",
-      "line": 25096,
+      "line": 771,
       "location": "gcdHalf 单步",
       "purpose": "单步缩减目标分子（/DEN），~0.75n",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "runtime_line": "src/05_tuning.h:148",
+      "accessor": "tuning::hgcdOneNum()",
+      "call_sites": [
+        "50_gcd.h:2387"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_ONE_DEN",
       "default": 4,
       "unit": "ratio_den",
-      "line": 25097,
+      "line": 776,
       "location": "gcdHalf 单步",
       "purpose": "单步缩减目标分母",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "runtime_line": "src/05_tuning.h:149",
+      "accessor": "tuning::hgcdOneDen()",
+      "call_sites": [
+        "50_gcd.h:2387"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_TARGET_NUM",
       "default": 54,
       "unit": "ratio_num",
-      "line": 25135,
+      "line": 781,
       "location": "gcdHalf 主循环",
       "purpose": "hgcd 主循环缩减目标分子（/DEN）",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "runtime_line": "src/05_tuning.h:150",
+      "accessor": "tuning::hgcdTargetNum()",
+      "call_sites": [
+        "50_gcd.h:2422"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_HGCD_TARGET_DEN",
       "default": 100,
       "unit": "ratio_den",
-      "line": 25138,
+      "line": 786,
       "location": "gcdHalf 主循环",
       "purpose": "hgcd 主循环缩减目标分母",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "runtime_line": "src/05_tuning.h:151",
+      "accessor": "tuning::hgcdTargetDen()",
+      "call_sites": [
+        "50_gcd.h:2422"
+      ]
     },
     {
       "group": "gcd",
       "macro": "MYRIAD_GCD_FIXED_MAX",
       "default": 4380,
       "unit": "limb",
-      "line": 25162,
+      "line": 791,
       "location": "gcdLehmer",
       "purpose": "GCD 固定尾部分派上界",
       "calibratable": "no",
-      "evidence": "measured"
+      "evidence": "measured",
+      "runtime_line": "src/05_tuning.h:152",
+      "accessor": "tuning::gcdFixedMax()",
+      "call_sites": [
+        "50_gcd.h:2402",
+        "50_gcd.h:2443"
+      ]
     },
     {
       "group": "parallel",
       "macro": "MYRIAD_PAR_MIN",
       "default": 200,
       "unit": "limb",
-      "line": 17390,
+      "line": 800,
       "location": "ParJob 分派",
       "purpose": "通用并行下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:153",
+      "accessor": "tuning::parMin()",
+      "call_sites": [
+        "35_mul_fast.h:739",
+        "35_mul_fast.h:801",
+        "35_mul_fast.h:1087",
+        "35_mul_fast.h:1120",
+        "35_mul_fast.h:1151",
+        "35_mul_fast.h:1174",
+        "35_mul_fast.h:1289",
+        "35_mul_fast.h:1294",
+        "35_mul_fast.h:1323",
+        "35_mul_fast.h:1332",
+        "35_mul_fast.h:2007"
+      ]
     },
     {
       "group": "parallel",
       "macro": "MYRIAD_PAR_MAX",
       "default": 1500,
       "unit": "limb",
-      "line": 17393,
+      "line": 805,
       "location": "ParJob 分派",
       "purpose": "通用并行上限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:154",
+      "accessor": "tuning::parMax()",
+      "call_sites": [
+        "35_mul_fast.h:739",
+        "35_mul_fast.h:801",
+        "35_mul_fast.h:1087",
+        "35_mul_fast.h:1120",
+        "35_mul_fast.h:1289",
+        "35_mul_fast.h:1294",
+        "35_mul_fast.h:1323",
+        "35_mul_fast.h:1332"
+      ]
     },
     {
       "group": "parallel",
       "macro": "MYRIAD_PARSE_PAR_MIN_K",
       "default": 10,
       "unit": "log2 chunks",
-      "line": 22591,
+      "line": 810,
       "location": "parseRecArr",
       "purpose": "字符串解析并行下限（k：2^k 个 19 位块）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:155",
+      "accessor": "tuning::parseParMinK()",
+      "call_sites": [
+        "45_decimal_io.h:67"
+      ]
     },
     {
       "group": "parallel",
       "macro": "MYRIAD_DEC_PAR_MIN",
       "default": 160,
       "unit": "chunks",
-      "line": 22769,
+      "line": 815,
       "location": "rec（十进制格式化）",
       "purpose": "十进制格式化并行下限",
       "calibratable": "no",
-      "evidence": "unknown"
-    },
-    {
-      "group": "parallel",
-      "macro": "GJDEC_PAR_THRESHOLD",
-      "default": 200000,
-      "unit": "limb",
-      "line": 739,
-      "location": "gjdecParThreshold() 运行期静态变量",
-      "purpose": "十进制加减法并行阈值；运行期可经函数调整，非编译期宏",
-      "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:158",
+      "accessor": "tuning::decParMin()",
+      "call_sites": [
+        "45_decimal_io.h:270"
+      ]
     },
     {
       "group": "parse_format",
       "macro": "MYRIAD_PARSE_LEAF",
       "default": 6,
       "unit": "log2 chunks",
-      "line": 22596,
+      "line": 824,
       "location": "parseRecArr",
       "purpose": "解析递归叶阈值（k）",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:156",
+      "accessor": "tuning::parseLeaf()",
+      "call_sites": [
+        "45_decimal_io.h:56"
+      ]
     },
     {
       "group": "parse_format",
       "macro": "MYRIAD_DEC_LEAF",
       "default": 20,
       "unit": "chunks",
-      "line": 22766,
+      "line": 829,
       "location": "rec（十进制格式化）",
       "purpose": "格式化递归叶阈值",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:157",
+      "accessor": "tuning::decLeaf()",
+      "call_sites": [
+        "45_decimal_io.h:246"
+      ]
     },
     {
       "group": "parse_format",
       "macro": "DEC_REC_MIN_CHUNKS",
       "default": 3,
       "unit": "chunks",
-      "line": 22775,
-      "location": "rec 内联字面量",
-      "purpose": "格式化递归下限 chunks <= 3（当前为内联数字，未提宏）",
+      "line": 835,
+      "location": "toDec 递归展开",
+      "purpose": "十进制格式化递归下限 chunks<=3（已接入 decRecMinChunks() 运行期配置）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码通过 05_tuning.h 读取，不再使用内联字面量",
+      "runtime_line": "src/05_tuning.h:159",
+      "accessor": "tuning::decRecMinChunks()",
+      "call_sites": [
+        "45_decimal_io.h:246"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_SSE2_MIN",
       "default": 64,
       "unit": "limb",
-      "line": 8861,
+      "line": 844,
       "location": "add/sub SIMD 分派",
       "purpose": "SSE2 加/减下限",
       "calibratable": "no",
       "evidence": "measured",
-      "evidence_note": "注释: SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用"
+      "evidence_note": "注释: SSE2 加/减慢于 Win64 asm 标量，仅强制 sse2 或通用标量路径启用",
+      "runtime_line": "src/05_tuning.h:170",
+      "accessor": "tuning::sse2Min()",
+      "call_sites": [
+        "10_limb_kernel.h:777",
+        "10_limb_kernel.h:788",
+        "10_limb_kernel.h:870",
+        "10_limb_kernel.h:889",
+        "20_bigint.h:467",
+        "20_bigint.h:497"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_AVX2_MIN",
       "default": 1024,
       "unit": "limb",
-      "line": 8862,
+      "line": 849,
       "location": "add/sub SIMD 分派",
       "purpose": "AVX2 加/减下限",
       "calibratable": "no",
       "evidence": "measured",
-      "evidence_note": "注释: n<=512 与标量往返，n>=1024 起稳定胜出"
+      "evidence_note": "注释: n<=512 与标量往返，n>=1024 起稳定胜出",
+      "runtime_line": "src/05_tuning.h:171",
+      "accessor": "tuning::avx2Min()",
+      "call_sites": [
+        "10_limb_kernel.h:776",
+        "10_limb_kernel.h:787"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_AVX512_MIN",
       "default": 256,
       "unit": "limb",
-      "line": 8863,
+      "line": 854,
       "location": "add/sub SIMD 分派",
       "purpose": "AVX512 加/减下限",
       "calibratable": "no",
       "evidence": "conservative",
-      "evidence_note": "注释: 未在真实 AVX512 机实测（待验），保守阈值"
+      "evidence_note": "注释: 未在真实 AVX512 机实测（待验），保守阈值",
+      "runtime_line": "src/05_tuning.h:172",
+      "accessor": "tuning::avx512Min()",
+      "call_sites": [
+        "10_limb_kernel.h:775",
+        "10_limb_kernel.h:786"
+      ]
+    },
+    {
+      "group": "simd",
+      "macro": "MYRIAD_NEON_MIN",
+      "default": 64,
+      "unit": "limb",
+      "line": 859,
+      "location": "add/sub SIMD 分派",
+      "purpose": "ARM64 NEON 加/减下限（保守值，未在真机实测）",
+      "calibratable": "no",
+      "evidence": "conservative",
+      "evidence_note": "源码注释：conservative (not measured on hardware)",
+      "runtime_line": "src/05_tuning.h:174",
+      "accessor": "tuning::neonMin()",
+      "call_sites": [
+        "10_limb_kernel.h:780",
+        "10_limb_kernel.h:791",
+        "10_limb_kernel.h:870",
+        "10_limb_kernel.h:889"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_XOR_SSE2_MIN",
       "default": 32,
       "unit": "limb",
-      "line": 8864,
+      "line": 864,
       "location": "xor SIMD 分派",
       "purpose": "SSE2 xor 下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:175",
+      "accessor": "tuning::xorSse2Min()",
+      "call_sites": [
+        "10_limb_kernel.h:800"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_XOR_AVX1_MIN",
       "default": 32,
       "unit": "limb",
-      "line": 8865,
+      "line": 869,
       "location": "xor SIMD 分派",
       "purpose": "AVX1 xor 下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:176",
+      "accessor": "tuning::xorAvx1Min()",
+      "call_sites": [
+        "10_limb_kernel.h:799"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_XOR_AVX2_MIN",
       "default": 64,
       "unit": "limb",
-      "line": 8866,
+      "line": 874,
       "location": "xor SIMD 分派",
       "purpose": "AVX2 xor 下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:177",
+      "accessor": "tuning::xorAvx2Min()",
+      "call_sites": [
+        "10_limb_kernel.h:798"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_XOR_AVX512_MIN",
       "default": 64,
       "unit": "limb",
-      "line": 8867,
+      "line": 879,
       "location": "xor SIMD 分派",
       "purpose": "AVX512 xor 下限",
       "calibratable": "no",
-      "evidence": "conservative"
+      "evidence": "conservative",
+      "runtime_line": "src/05_tuning.h:178",
+      "accessor": "tuning::xorAvx512Min()",
+      "call_sites": [
+        "10_limb_kernel.h:797"
+      ]
+    },
+    {
+      "group": "simd",
+      "macro": "MYRIAD_XOR_NEON_MIN",
+      "default": 32,
+      "unit": "limb",
+      "line": 884,
+      "location": "xor SIMD 分派",
+      "purpose": "ARM64 NEON xor 下限（保守值，未在真机实测）",
+      "calibratable": "no",
+      "evidence": "conservative",
+      "evidence_note": "源码注释：conservative (not measured on hardware)",
+      "runtime_line": "src/05_tuning.h:180",
+      "accessor": "tuning::xorNeonMin()",
+      "call_sites": [
+        "10_limb_kernel.h:803"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_SHIFT_SSE2_MIN",
       "default": 64,
       "unit": "limb",
-      "line": 8868,
+      "line": 889,
       "location": "shl/shr SIMD 分派",
-      "purpose": "SSE2 移位下限",
+      "purpose": "SSE2 移位下限（当前源码仅运行期登记，无调用点）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:181",
+      "accessor": "tuning::shiftSse2Min()",
+      "call_sites": []
     },
     {
       "group": "simd",
       "macro": "MYRIAD_SHIFT_AVX2_MIN",
       "default": 1024,
       "unit": "limb",
-      "line": 8869,
+      "line": 894,
       "location": "shl/shr SIMD 分派",
       "purpose": "AVX2 移位下限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:182",
+      "accessor": "tuning::shiftAvx2Min()",
+      "call_sites": [
+        "10_limb_kernel.h:810",
+        "10_limb_kernel.h:820"
+      ]
     },
     {
       "group": "simd",
       "macro": "MYRIAD_SHIFT_AVX512_MIN",
       "default": 256,
       "unit": "limb",
-      "line": 8870,
+      "line": 899,
       "location": "shl/shr SIMD 分派",
       "purpose": "AVX512 移位下限",
       "calibratable": "no",
-      "evidence": "conservative"
+      "evidence": "conservative",
+      "runtime_line": "src/05_tuning.h:183",
+      "accessor": "tuning::shiftAvx512Min()",
+      "call_sites": [
+        "10_limb_kernel.h:809",
+        "10_limb_kernel.h:819"
+      ]
+    },
+    {
+      "group": "simd",
+      "macro": "MYRIAD_SHIFT_NEON_MIN",
+      "default": 64,
+      "unit": "limb",
+      "line": 904,
+      "location": "shl/shr SIMD 分派",
+      "purpose": "ARM64 NEON 移位下限（保守值，未在真机实测）",
+      "calibratable": "no",
+      "evidence": "conservative",
+      "evidence_note": "源码注释：conservative (not measured on hardware)",
+      "runtime_line": "src/05_tuning.h:185",
+      "accessor": "tuning::shiftNeonMin()",
+      "call_sites": [
+        "10_limb_kernel.h:813",
+        "10_limb_kernel.h:823"
+      ]
     },
     {
       "group": "gpu",
       "macro": "GJ_CUDA_MIN_LIMBS",
       "default": 4096,
       "unit": "limb",
-      "line": 199,
+      "line": 913,
       "location": "GJ_ CUDA 分派",
-      "purpose": "旧 GJ 命名空间 GPU 乘法下限",
+      "purpose": "旧 GJ 命名空间 GPU 乘法下限（历史保留；当前源码仅运行期登记）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:186",
+      "accessor": "tuning::gjCudaMinLimbs()",
+      "call_sites": []
     },
     {
       "group": "gpu",
       "macro": "GJ_CUDA_BATCH_MAX",
       "default": 32,
       "unit": "count",
-      "line": 202,
+      "line": 918,
       "location": "GJ_ CUDA 批量",
-      "purpose": "旧 GJ 命名空间批量接口分批上限",
+      "purpose": "旧 GJ 命名空间批量接口分批上限（历史保留；当前源码仅运行期登记）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "当前源码仅 05_tuning.h 读取，无实际调用点",
+      "runtime_line": "src/05_tuning.h:187",
+      "accessor": "tuning::gjCudaBatchMax()",
+      "call_sites": []
     },
     {
       "group": "gpu",
       "macro": "MYRIAD_CUDA_MIN_LIMBS",
       "default": 16384,
-      "unit": "limb",
-      "line": 8448,
-      "location": "MYRIAD CUDA 分派",
-      "purpose": "GPU 乘法下限",
+      "unit": "NTT transform length (u32 words)",
+      "line": 925,
+      "location": "普通乘法/GPU 自适应分流",
+      "purpose": "GPU 乘法自动分流的最小 NTT 变换长度 n（2 的幂 u32 字）；n=16384 桶覆盖等长操作数约 39k–79k 位，20k 落 n=8192 回退 CPU",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "measured",
+      "evidence_note": "源码注释：measured 2026-12-30；沿用历史宏名 MYRIAD_CUDA_MIN_LIMBS，但单位不是 limb",
+      "runtime_line": "src/05_tuning.h:188",
+      "accessor": "tuning::cudaMinLimbs()",
+      "call_sites": [
+        "35_mul_fast.h:3760",
+        "86_gpu_adaptive.h:132"
+      ]
     },
     {
       "group": "gpu",
       "macro": "MYRIAD_CUDA_BATCH_MAX",
       "default": 32,
       "unit": "count",
-      "line": 8451,
+      "line": 930,
       "location": "MYRIAD CUDA 批量",
       "purpose": "批量接口分批上限",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:189",
+      "accessor": "tuning::cudaBatchMax()",
+      "call_sites": [
+        "85_gpu_runtime.h:189"
+      ]
     },
     {
       "group": "bigfloat",
       "macro": "MYRIAD_BFDEC_PREC_MAX",
       "default": 200,
       "unit": "decimal-digit",
-      "line": 39297,
-      "location": "BigFloat buildDecCache/ensureDecCache/fastAdd/fastMul",
-      "purpose": "十进制分块快路径 prec 上限；出现于 39297/39316/39351/39392",
+      "line": 939,
+      "location": "BigFloat 十进制分块快路径",
+      "purpose": "快路径 prec 总上限，同时为加/减/乘/除各子 cap 的主开关（子 cap 被 clamp 到该值）",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "evidence_note": "源码注释 Source unknown；05_tuning.h:160-168 读取并把各子 cap 夹紧到总上限",
+      "runtime_line": "src/05_tuning.h:160",
+      "accessor": "tuning::bfdecPrecMax()",
+      "call_sites": [
+        "95_bigtypes.h:1010",
+        "95_bigtypes.h:1029",
+        "95_bigtypes.h:1081",
+        "95_bigtypes.h:1126",
+        "95_bigtypes.h:1138"
+      ]
+    },
+    {
+      "group": "bigfloat",
+      "macro": "MYRIAD_BFDEC_ADD_PREC_MAX",
+      "default": 120,
+      "unit": "decimal-digit",
+      "line": 944,
+      "location": "BigFloat fastAdd（flipB=false）",
+      "purpose": "BigFloat 十进制分块快路径加法 prec 上限",
+      "calibratable": "indirect",
+      "evidence": "measured",
+      "evidence_note": "源码注释：measured crossover 2026-12-30",
+      "runtime_line": "src/05_tuning.h:161",
+      "accessor": "tuning::bfdecAddPrecMax()",
+      "call_sites": [
+        "95_bigtypes.h:1080"
+      ]
+    },
+    {
+      "group": "bigfloat",
+      "macro": "MYRIAD_BFDEC_SUB_PREC_MAX",
+      "default": 180,
+      "unit": "decimal-digit",
+      "line": 949,
+      "location": "BigFloat fastAdd（flipB=true）",
+      "purpose": "BigFloat 十进制分块快路径减法 prec 上限",
+      "calibratable": "indirect",
+      "evidence": "measured",
+      "evidence_note": "源码注释：measured crossover 2026-12-30",
+      "runtime_line": "src/05_tuning.h:163",
+      "accessor": "tuning::bfdecSubPrecMax()",
+      "call_sites": [
+        "95_bigtypes.h:1080"
+      ]
+    },
+    {
+      "group": "bigfloat",
+      "macro": "MYRIAD_BFDEC_MUL_PREC_MAX",
+      "default": 200,
+      "unit": "decimal-digit",
+      "line": 954,
+      "location": "BigFloat fastMul",
+      "purpose": "BigFloat 十进制分块快路径乘法 prec 上限",
+      "calibratable": "indirect",
+      "evidence": "measured",
+      "evidence_note": "源码注释：measured crossover 2026-12-30",
+      "runtime_line": "src/05_tuning.h:165",
+      "accessor": "tuning::bfdecMulPrecMax()",
+      "call_sites": [
+        "95_bigtypes.h:1126"
+      ]
     },
     {
       "group": "bigfloat",
       "macro": "MYRIAD_BFDEC_DIV_PREC_MAX",
-      "default": 120,
+      "default": 40,
       "unit": "decimal-digit",
-      "line": 39404,
+      "line": 959,
       "location": "BigFloat fastDiv",
       "purpose": "十进制分块快路径除法 prec 上限",
       "calibratable": "indirect",
-      "evidence": "unknown"
+      "evidence": "measured",
+      "evidence_note": "源码注释：measured crossover 2026-12-30；当前默认 40（旧盘点 120/48 已过时）",
+      "runtime_line": "src/05_tuning.h:167",
+      "accessor": "tuning::bfdecDivPrecMax()",
+      "call_sites": [
+        "95_bigtypes.h:1138"
+      ]
     },
     {
       "group": "bigfloat",
       "macro": "MYRIAD_BFDEC_EXP_DIFF_MAX",
       "default": 420,
       "unit": "decimal-exponent",
-      "line": 39357,
-      "location": "BigFloat fastAdd",
-      "purpose": "快路径允许的指数差上界",
+      "line": 964,
+      "location": "BigFloat 加减大指数差",
+      "purpose": "加减时指数差超过则回退通用路径（功能/性能门限）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "runtime_line": "src/05_tuning.h:169",
+      "accessor": "tuning::bfdecExpDiffMax()",
+      "call_sites": [
+        "95_bigtypes.h:1087"
+      ]
     },
     {
       "group": "bigfloat",
       "macro": "MYRIAD_BFDEC_DC_MAX",
       "default": 56,
       "unit": "chunk",
-      "line": 38877,
-      "location": "namespace gjbfdec",
+      "line": 969,
+      "location": "BigFloat globals（编译期固定容量常量 gjbfdec::DC_MAX）",
       "purpose": "固定容量 10^8 块数（容量边界，非性能阈值）",
       "calibratable": "no",
-      "evidence": "unknown"
+      "evidence": "unknown",
+      "call_sites": [
+        "95_bigtypes.h:536"
+      ]
+    }
+  ],
+  "profile_aliases": [
+    {
+      "macro": "MYRIAD_PROFILE_AVX512_MIN",
+      "default_alias": "MYRIAD_AVX512_MIN",
+      "resolved_default": 256,
+      "line": 991,
+      "runtime_line": "src/05_tuning.h:173",
+      "purpose": "avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏",
+      "evidence": "conservative",
+      "call_sites": []
+    },
+    {
+      "macro": "MYRIAD_PROFILE_XOR_AVX512_MIN",
+      "default_alias": "MYRIAD_XOR_AVX512_MIN",
+      "resolved_default": 64,
+      "line": 996,
+      "runtime_line": "src/05_tuning.h:179",
+      "purpose": "avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏",
+      "evidence": "conservative",
+      "call_sites": []
+    },
+    {
+      "macro": "MYRIAD_PROFILE_SHIFT_AVX512_MIN",
+      "default_alias": "MYRIAD_SHIFT_AVX512_MIN",
+      "resolved_default": 256,
+      "line": 1001,
+      "runtime_line": "src/05_tuning.h:184",
+      "purpose": "avx512 profile 档位别名；未在真实 AVX512 机实测，沿用对应 legacy AVX512 宏",
+      "evidence": "conservative",
+      "call_sites": []
     }
   ],
   "capacity_limits": [
-    {"macro": "GJ_CAP_DIGITS", "default": 19327352823, "unit": "decimal-digit", "line": 158, "note": "精度容量上限，非切换阈值，本阶段不集中"},
-    {"macro": "GJ_INPUT_CAP", "default": 19327352823, "unit": "decimal-digit", "line": 161, "note": "输入容量上限"},
-    {"macro": "GJ_RESULT_CAP", "default": 19327352823, "unit": "decimal-digit", "line": 164, "note": "结果容量上限"},
-    {"macro": "GJ_HARD_MAX_LIMBS", "default": "0x3fffffff", "unit": "limb", "line": 582, "note": "checkCap 硬上限"},
-    {"macro": "GJ_NTT_CACHE_LIMIT", "default": 16777216, "unit": "limb", "line": 192, "note": "NTT 缓存规模上限"},
-    {"macro": "GJ_MAX_NTT_LOG", "default": 27, "unit": "log2", "line": 1041, "note": "NTT 最大长度对数"},
-    {"macro": "GJ_SPLIT_CHUNK_LIMBS", "default": "(1 << 22)", "unit": "limb", "line": 1670, "note": "分块乘法 chunk 大小"},
-    {"macro": "GJ_CPU_THREADS", "default": 0, "unit": "count", "line": 1054, "note": "线程池线程数上限，0=自动"},
-    {"macro": "kFftBits", "default": 17, "unit": "bits", "line": 19536, "note": "FFT 数字位宽"}
+    {
+      "name": "kFftBits",
+      "default": 17,
+      "source": "src/35_mul_fast.h:2639",
+      "note": "FFT 数字位宽，17-bit 精确性上界；current 源码未保留旧版 GJ_CAP_* 硬容量上限"
+    }
   ],
   "cost_model_coefficients": [
-    {"where": "nttCostUs", "line": 18974, "value": "7.3e-4", "note": "NTT 变换阶段 us/点·log2 系数（i5-12600KF 标定）"},
-    {"where": "nttCostUs", "line": 18975, "value": "0.0075", "note": "CRT 还原阶段 us/need 项系数"},
-    {"where": "nttCostUs", "line": 18981, "value": "0.62", "note": "并行因子中位估计（非 DISABLE_PAR 时）"},
-    {"where": "nttCostUs", "line": 18989, "value": "1.05e-3 / 0.585 / 0.9", "note": "Toom/Kara 对比项系数（平方 ×0.9）"},
-    {"where": "fftWins", "line": 20392, "value": "sqr 表 40/80/290/620/1600/5700 us", "note": "平方 FFT 分档实测表"},
-    {"where": "fftWins", "line": 20398, "value": "general 表 100/180/320/760/2300/5600 us", "note": "通用 FFT 分档实测表"},
-    {"where": "fftWins", "line": 20405, "value": "1.35e-3 / 0.585 / 1.35", "note": "Toom/Kara 对比项系数（不等长 ×1.35）"},
-    {"where": "binMulGcd", "line": 24486, "value": "82/160/330/760/2300 us", "note": "GCD 专用 FFT 分档表"}
+    {
+      "where": "nttCostUs",
+      "source": "src/35_mul_fast.h:2070",
+      "value": "7.3e-4",
+      "note": "NTT 变换阶段 us/点·log2 系数（i5-12600KF 标定）"
+    },
+    {
+      "where": "nttCostUs",
+      "source": "src/35_mul_fast.h:2071",
+      "value": "0.0075",
+      "note": "CRT 还原阶段 us/need 项系数"
+    },
+    {
+      "where": "nttCostUs",
+      "source": "src/35_mul_fast.h:2077",
+      "value": "0.62",
+      "note": "并行因子中位估计（非 DISABLE_PAR 时）"
+    },
+    {
+      "where": "nttWins",
+      "source": "src/35_mul_fast.h:2085",
+      "value": "1.05e-3 / 0.585 / 0.9",
+      "note": "Toom/Kara 对比项系数（平方 ×0.9）"
+    },
+    {
+      "where": "fftWins (square)",
+      "source": "src/35_mul_fast.h:3494-3499",
+      "value": "44/87/290/620/1600/5700 us",
+      "note": "平方 FFT 分档实测表（N<=8192/16384/32768/65536/131072/更大）"
+    },
+    {
+      "where": "fftWins (general)",
+      "source": "src/35_mul_fast.h:3500-3506",
+      "value": "100/180/320/760/2300/5600 us",
+      "note": "通用 FFT 分档实测表"
+    },
+    {
+      "where": "fftWins",
+      "source": "src/35_mul_fast.h:3512",
+      "value": "0.99e-3 / (1.35e-3*1.35)",
+      "note": "平方/通用 Karatsuba 对比项系数"
+    },
+    {
+      "where": "binMulGcd",
+      "source": "src/50_gcd.h:1761",
+      "value": "82/160/330/760/2300 us",
+      "note": "GCD 专用 FFT 分档表（nb>=900 时启用比较）"
+    },
+    {
+      "where": "binMulGcd",
+      "source": "src/50_gcd.h:1767-1772",
+      "value": "2.8e-3 / 0.94",
+      "note": "GCD 乘法代价拟合系数与 FFT 胜出裕量"
+    }
   ],
   "auxiliary_parameters": [
-    {"where": "smallTrialPrimes (GJ_)", "line": 4782, "value": "LIM=2000", "note": "试除小素数筛法上限，派生参数"},
-    {"where": "smallTrialPrimes (BigFloat 段)", "line": 35897, "value": "LIM=5000", "note": "试除小素数筛法上限，派生参数"},
-    {"where": "NextPrime", "line": 4900, "value": "c<2001", "note": "小候选直接 Miller-Rabin 分支"},
-    {"where": "NextPrime", "line": 4905, "value": "B=256", "note": "筛窗口大小"},
-    {"where": "Fac", "line": 5328, "value": "LEAF_LIMBS=128", "note": "阶乘分块叶大小"},
-    {"where": "Comb", "line": 5452, "value": "LEAF_LIMBS=32", "note": "组合数分块叶大小"},
-    {"where": "GJ_NTT", "line": 1849, "value": "BP=4096", "note": "NTT 旋转因子批处理块大小"},
-    {"where": "toom3EqWins", "line": 18182, "value": "150..190", "note": "嵌入式 Toom-3 胜区间（实测注释）"},
-    {"where": "toom3EqWins", "line": 18183, "value": "300..380", "note": "嵌入式 Toom-3 胜区间（实测注释）"},
-    {"where": "binMulGcd", "line": 24478, "value": "nb>=900", "note": "GCD 专用 FFT 门限（内联字面量）"}
+    {
+      "where": "smallTrialPrimes",
+      "source": "src/75_prime.h:10",
+      "value": "LIM=5000",
+      "note": "试除/筛法小素数表上限"
+    },
+    {
+      "where": "hasSmallPrimeFactor",
+      "source": "src/75_prime.h:279-281",
+      "value": "<=2000",
+      "note": "试除只用到 2000，以上素数留给 nextPrime 筛"
+    },
+    {
+      "where": "nextPrime 筛",
+      "source": "src/75_prime.h:442",
+      "value": "B=1024",
+      "note": "候选筛窗口大小"
+    },
+    {
+      "where": "facSmallTable",
+      "source": "src/80_expr.h:886",
+      "value": "lim=4096",
+      "note": "阶乘小表上限"
+    },
+    {
+      "where": "facSwingU / fac",
+      "source": "src/80_expr.h:916",
+      "value": "n<=4000000",
+      "note": "Swing 阶乘快速路径上限"
+    },
+    {
+      "where": "combU 入口",
+      "source": "src/80_expr.h:1237",
+      "value": "n<=1000000",
+      "note": "comb 参数上限"
+    },
+    {
+      "where": "formatBaseRec",
+      "source": "src/92_radix.h:278",
+      "value": "FORMAT_LEAF_LIMBS=20",
+      "note": "任意进制格式化叶阈值（limb）"
+    },
+    {
+      "where": "toom3EqWins",
+      "source": "src/35_mul_fast.h:1276-1290",
+      "value": "150..190 / 300..380 / >=450",
+      "note": "嵌入式 Toom-3 胜区间（实测注释，配合 MYRIAD_TOOM_MUL_THRESH）"
+    },
+    {
+      "where": "binMulGcd",
+      "source": "src/50_gcd.h:1753",
+      "value": "nb>=900",
+      "note": "GCD 专用 FFT 门限（内联字面量）"
+    },
+    {
+      "where": "kFftBits",
+      "source": "src/35_mul_fast.h:2639",
+      "value": "17",
+      "note": "FFT 数字位宽（正确性边界）"
+    }
   ]
 }

@@ -1,0 +1,66 @@
+Myriad test_24h START seed=0x0000000012345678 duration_s=6.000 progress_s=2.000 max_iters=0 boundary_target=0.350 threshold_target=0.150 strict_ratios=1
+EXT_BACKENDS_SKIP=not_requested (use --ext-backends opencl,hip,sycl,metal,isa,jit)
+DIRECTED begin
+DIRECTED done checks=1467 fail=0 elapsed_s=1.532
+CUDA_BEGIN opt_in=1 compiled=MYRIAD_ENABLE_CUDA=1
+CUDA_INFO=NVIDIA CUDA [cuda, verified]
+CUDA_RESULT=PASS checks=44 fail=0 kernel_ops=122
+PARALLEL_BEGIN threads=16 max_threads=16 par_min=200 kpar_min=112 backend=avx2 arch=x86_64
+PARALLEL_RESULT=PASS checks=1 fail=0
+BACKENDS_BEGIN count=6 list=auto,scalar,sse2,avx1,avx2,avx512
+BACKEND_BEGIN requested=auto actual=avx2 expected=avx2 env_req=auto arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=auto rc=0
+BACKEND_BEGIN requested=scalar actual=scalar expected=scalar env_req=scalar arch=x86_64 caps=0x0 sse2=0 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=scalar checks=157 fail=0
+BACKEND_CHILD backend=scalar rc=0
+BACKEND_BEGIN requested=sse2 actual=sse2 expected=sse2 env_req=sse2 arch=x86_64 caps=0x10 sse2=1 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=sse2 checks=157 fail=0
+BACKEND_CHILD backend=sse2 rc=0
+BACKEND_BEGIN requested=avx1 actual=avx1 expected=avx1 env_req=avx1 arch=x86_64 caps=0x11 sse2=1 avx1=1 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx1 checks=157 fail=0
+BACKEND_CHILD backend=avx1 rc=0
+BACKEND_BEGIN requested=avx2 actual=avx2 expected=avx2 env_req=avx2 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx2 rc=0
+BACKEND_BEGIN requested=avx512 actual=avx2 expected=avx2 env_req=avx512 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx512 rc=0
+PROGRESS iter=1 elapsed_s=2.432 checks=1521 fail=0 boundary=1 threshold=0 random=0 ext_ops=137 ext_fb=11
+PROGRESS iter=159 elapsed_s=4.445 checks=3946 fail=0 boundary=56 threshold=24 random=79 ext_ops=493 ext_fb=71
+============================================================
+RESULT=PASS
+checks=6135
+fail=0
+seed=0x0000000012345678
+iterations=300
+elapsed_s=6.255
+requested_s=6.000
+boundary_iters=105
+threshold_iters=45
+random_iters=150
+boundary_ratio=0.350000
+boundary_target=0.350000
+threshold_ratio=0.150000
+threshold_target=0.150000
+ext_ops=808
+ext_fallbacks=123
+cuda_checks=382
+cuda_fail=0
+cuda_kernel_ops=346
+cuda_warp_tail_ops=87
+cuda_shared_boundary_ops=41
+cuda_capacity_boundaries=80
+cuda_batch_boundaries=5
+cuda_batch_ops=43
+cuda_fastpath_switches=43
+cuda_minlimb_boundaries=42
+cuda_selector_fallbacks=45
+parallel_checks=301
+parallel_fail=0
+backend_checks=6
+backend_fail=0
+ext_backend_checks=0
+ext_backend_fail=0
+ext_backend_ops=0
+============================================================

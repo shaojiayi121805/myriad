@@ -215,11 +215,11 @@ if (myriad::Gpu::Available()) {
 - `bool Enabled()`、`void Enable()`、`void Disable()`、`void SetEnabled(bool)`、`void ResetState()`、`void Release()`；
 - `std::string Info()`：设备信息，无 GPU 时返回 `"GPU: none"`；
 - `bool Mul(const BigInt&, const BigInt&, BigInt&)` / `BigInt Mul(const BigInt&, const BigInt&)`：单次 GPU 乘法，失败回退 CPU；
-- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，返回成功个数（空输入返回 -1），失败项由 CPU 兜底；
+- `int MulBatch(const std::vector<BigInt>& A, const std::vector<BigInt>& B, std::vector<BigInt>& out, int maxJobs = 0)`：按变换长度分组批量乘法，逐任务经 `SelectPlan` 判定（低于阈值/零操作数走 CPU，其余项走 GPU），整批复用一套 GPU 上下文，返回成功个数（空输入返回 -1），失败项由 CPU 兜底；
 - 设备能力与后端查询（`MYRIAD_ENABLE_CUDA=0` 时也声明，只返回 NONE 占位）：
   - `struct GpuCaps`：`vendor`、`name`、`ccMajor/ccMinor`、`smCount`、`warpSize`、`integrated`、`totalGlobalMemMB`、`sharedMemPerBlock`、`sharedMemPerBlockOptin`、`coopLaunch`、`maxThreadsPerSM`、`maxNttLog`、`fastPathOk`、`usable`、`note`；
   - `std::vector<GpuCaps> Backends()`、`bool Probe()`、`GpuCaps ActiveCaps()`；
-  - `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb)`：纯函数选择器（不链接 CUDA、可离线单测），按 `usable` → 厂商（仅 `GpuVendor::VendorNvidiaCuda` 可用）→ 规模下限（`tuning::cudaMinLimbs()`）→ `maxNttLog` 容量 → `fastPathOk` 逐级判定，否则返回回退 CPU 及原因；
+  - `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb)`：纯函数选择器（不链接 CUDA、可离线单测），按零操作数/size_t 溢出保护 → `usable` → 厂商（仅 `GpuVendor::VendorNvidiaCuda` 可用）→ 规模下限（`tuning::cudaMinLimbs()`）→ `maxNttLog` 容量 → `fastPathOk` 逐级判定，否则返回回退 CPU 及原因；
   - `namespace GpuVendor`：`VendorNone`、`VendorNvidiaCuda`、`VendorAmdRocm`、`VendorIntel`、`VendorApple`、`VendorOther`。**除 NVIDIA CUDA 外均为枚举占位：未实现、未验证，探测返回不可用，选择器一律回退 CPU**。
 
 底层 C ABI（声明在头文件的 `extern "C"` 区，由 `myriad_cuda.cu` 导出）：`myriad_cuda_probe`、`myriad_cuda_info`、`myriad_cuda_caps`（算力、SM 数、warpSize、显存、共享内存、协作启动、`maxNttLog`、`fastPathOk`、`usable`）、`myriad_cuda_set_enabled`、`myriad_cuda_enabled`、`myriad_cuda_last_error`、`myriad_cuda_release`、`myriad_cuda_release_all`、`myriad_cuda_env_info`、`myriad_cuda_pool_info`、`myriad_cuda_mul`、`myriad_cuda_mul_direct`、`myriad_cuda_batch_mul`，以及全局开关 `myriad_cuda_g_enabled`。
@@ -229,10 +229,27 @@ CUDA 相关编译宏：
 | 宏 | 默认 | 含义 |
 |---|---:|---|
 | `MYRIAD_ENABLE_CUDA` | `0` | 置 1 才把 `Gpu` 接口与 `myriad_cuda_*` 声明编译进头文件 |
-| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（按头文件注释，单位 u32 字） |
+| `MYRIAD_CUDA_MIN_LIMBS` | `16384` | 普通乘法自动分流 GPU 的最小 NTT 变换长度（单位 u32 字；`n=16384` 桶覆盖等长操作数约 39k–79k 位，20k 落入 `n=8192` 桶回退 CPU） |
 | `MYRIAD_CUDA_BATCH_MAX` | `32` | 批量接口每批默认上限（实现另外截断到 64） |
 
 GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能与限制见 [BENCHMARKS.md](BENCHMARKS.md)。
+
+### 4.1 多厂商 GPU 扩展后端（opt-in，全部 `verified=0`）
+
+除既有 CUDA 外，分支新增 `extensions/` 下的 vendor-neutral 扩展后端，共享统一 C ABI（`extensions/common/myriad_gpu_backend.h`，`MYRIAD_GPU_ABI_VERSION=1`），由 `src/87_gpu_multivendor.h` 并入单头：
+
+| 后端 | 源文件 | 编译宏（默认 0） | `caps` 关键值 | 验证状态 |
+|---|---|---|---:|---|
+| OpenCL | `extensions/opencl/myriad_opencl.cpp` | `MYRIAD_ENABLE_OPENCL` | `api=2, vendor` 按设备名（NVIDIA=1/AMD=6/Intel=3/OTHER=5）, `maxNttLog=21`, `verified=0` | PoCL CPU 逻辑验证 `checks=20 fail=0 fallback=7`；真实 GPU 未实跑 |
+| HIP/ROCm | `extensions/hip/myriad_hip.hip` | `MYRIAD_ENABLE_HIP` | `api=3, vendor=2, verified=0, usable=0, fastPathOk=0, coopLaunch=0` | 仅静态检查 + 主机桩语法检查（无 hipcc / 无 AMD GPU） |
+| SYCL/oneAPI | `extensions/sycl/myriad_sycl.cpp` | `MYRIAD_ENABLE_SYCL` | `api=4, vendor=Intel→7 否则 5, verified=0, maxNttLog=21` | 仅静态自检（未编译 / 无 Intel GPU） |
+| Metal | `extensions/metal/myriad_metal.mm` + `myriad_metal_kernel.metal` | `MYRIAD_ENABLE_METAL` | `api=5, vendor=4(APPLE), verified=0` | 仅静态自检（无 Xcode / Metal） |
+
+- 每后端导出 6 个 `extern "C"` 符号：`myriad_<be>_caps`、`set_enabled`、`enabled`、`mul`、`batch_mul`、`release`。**任何负返回 = 回退 CPU / 下一后端**；批量路径单项失败写 `outLens[i] = -1`。
+- `Gpu::Backends()` / `Probe()` / `ActiveCaps()` 依次追加 CUDA → OpenCL → HIP → SYCL → Metal（仅追加已用对应宏编译的后端）。
+- 选择器 `GpuPlan SelectPlan(const GpuCaps&, size_t na, size_t nb, bool allowUnverified = false)`：非 CUDA 后端要求 `backendImplemented && backendApi != ApiNone && verified`，否则返回 `reason = "backend not hardware-verified (set MYRIAD_GPU_ALLOW_UNVERIFIED=1 to opt in)"` 并回退 CPU；`gpuAllowUnverified()` 读取环境变量 `MYRIAD_GPU_ALLOW_UNVERIFIED`（`"1"` 为真，只读一次）。**仅 CUDA 分支置 `verified=1`。**
+- `GpuVendor` 新增 `VendorAmdOpencl = 6`、`VendorIntelSycl = 7`；`GpuApi` 枚举 `ApiNone / ApiCuda / ApiOpencl / ApiHip / ApiSycl / ApiMetal`；`GpuCaps` 追加 `backendApi / verified / backendImplemented / maxWorkgroupSize / computeUnits`。
+- 详细构建、验证日志与回退标注见 [extensions/README.md](../extensions/README.md)。
 
 ## 5. 编译宏与运行期开关
 
@@ -243,6 +260,9 @@ GPU 后端只做乘法/平方，不覆盖除法、GCD、进制转换等；性能
 | `GJ_DISABLE_WIN_ASM` | 未定义 | 在 Windows x86-64 上禁用 GNU 内联汇编加速路径，回退 C++ 实现 |
 | `GJ_ENABLE_EXTENDED` | `1` | 控制扩展接口（如 `egcd` / `modInverse` / 素性测试等）是否参与编译；关闭裁剪可减小体积，未做本次全覆盖测试 |
 | `MYRIAD_ENABLE_CUDA` | `0` | 是否编译 CUDA 接口（还需链接 `myriad_cuda.cu`） |
+| `MYRIAD_ENABLE_OPENCL` / `MYRIAD_ENABLE_HIP` / `MYRIAD_ENABLE_SYCL` / `MYRIAD_ENABLE_METAL` | `0` | 是否把对应扩展 GPU 后端的 C ABI 声明与探测编入（还需链接 `extensions/<be>/` 源文件）；均为未真机验证（`verified=0`） |
+| `MYRIAD_GPU_ALLOW_UNVERIFIED` | 未设置 | 置 `1` 才允许 `Gpu::SelectPlan` 选中 `verified=0` 的扩展后端；默认一律回退 CPU |
+| `MYRIAD_24H_ENABLE_ISA_JIT` | `0` | 24H 测试编译时置 1 才可 `--ext-backends isa,jit`（include `extensions/isa_jit/isa/gj_isa.h`） |
 | `MYRIAD_FORCE_BACKEND` | `auto` | x86-64 强制后端：`scalar` / `sse2` / `avx1` / `avx2` / `avx512`；不支持的目标安全回退到实际最高可用后端；旧名 `GJ_FORCE_BACKEND` 兼容 |
 | `MYRIAD_THREADS` | 硬件并发数 | 参与运算的线程数上限（`<=0` 或未设置取硬件并发，超过硬件并发被截断） |
 | `MYRIAD_MAX_THREADS` | `min(硬件并发, 64)` | 线程池线程数上限（1–256）；旧代码硬编码 16 的限制已移除 |

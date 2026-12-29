@@ -59,6 +59,14 @@ public:
     void run(int total, const std::function<void(int, int)> &f) {
         if (total <= 1 || inPoolFlag() || ws.empty()) { f(0, 1); return; }
         std::lock_guard<std::mutex> runLk(runMu);
+        // The calling thread executes shard 0 too. Mark it in-pool as well so a
+        // nested parallelFor() inside f() runs inline instead of re-locking runMu
+        // (workerLoop() already marks worker threads in-pool).
+        struct PoolFlagGuard {
+            bool prev;
+            explicit PoolFlagGuard(bool p) : prev(p) { inPoolFlag() = true; }
+            ~PoolFlagGuard() { inPoolFlag() = prev; }
+        } flagGuard(inPoolFlag());
         int maxw = (int)ws.size() + 1;
         int waves = (total + maxw - 1) / maxw;
                 int n = (total + waves - 1) / waves; // spread tasks per wave to avoid excessive contention

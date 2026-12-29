@@ -1,0 +1,35 @@
+SYCL/Metal extension backend static self-check
+time: 2026-12-29T00:49:37.624972+08:00
+NOTE: this script does NOT compile sources and does NOT run any GPU code.
+
+=== backend: sycl ===
+[ascii] myriad_sycl.cpp: PASS (non-ascii bytes: 0)
+[brackets] myriad_sycl.cpp: PASS (balanced)
+[blacklist] myriad_sycl.cpp: PASS 
+[abi] myriad_sycl_batch_mul: params=12 expected=12 PASS
+[abi] myriad_sycl_caps: params=1 expected=1 PASS
+[abi] myriad_sycl_enabled: params=0 expected=0 PASS
+[abi] myriad_sycl_mul: params=7 expected=7 PASS
+[abi] myriad_sycl_release: params=0 expected=0 PASS
+[abi] myriad_sycl_set_enabled: params=1 expected=1 PASS
+[verified] sycl: reports verified=0 PASS
+
+=== backend: metal ===
+[ascii] myriad_metal.mm: PASS (non-ascii bytes: 0)
+[brackets] myriad_metal.mm: PASS (balanced)
+[blacklist] myriad_metal.mm: PASS 
+[abi] myriad_metal_batch_mul: params=12 expected=12 PASS
+[abi] myriad_metal_caps: params=1 expected=1 PASS
+[abi] myriad_metal_enabled: params=0 expected=0 PASS
+[abi] myriad_metal_mul: params=7 expected=7 PASS
+[abi] myriad_metal_release: params=0 expected=0 PASS
+[abi] myriad_metal_set_enabled: params=1 expected=1 PASS
+[verified] metal: reports verified=0 PASS
+[ascii] myriad_metal_kernel.metal: PASS (non-ascii bytes: 0)
+[brackets] myriad_metal_kernel.metal: PASS (balanced)
+[blacklist] myriad_metal_kernel.metal: PASS 
+[metal-kernels] defined: ['myriad_metal_load', 'myriad_metal_point', 'myriad_metal_scale', 'myriad_metal_stage']
+[metal-kernels] referenced: ['myriad_metal_load', 'myriad_metal_point', 'myriad_metal_scale', 'myriad_metal_stage']
+[metal-kernels] names match PASS
+
+RESULT: ALL CHECKS PASSED

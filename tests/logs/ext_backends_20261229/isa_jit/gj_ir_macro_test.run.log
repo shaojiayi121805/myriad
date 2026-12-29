@@ -1,0 +1,4 @@
+EXIT_CODE=0
+----- stdout -----
+GJ_IR_V03_MACRO OK fails=0 schoolMaxBits=64
+----- stderr -----

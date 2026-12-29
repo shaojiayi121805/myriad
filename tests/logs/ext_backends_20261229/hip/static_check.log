@@ -1,0 +1,33 @@
+HIP backend static check - myriad_hip.hip
+source: D:\dsh-data\项目\大数库内核与通用化\回复\GitHub发布_20261227\worktrees\ext-backends\extensions\hip\myriad_hip.hip
+lines: 1770, bytes: 69287
+
+[PASS] pure ASCII source - 0 non-ascii chars
+[PASS] ABI symbol defined: myriad_hip_caps
+[PASS] ABI symbol defined: myriad_hip_set_enabled
+[PASS] ABI symbol defined: myriad_hip_enabled
+[PASS] ABI symbol defined: myriad_hip_mul
+[PASS] ABI symbol defined: myriad_hip_batch_mul
+[PASS] ABI symbol defined: myriad_hip_release
+[PASS] signature: caps(MyriadGpuCapsC*)
+[PASS] signature: set_enabled(int)
+[PASS] signature: enabled(void)
+[PASS] signature: mul(...)
+[PASS] signature: batch_mul(...)
+[PASS] signature: release(void)
+[PASS] no CUDA runtime API/symbol residual - residual: []
+[PASS] braces balanced - 267 vs 267
+[PASS] parens balanced - 1331 vs 1331
+[PASS] every launched kernel has a definition - missing: set()
+[PASS] caps abiVersion = ABI_VERSION
+[PASS] caps api = MYRIAD_GPU_API_HIP
+[PASS] caps vendor = MYRIAD_GPU_VENDOR_AMD_ROCM
+[PASS] caps verified = 0
+[PASS] caps usable = 0 (conservative)
+[PASS] caps fastPathOk = 0 (conservative)
+[PASS] caps coopLaunch = 0
+[PASS] HIP runtime API referenced - 14/14 present
+[PASS] legacy CUDA-only exports removed - leftover: []
+[PASS] extern "C" block present
+
+RESULT: ALL PASS

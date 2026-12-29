@@ -1,0 +1,6 @@
+Windows compile check (test program; product exe NOT executed, no OpenCL kernel enqueued on local GPU).
+Toolchain: g++ (MinGW-W64 x86_64-ucrt-posix-seh) 16.2.0
+Command:
+  g++ -O2 -std=c++11 -I <worktree> tests\test_opencl_backend.cpp extensions\opencl\myriad_opencl.cpp -o C:\dsh-work\ext-opencl\test_opencl.exe
+Stdout/stderr: (empty, 0 warnings/errors)
+Exit code: 0

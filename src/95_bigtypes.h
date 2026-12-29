@@ -44,8 +44,76 @@ inline long long negExp(long long a) {
     if (a <= -EXP_LIMIT) throw std::overflow_error("MYRIAD: exponent overflow");
     return -a;
 }
+inline const BigInt &pow10LargeRef(long long k) {
+    // Cache large decimal powers per thread: BigFloat normalization calls
+    // digitCount() repeatedly for the same precision, and rebuilding 10^k with
+    // Pow() dominates add/sub latency at thousands of decimal digits.
+    // Keep a tiny bounded cache so large precisions cannot grow memory without bound.
+    const size_t kMaxCache = 6;
+#if defined(_WIN32)
+    static GjTlsSlot<std::vector<std::pair<long long, BigInt> > > slot;
+    std::vector<std::pair<long long, BigInt> > &cache = slot.get();
+#else
+    static thread_local std::vector<std::pair<long long, BigInt> > cache;
+#endif
+    for (size_t i = 0; i < cache.size(); i++)
+        if (cache[i].first == k) return cache[i].second;
+    if (cache.size() >= kMaxCache) cache.erase(cache.begin());
+    cache.push_back(std::make_pair(k, Pow(BigInt(10), BigInt(k))));
+    return cache.back().second;
+}
 inline BigInt pow10Large(long long k) {
-    return Pow(BigInt(10), BigInt(k));
+    return pow10LargeRef(k);
+}
+        inline const BigInt &pow10Ref(long long k);
+        // Split 10^k = 5^k * 2^k for large rounding divisions: dividing by 5^k (about 30% fewer
+        // limbs than 10^k) after shifting off k low bits yields the same quotient, and rounding
+        // is decided from the remainder against floor(5^k/2) plus the low bits.
+struct Pow5Split {
+    long long k;
+    BigInt p5;
+    BigInt half;
+};
+inline const Pow5Split &pow5SplitRef(long long k) {
+    const size_t kMaxCache = 6;
+#if defined(_WIN32)
+    static GjTlsSlot<std::vector<Pow5Split> > slot;
+    std::vector<Pow5Split> &cache = slot.get();
+#else
+    static thread_local std::vector<Pow5Split> cache;
+#endif
+    for (size_t i = 0; i < cache.size(); i++)
+        if (cache[i].k == k) return cache[i];
+    if (cache.size() >= kMaxCache) cache.erase(cache.begin());
+    const BigInt &p10 = (k <= 2048) ? pow10Ref(k) : pow10LargeRef(k);
+    Pow5Split e;
+    e.k = k;
+    e.p5 = p10;
+    e.p5.shrBitsInPlace((size_t)k);
+    e.half = e.p5;
+    e.half.shrBitsInPlace(1);
+    cache.push_back(std::move(e));
+    return cache.back();
+}
+inline bool bigintBitAt(const BigInt &x, long long bit) {
+    if (bit < 0) return false;
+    size_t li = (size_t)((unsigned long long)bit >> 6);
+    unsigned off = (unsigned)((unsigned long long)bit & 63ULL);
+    if (li >= x.d.size()) return false;
+    return ((x.d[li] >> off) & 1ULL) != 0;
+}
+inline bool bigintLowerBitsZero(const BigInt &x, long long nbits) {
+    if (nbits <= 0) return true;
+    size_t limbs = (size_t)((unsigned long long)nbits >> 6);
+    unsigned off = (unsigned)((unsigned long long)nbits & 63ULL);
+    size_t lim = limbs < x.d.size() ? limbs : x.d.size();
+    for (size_t i = 0; i < lim; i++)
+        if (x.d[i] != 0) return false;
+    if (off && limbs < x.d.size()) {
+        uint64_t mask = (1ULL << off) - 1ULL;
+        if (x.d[limbs] & mask) return false;
+    }
+    return true;
 }
 inline const BigInt &pow10Ref(long long k) {
 #if defined(_WIN32)
@@ -86,9 +154,8 @@ inline size_t digitCount(const BigInt &x) {
             if (d > 1 && cmpMagnitudePos(x, pow10Ref((long long)(d - 1))) < 0) { d--; continue; }
             return d;
         }
-        BigInt a = x.isNeg() ? negate(x) : x;
-        if (cmp(a, pow10Large((long long)d)) >= 0) { d++; continue; }
-        if (d > 1 && cmp(a, pow10Large((long long)(d - 1))) < 0) { d--; continue; }
+        if (cmpMagnitudePos(x, pow10LargeRef((long long)d)) >= 0) { d++; continue; }
+        if (d > 1 && cmpMagnitudePos(x, pow10LargeRef((long long)(d - 1))) < 0) { d--; continue; }
         return d;
     }
 }
@@ -163,28 +230,140 @@ inline void parseDecimalText(const std::string &in, bool &neg, std::string &digi
 
 inline unsigned decimalMod10(const BigInt &x) {
     if (x.isZero()) return 0;
-    unsigned r = 0;
-    for (size_t i = x.d.size(); i-- > 0;)
-        r = (unsigned)(((unsigned long long)r * 6ULL + (unsigned long long)(x.d[i] % 10ULL)) % 10ULL);
-    return r;
+    // modSmall uses the cached reciprocal/Montgomery small-mod path; avoids one 64-bit
+    // remainder per limb (previously two %10 operations per limb).
+    return (unsigned)modSmall(x, 10);
 }
+
+// Divide the magnitude of q in place by D, returning the remainder.
+// Even divisors are split into 2^t * odd: one right-shift pass plus the Montgomery-style
+// single-limb odd divisor pass (myriad_divrem1_odd), avoiding 128/64 constant-division
+// library calls per limb and avoiding quotient/remainder allocations.
+inline void divSmallAbsInPlace(BigInt &q, uint64_t D, uint64_t &rem) {
+    size_t n = q.d.size();
+    if (n == 0) { rem = 0; return; }
+    if (D == 1) { rem = 0; return; }
+    unsigned t = (unsigned)__builtin_ctzll(D);
+    uint64_t mo = D >> t;
+    if (t == 0) {
+        myriad_divrem1_odd(q.d.data(), q.d.data(), n, D, rem);
+        q.norm();
+        return;
+    }
+    uint64_t mask = (1ULL << t) - 1ULL;
+    uint64_t low = q.d[0] & mask;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t v = q.d[i] >> t;
+        if (i + 1 < n) v |= q.d[i + 1] << (64 - t);
+        q.d[i] = v;
+    }
+    while (n > 0 && q.d[n - 1] == 0) n--;
+    q.d.resize(n);
+    if (n == 0) { q.neg = false; rem = low; return; }
+    if (mo == 1) { rem = low; q.norm(); return; }
+    uint64_t r = 0;
+    myriad_divrem1_odd(q.d.data(), q.d.data(), n, mo, r);
+    q.norm();
+    rem = (r << t) | low;
+}
+template<uint64_t D>
+inline uint64_t divSmallAbsConst(BigInt &q) {
+    uint64_t rem = 0;
+    divSmallAbsInPlace(q, D, rem);
+    return rem;
+}
+
+inline uint64_t pow10U64Small(int k) {
+    static const uint64_t t[19] = {
+        1ULL,
+        10ULL,
+        100ULL,
+        1000ULL,
+        10000ULL,
+        100000ULL,
+        1000000ULL,
+        10000000ULL,
+        100000000ULL,
+        1000000000ULL,
+        10000000000ULL,
+        100000000000ULL,
+        1000000000000ULL,
+        10000000000000ULL,
+        100000000000000ULL,
+        1000000000000000ULL,
+        10000000000000000ULL,
+        100000000000000000ULL,
+        1000000000000000000ULL
+    };
+    return t[k];
+}
+
+inline uint64_t divPow10SmallInPlace(BigInt &q, int k) {
+    switch (k) {
+        case 1:  return divSmallAbsConst<10ULL>(q);
+        case 2:  return divSmallAbsConst<100ULL>(q);
+        case 3:  return divSmallAbsConst<1000ULL>(q);
+        case 4:  return divSmallAbsConst<10000ULL>(q);
+        case 5:  return divSmallAbsConst<100000ULL>(q);
+        case 6:  return divSmallAbsConst<1000000ULL>(q);
+        case 7:  return divSmallAbsConst<10000000ULL>(q);
+        case 8:  return divSmallAbsConst<100000000ULL>(q);
+        case 9:  return divSmallAbsConst<1000000000ULL>(q);
+        case 10: return divSmallAbsConst<10000000000ULL>(q);
+        case 11: return divSmallAbsConst<100000000000ULL>(q);
+        case 12: return divSmallAbsConst<1000000000000ULL>(q);
+        case 13: return divSmallAbsConst<10000000000000ULL>(q);
+        case 14: return divSmallAbsConst<100000000000000ULL>(q);
+        case 15: return divSmallAbsConst<1000000000000000ULL>(q);
+        case 16: return divSmallAbsConst<10000000000000000ULL>(q);
+        case 17: return divSmallAbsConst<100000000000000000ULL>(q);
+        case 18: return divSmallAbsConst<1000000000000000000ULL>(q);
+        default: return 0;
+    }
+}
+
 inline void stripTrailingZeros(BigInt &m, long long &e) {
     if (m.isZero()) { e = 0; return; }
-    if (decimalMod10(m) != 0) return;
-    bool ng = m.isNeg();
-    BigInt a = absVal(m);
-    BigInt ten(10);
-    long long z = 0;
-    while (!a.isZero()) {
-        BigInt q, r;
-        divmod(a, ten, q, r);
-        if (!r.isZero()) break;
-        a = q;
-        z++;
+    if (modSmall(m, 10) != 0) return;
+    long long d = (long long)digitCount(m);
+        // Exact power of ten (e.g. 999...9 + 1 or 10^p): avoid all per-digit divisions.
+    if (d >= 2) {
+        const BigInt &p10 = (d - 1 <= 2048)
+            ? pow10Ref(d - 1)
+            : pow10LargeRef(d - 1);
+        if (cmpMagnitudePos(m, p10) == 0) {
+            long long ne = checkedExp(e, d - 1);
+            m.d.assign(1, 1);
+            e = ne;
+            return;
+        }
     }
-    if (!z) return;
-    e = checkedExp(e, z);
-    m = ng ? negate(a) : a;
+        // Near the exponent limit, keep a backup so a checkedExp overflow leaves m untouched.
+    bool nearLimit = (e > EXP_LIMIT - d);
+    BigInt backup;
+    if (nearLimit) backup = m;
+    size_t z = 0;
+        // Strip 18 decimal zeros per pass across limbs in place (10^18 < 2^60, so modSmall uses
+        // its cached fast path); avoids allocating a quotient/remainder BigInt per stripped zero.
+    static const uint64_t CHUNK = 1000000000000000000ULL;
+    while (modSmall(m, CHUNK) == 0) {
+        divSmallAbsConst<CHUNK>(m);
+        z += 18;
+        if (m.isZero()) break;
+    }
+    while (modSmall(m, 10) == 0) {
+        divSmallAbsConst<10ULL>(m);
+        z++;
+        if (m.isZero()) break;
+    }
+    if (z) {
+        try {
+            e = checkedExp(e, (long long)z);
+        } catch (...) {
+            if (nearLimit) m = std::move(backup);
+            throw;
+        }
+    }
 }
 
 // Round m * 10^e to p significant decimal digits.
@@ -192,23 +371,60 @@ inline void stripTrailingZeros(BigInt &m, long long &e) {
 inline void roundSig(BigInt &m, long long &e, int p, bool tieDown) {
     if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
     if (m.isZero()) { e = 0; return; }
-    bool ng = m.isNeg();
-    BigInt a = absVal(m);
-    long long d = (long long)digitCount(a);
+    long long d = (long long)digitCount(m);
     if (d > (long long)p) {
         long long drop = d - (long long)p;
-        BigInt p10 = pow10(drop);
-        BigInt q, r;
-        divmod(a, p10, q, r);
-        BigInt twice = add(r, r);
-        int c = cmp(twice, p10);
-        if (c > 0 || (c == 0 && !tieDown)) q.addSmallInPlace(1);
-        e = checkedExp(e, drop);
-        a = std::move(q);
+        if (drop <= 18) {
+                // Small drops (especially drop=1 on add/sub carry) divide in place by a constant
+                // 10^drop; avoids full BigInt divmod plus temporary quotient/remainder allocations.
+            long long ne = checkedExp(e, drop);
+            uint64_t rem = divPow10SmallInPlace(m, (int)drop);
+            uint64_t half = pow10U64Small((int)drop) / 2ULL;
+            if (rem > half || (rem == half && !tieDown)) m.addSmallInPlace(1);
+            e = ne;
+        } else if (drop >= 64) {
+                // Large decimal drop: divide by 10^drop = 2^drop * 5^drop. The shifted numerator
+                // (a >> drop bits) divided by 5^drop has the same quotient while the divisor is
+                // ~31% smaller. Rounding is decided from r5 vs floor(5^drop/2) and the low bits.
+            long long ne = checkedExp(e, drop);
+            bool ng = m.isNeg();
+            bool cbit = bigintBitAt(m, drop - 1);
+            BigInt aH = absVal(m);
+            aH.shrBitsInPlace((size_t)drop);
+            const Pow5Split &sp = pow5SplitRef(drop);
+            BigInt q, r5;
+            divmod(aH, sp.p5, q, r5);
+            int c = cmp(r5, sp.half);
+            bool up = false;
+            if (c > 0) up = true;
+            else if (c == 0 && cbit) {
+                if (tieDown) {
+                    bool exactTie = bigintLowerBitsZero(m, drop - 1);
+                    up = !exactTie;
+                } else {
+                    up = true;
+                }
+            }
+            if (up) q.addSmallInPlace(1);
+            if (ng && !q.isZero()) q.neg = true;
+            m = std::move(q);
+            e = ne;
+        } else {
+            bool ng = m.isNeg();
+            BigInt a = absVal(m);
+            BigInt p10 = pow10(drop);
+            BigInt q, r;
+            divmod(a, p10, q, r);
+            BigInt twice = add(r, r);
+            int c = cmp(twice, p10);
+            long long ne = checkedExp(e, drop);
+            if (c > 0 || (c == 0 && !tieDown)) q.addSmallInPlace(1);
+            if (ng && !q.isZero()) q.neg = true;
+            m = std::move(q);
+            e = ne;
+        }
     }
-    stripTrailingZeros(a, e);
-    if (ng) a = negate(a);
-    m = std::move(a);
+    stripTrailingZeros(m, e);
 }
 
 // Signed integer division returning quotient rounded to p significant digits (half away from zero),
@@ -245,17 +461,6 @@ inline BigInt divSigToPrec(const BigInt &ma, const BigInt &mb, int p, long long 
     return q;
 }
 
-template<uint64_t D>
-inline uint64_t divSmallAbsConst(BigInt &q) {
-    uint64_t rem = 0;
-    for (size_t i = q.d.size(); i-- > 0;) {
-        unsigned __int128 cur = ((unsigned __int128)rem << 64) | q.d[i];
-        q.d[i] = (uint64_t)(cur / D);
-        rem = (uint64_t)(cur % D);
-    }
-    q.norm();
-    return rem;
-}
 inline void addAbsInPlace(BigInt &t, const BigInt &r) {
     size_t rn = r.d.size();
     if (!rn) return;
@@ -270,45 +475,50 @@ inline void addAbsInPlace(BigInt &t, const BigInt &r) {
     }
     if (carry) t.d.push_back(carry);
 }
-// BigFloat-specific: when |ma| and |mb| both have <= p significant digits, trial quotient q has
-// p+2 or p+3 digits (shift = p+2+db-da); rounding only handles 1..3 digits, dividing by small
-// integers 10/100/1000, avoiding full BigInt division in generic divmod(q, 10^drop).
+// BigFloat-specific: when |ma| and |mb| both have <= p significant digits, use one decimal
+// guard digit: shift = p+1+db-da, Q = floor(A*10^shift/B) has p+1 or p+2 digits. For
+// x=(A/B)*10^shift, rounding to p significant digits (half away from zero) depends only on
+// the dropped low digits of Q: drop=1 compares Q%10 with 5, drop=2 compares Q%100 with 50
+// (when the dropped part is exactly half, x>=Q and half-away still rounds up). Therefore the
+// exact remainder is unnecessary and quotient-only approximate division (preinverse BZ path)
+// can be used when its guard limb is safe; otherwise fall back to exact divmod.
 inline BigInt divSigToPrecBF(const BigInt &ma, const BigInt &mb, int p, long long &expAdj) {
+    if (mb.isZero()) throw std::runtime_error("MYRIAD: division by zero");
+    if (p < 1) throw std::invalid_argument("MYRIAD: precision must be >= 1");
+    if (ma.isZero()) { expAdj = 0; return BigInt(); }
     bool ng = (ma.isNeg() != mb.isNeg());
     BigInt A = absVal(ma), B = absVal(mb);
     long long da = (long long)digitCount(A), db = (long long)digitCount(B);
-    long long shift = (long long)p + 2 + db - da;
-    if (shift < 0) shift = 0;
+    if (da > (long long)p || db > (long long)p) return divSigToPrec(ma, mb, p, expAdj);
+    long long shift = (long long)p + 1 + db - da;
     if (shift > POW10_LIMIT) throw std::overflow_error("MYRIAD: precision too large");
     BigInt N = shift ? mul(A, pow10(shift)) : A;
-    BigInt q, r;
-    divmod(N, B, q, r);
+    BigInt q;
+    bool approx = false;
+    if (B.d.size() > 48 && N.d.size() >= B.d.size() && N.d.size() <= 2 * B.d.size()) {
+        GjVec qv;
+        if (gjdiv::divVecApprox(N.d, B.d, qv)) {
+            q.d.swap(qv);
+            q.neg = false;
+            q.norm();
+            approx = true;
+        }
+    }
+    if (!approx) {
+        BigInt r;
+        divmod(N, B, q, r);
+    }
     long long qd = (long long)digitCount(q);
     long long drop = qd - (long long)p;
-    if (drop <= 0) {
-        expAdj = -shift;
-    } else if (drop <= 3) {
-        uint64_t low, dsmall;
-        if (drop == 1) { low = divSmallAbsConst<10>(q); dsmall = 10; }
-        else if (drop == 2) { low = divSmallAbsConst<100>(q); dsmall = 100; }
-        else { low = divSmallAbsConst<1000>(q); dsmall = 1000; }
-        BigInt t = mulSmall(B, low);
-        addAbsInPlace(t, r);
-        BigInt twice = mulSmall(t, 2);
-        BigInt den = mulSmall(B, dsmall);
-        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
-        expAdj = drop - shift;
+    if (drop != 1 && drop != 2) return divSigToPrec(ma, mb, p, expAdj);
+    if (drop == 1) {
+        uint64_t low = divSmallAbsConst<10>(q);
+        if (low >= 5ULL) q.addSmallInPlace(1);
     } else {
-        BigInt p10 = pow10(drop);
-        BigInt high, lowBig;
-        divmod(q, p10, high, lowBig);
-        q = high;
-        BigInt remNum = add(mul(lowBig, B), r);
-        BigInt twice = add(remNum, remNum);
-        BigInt den = mul(B, p10);
-        if (cmp(twice, den) >= 0) q.addSmallInPlace(1);
-        expAdj = checkedExp(-shift, drop);
+        uint64_t low = divSmallAbsConst<100>(q);
+        if (low >= 50ULL) q.addSmallInPlace(1);
     }
+    expAdj = drop - shift;
     if (ng && !q.isZero()) q.neg = true;
     return q;
 }
@@ -512,15 +722,18 @@ inline bool dcRoundToPrec(dc_t *a, int &n, long long &e, int p, bool tieDown) {
         }
         bool roundUp = (digit > 5) || (digit == 5 && (!tieDown || lowerNZ));
         int dq = drop / 8, r = drop % 8;
-        if (r) dcDivPow10InPlace(a, n, r);
+            // Drop whole base-1e8 chunks first, then divide the surviving chunks by 10^r.
+            // Mathematically identical to floor(N / (10^r * BASE^dq)) and avoids dividing
+            // chunks that are immediately discarded.
         if (dq) {
             if (dq >= n) n = 0;
             else {
                 for (int i = 0; i + dq < n; i++) a[i] = a[i + dq];
                 n -= dq;
-                dcTrim(a, n);
             }
         }
+        if (r && n > 0) dcDivPow10InPlace(a, n, r);
+        dcTrim(a, n);
         e = checkedExp(e, drop);
         if (roundUp) dcAddOne(a, n);
     }
@@ -705,9 +918,13 @@ public:
         int prec;          // max significant decimal digits
     mutable gjtypes::gjbfdec::dc_t dc[gjtypes::gjbfdec::DC_MAX];
     mutable int dcn = 0;
-    mutable uint64_t dcKey = 0;
-    mutable bool dcReady = false;
-        // Decimal chunk cache can be filled by const methods (concurrent reads); mutex prevents data races on publish/read.
+        // Published cache key (0 = not ready). Key hashes only the magnitude limbs: dc chunks
+        // depend exclusively on |sig|, so sign/exponent/precision changes keep the cache valid.
+        // Writers fill dc/dcn then release-store the key; hot readers acquire-load and compare
+        // calcDecKey(), taking dcMu only on a miss/rebuild.
+    mutable std::atomic<uint64_t> dcKeyAtom{0};
+        // Decimal chunk cache can be filled by const methods (concurrent reads); mutex serializes
+        // cache rebuild/publish. Hot reads are lock-free atomics.
     mutable std::mutex dcMu;
 
     BigFloat() : sig(0), exp10(0), prec(50) {}
@@ -717,14 +934,17 @@ public:
     BigFloat(const BigRat &r, int p = 50);
     BigFloat(const std::string &s, int p = 50) : sig(0), exp10(0), prec(p) { parse(s); }
     BigFloat(const char *s, int p = 50) : sig(0), exp10(0), prec(p) { parse(std::string(s ? s : "")); }
-        // Mutex is non-copyable/non-movable: copy/move copies only values; cache cleared and rebuilt on demand.
-    BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { dcReady = false; }
-    BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { dcReady = false; }
+        // Mutex is non-copyable/non-movable: copy/move copies values and preserves the immutable
+        // magnitude cache when it is already published (avoids rebuilding it after neg/sub/copy).
+    BigFloat(const BigFloat &o) : sig(o.sig), exp10(o.exp10), prec(o.prec) { copyCacheFrom(o); }
+    BigFloat(BigFloat &&o) : sig(std::move(o.sig)), exp10(o.exp10), prec(o.prec) { stealCacheFrom(o); }
     BigFloat &operator=(const BigFloat &o) {
-        sig = o.sig; exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+        if (this == &o) return *this;
+        sig = o.sig; exp10 = o.exp10; prec = o.prec; copyCacheFrom(o); return *this;
     }
     BigFloat &operator=(BigFloat &&o) {
-        sig = std::move(o.sig); exp10 = o.exp10; prec = o.prec; dcReady = false; return *this;
+        if (this == &o) return *this;
+        sig = std::move(o.sig); exp10 = o.exp10; prec = o.prec; stealCacheFrom(o); return *this;
     }
 
     static BigFloat zero(int p = 50) { return BigFloat(BigInt(0), p); }
@@ -743,7 +963,9 @@ public:
     }
     void normalize() {
         if (prec < 1) throw std::invalid_argument("MYRIAD: BigFloat precision must be >= 1");
-        dcReady = false;
+            // Do not clear the published key here: if normalization leaves |sig| unchanged (e.g.
+            // a+0 or sign/precision-only edits), the magnitude cache remains valid; if |sig|
+            // changes, the old key no longer matches calcDecKey() and ensureDecCache rebuilds.
         gjtypes::roundSig(sig, exp10, prec, false);
     }
     void setPrecision(int p) {
@@ -759,10 +981,30 @@ uint64_t calcDecKey() const {
             h *= 1099511628211ULL;
         }
         h ^= (uint64_t)sig.d.size(); h *= 1099511628211ULL;
-        h ^= (sig.neg ? 1ULL : 0ULL); h *= 1099511628211ULL;
-        h ^= (uint64_t)exp10; h *= 1099511628211ULL;
-        h ^= (uint64_t)prec; h *= 1099511628211ULL;
-        return h;
+        return h ? h : 1ULL;
+    }
+    void copyCacheFrom(const BigFloat &o) {
+        uint64_t k = o.dcKeyAtom.load(std::memory_order_acquire);
+        if (k == 0) {
+            dcKeyAtom.store(0, std::memory_order_relaxed);
+            return;
+        }
+        dcn = o.dcn;
+        if (dcn > 0)
+            std::memcpy(dc, o.dc, (size_t)dcn * sizeof(gjtypes::gjbfdec::dc_t));
+        dcKeyAtom.store(k, std::memory_order_release);
+    }
+    void stealCacheFrom(BigFloat &o) {
+        uint64_t k = o.dcKeyAtom.load(std::memory_order_relaxed);
+        if (k != 0) {
+            dcn = o.dcn;
+            if (dcn > 0)
+                std::memcpy(dc, o.dc, (size_t)dcn * sizeof(gjtypes::gjbfdec::dc_t));
+            dcKeyAtom.store(k, std::memory_order_release);
+        } else {
+            dcKeyAtom.store(0, std::memory_order_relaxed);
+        }
+        o.dcKeyAtom.store(0, std::memory_order_relaxed);
     }
     bool buildDecCache() const {
         if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
@@ -770,7 +1012,7 @@ uint64_t calcDecKey() const {
         GjVec tmp = sig.d;
         int n = 0;
         while (!tmp.empty()) {
-            if (n >= gjtypes::gjbfdec::DC_MAX) return false;
+            if (n >= gjtypes::gjbfdec::DC_MAX) { dcn = 0; return false; }
             uint64_t rem = 0;
             for (size_t i = tmp.size(); i-- > 0;) {
                 unsigned __int128 cur = ((unsigned __int128)rem << 64) | tmp[i];
@@ -785,11 +1027,14 @@ uint64_t calcDecKey() const {
     }
     bool ensureDecCache() const {
         if (prec < 1 || prec > ::myriad::tuning::bfdecPrecMax()) return false;
-        std::lock_guard<std::mutex> lk(dcMu);
         uint64_t k = calcDecKey();
-        if (dcReady && dcKey == k) return true;
-        if (!buildDecCache()) { dcReady = false; return false; }
-        dcKey = k; dcReady = true;
+        if (dcKeyAtom.load(std::memory_order_acquire) == k) return true;
+        std::lock_guard<std::mutex> lk(dcMu);
+        k = calcDecKey();
+        if (dcKeyAtom.load(std::memory_order_relaxed) == k) return true;
+        dcKeyAtom.store(0, std::memory_order_relaxed);
+        if (!buildDecCache()) { dcn = 0; return false; }
+        dcKeyAtom.store(k, std::memory_order_release);
         return true;
     }
     void setFromDecChunks(const gjtypes::gjbfdec::dc_t *a, int n, bool ng, long long e) {
@@ -798,7 +1043,7 @@ uint64_t calcDecKey() const {
         sig.d.clear();
         sig.neg = false;
         if (n <= 0) {
-            dcKey = calcDecKey(); dcReady = true;
+            dcKeyAtom.store(calcDecKey(), std::memory_order_release);
             return;
         }
                 // One u64 word per 16 decimal digits; Horner builds binary significant digits from high to low.
@@ -829,10 +1074,11 @@ uint64_t calcDecKey() const {
         exp10 = e;
         std::memcpy(dc, a, (size_t)n * sizeof(gjtypes::gjbfdec::dc_t));
         dcn = n;
-        dcKey = calcDecKey(); dcReady = true;
+        dcKeyAtom.store(calcDecKey(), std::memory_order_release);
     }
-    bool fastAdd(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
+    bool fastAdd(const BigFloat &b, int p, BigFloat &r, bool flipB = false) const {
+        size_t cap = flipB ? ::myriad::tuning::bfdecSubPrecMax() : ::myriad::tuning::bfdecAddPrecMax();
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > cap) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t A[gjtypes::gjbfdec::DC_MAX], C[gjtypes::gjbfdec::DC_MAX];
         int na = 0, nb = 0, nc = 0;
@@ -850,7 +1096,7 @@ uint64_t calcDecKey() const {
             if (!gjtypes::gjbfdec::dcScale10(b.dc, b.dcn, diff, A, nb)) return false;
             pb = A;
         }
-        bool negA = sig.neg, negB = b.sig.neg;
+        bool negA = sig.neg, negB = (b.sig.neg != flipB);
         bool negR = false;
         if (negA == negB) {
             if (!gjtypes::gjbfdec::dcAdd(pa, na, pb, nb, C, nc)) return false;
@@ -877,7 +1123,7 @@ uint64_t calcDecKey() const {
         return true;
     }
     bool fastMul(const BigFloat &b, int p, BigFloat &r) const {
-        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecPrecMax()) return false;
+        if (prec > ::myriad::tuning::bfdecPrecMax() || b.prec > ::myriad::tuning::bfdecPrecMax() || p > ::myriad::tuning::bfdecMulPrecMax()) return false;
         if (!ensureDecCache() || !b.ensureDecCache()) return false;
         gjtypes::gjbfdec::dc_t C[gjtypes::gjbfdec::DC_MAX]; int nc = 0;
         if (!gjtypes::gjbfdec::dcMul(dc, dcn, b.dc, b.dcn, C, nc)) return false;
@@ -1190,6 +1436,12 @@ inline BigFloat bigfloatAdd(const BigFloat &a, const BigFloat &b) {
 }
 
 inline BigFloat bigfloatSub(const BigFloat &a, const BigFloat &b) {
+    int p = a.prec > b.prec ? a.prec : b.prec;
+    if (p < 1) p = 1;
+    if (a.isZero()) { BigFloat r = b; r.sig = negate(r.sig); r.prec = p; r.normalize(); return r; }
+    if (b.isZero()) { BigFloat r = a; r.prec = p; r.normalize(); return r; }
+        // Flip b's sign inside fastAdd without copying b (avoids losing its decimal chunk cache).
+    { BigFloat fr; if (a.fastAdd(b, p, fr, true)) return fr; }
     BigFloat nb = b;
     nb.sig = negate(nb.sig);
     return bigfloatAdd(a, nb);
