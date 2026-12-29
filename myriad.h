@@ -17566,7 +17566,7 @@ inline BinHMat binHMul(const BinHMat &X, const BinHMat &Y) {
     Z.d = add(binMulOpt(X.c, Y.b), binMulOpt(X.d, Y.d));
     return Z;
 }
-inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr);
+inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep, size_t *outBound, BigInt *outC = nullptr, BigInt *outD = nullptr, int *callBudget = nullptr);
 // Extended GCD accelerated by recursive half-GCD matrices (large inputs).
 template<bool WANTY>
 inline BigInt egcdHalf(const BigInt &a, const BigInt &b, BigInt &xOut, BigInt &yOut) {
@@ -17848,14 +17848,25 @@ inline bool binHApplyOverflow(const BigInt &x, size_t keep) {
     return keep != 0 && x.d.size() > keep - 2;
 }
 inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep = 0, size_t *outBound = nullptr,
-                           BigInt *outC, BigInt *outD) {
-    if (b.isZero() || (int)b.d.size() <= target) {
+                           BigInt *outC, BigInt *outD, int *callBudget) {
+    // Every top-level call owns a call budget shared by the whole recursion
+    // tree.  Pathological inputs can make the target shrink by only a few
+    // limbs per level, turning the earlier dep<=200 guard into an exponential
+    // recursion that allocates gigabytes without making progress (observed
+    // 2026-12-29 16:54 during the long soak: egcdHalf -> binHalfGcdT depth
+    // ~190 with WS > 3 GB).  Abort the subtree as identity when the budget is
+    // exhausted; callers verify that both outputs actually shrank and fall
+    // back to a plain Euclidean step otherwise.
+    int localBudget = 0;
+    if (!callBudget) callBudget = &localBudget;
+    ++(*callBudget);
+    if (dep > 40 || *callBudget > 1024) {
         if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
         if (outC) *outC = a;
         if (outD) *outD = b;
         return binHId();
     }
-    if (dep > 200) {
+    if (b.isZero() || (int)b.d.size() <= target) {
         if (outBound) *outBound = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
         if (outC) *outC = a;
         if (outD) *outD = b;
@@ -17876,7 +17887,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
     BigInt a1 = binHighLimbs(a, (size_t)sh), b1 = binHighLimbs(b, (size_t)sh);
     int rt = (int)a1.d.size() / 2 + 4;
     size_t rBound = 0;
-    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1, &rBound);
+    BinHMat R = binHalfGcdT(a1, b1, rt, dep + 1, &rBound, nullptr, nullptr, callBudget);
     size_t inN = a.d.size() > b.d.size() ? a.d.size() : b.d.size();
     size_t keep = (outC || outD) ? 0 : binHSafeKeepLen(R, rBound, (size_t)sh, inN);
     BigInt c = binHApplyR0(R, a, b, keep), d = binHApplyR1(R, a, b, keep);
@@ -17927,7 +17938,7 @@ inline BinHMat binHalfGcdT(const BigInt &a, const BigInt &b, int target, int dep
     int k = 2 * target - (int)c.d.size();
     if (k < 0) k = 0;
     size_t sBound = 0;
-    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1, &sBound);
+    BinHMat S = binHalfGcdT(binHighLimbs(c, (size_t)k), binHighLimbs(d, (size_t)k), target - k + 4, dep + 1, &sBound, nullptr, nullptr, callBudget);
     BinHMat M = binHMul(S, R);
     if (outBound) {
         if (!binHIsId(S)) *outBound = binHSafeApplyBound(S, sBound, (size_t)k);
