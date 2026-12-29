@@ -1,0 +1,46 @@
+Myriad test_24h START seed=0x0000000012345678 duration_s=6.000 progress_s=2.000 max_iters=0 boundary_target=0.350 threshold_target=0.150 strict_ratios=1
+CUDA_SKIP=not_requested (default CPU path; use --cuda or MYRIAD_24H_CUDA=1)
+PARALLEL_SKIP=not_requested (use --parallel or MYRIAD_24H_PARALLEL=1)
+BACKENDS_SKIP=not_requested (use --backends auto,scalar,sse2,avx1,avx2,avx512)
+EXT_BACKENDS_SKIP=not_requested (use --ext-backends opencl,hip,sycl,metal,isa,jit)
+DIRECTED begin
+DIRECTED done checks=1467 fail=0 elapsed_s=0.042
+PROGRESS iter=1253 elapsed_s=2.008 checks=18061 fail=0 boundary=439 threshold=188 random=626 ext_ops=0 ext_fb=0
+PROGRESS iter=2830 elapsed_s=4.009 checks=38977 fail=0 boundary=991 threshold=425 random=1414 ext_ops=0 ext_fb=0
+PROGRESS iter=4191 elapsed_s=6.858 checks=57039 fail=0 boundary=1467 threshold=629 random=2095 ext_ops=0 ext_fb=0
+============================================================
+RESULT=PASS
+checks=57039
+fail=0
+seed=0x0000000012345678
+iterations=4191
+elapsed_s=6.858
+requested_s=6.000
+boundary_iters=1467
+threshold_iters=629
+random_iters=2095
+boundary_ratio=0.350036
+boundary_target=0.350000
+threshold_ratio=0.150084
+threshold_target=0.150000
+ext_ops=0
+ext_fallbacks=0
+cuda_checks=0
+cuda_fail=0
+cuda_kernel_ops=0
+cuda_warp_tail_ops=0
+cuda_shared_boundary_ops=0
+cuda_capacity_boundaries=0
+cuda_batch_boundaries=0
+cuda_batch_ops=0
+cuda_fastpath_switches=0
+cuda_minlimb_boundaries=0
+cuda_selector_fallbacks=0
+parallel_checks=0
+parallel_fail=0
+backend_checks=0
+backend_fail=0
+ext_backend_checks=0
+ext_backend_fail=0
+ext_backend_ops=0
+============================================================

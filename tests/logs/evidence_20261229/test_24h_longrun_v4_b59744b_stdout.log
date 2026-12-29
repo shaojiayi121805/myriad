@@ -1,0 +1,355 @@
+Myriad test_24h START seed=0x0000000078c42e95 duration_s=17371.000 progress_s=60.000 max_iters=0 boundary_target=0.350 threshold_target=0.150 strict_ratios=1
+EXT_BACKEND_ACTIVE=opencl (usable: NVIDIA GeForce RTX 5060 (unverified))
+EXT_BACKEND_ACTIVE=isa (GJ-ISA reference VM (opt-in extension))
+EXT_BACKEND_ACTIVE=jit (GJ-JIT template engine supported on this host)
+DIRECTED begin
+DIRECTED done checks=1470 fail=0 elapsed_s=0.261
+CUDA_BEGIN opt_in=1 compiled=MYRIAD_ENABLE_CUDA=1
+CUDA_INFO=NVIDIA CUDA [cuda, verified] ; NVIDIA GeForce RTX 5060 [opencl, unverified]
+CUDA_RESULT=PASS checks=44 fail=0 kernel_ops=122
+PARALLEL_BEGIN threads=16 max_threads=16 par_min=200 kpar_min=112 backend=avx2 arch=x86_64
+PARALLEL_RESULT=PASS checks=1 fail=0
+BACKENDS_BEGIN count=6 list=auto,scalar,sse2,avx1,avx2,avx512
+BACKEND_BEGIN requested=auto actual=avx2 expected=avx2 env_req=auto arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=auto rc=0
+BACKEND_BEGIN requested=scalar actual=scalar expected=scalar env_req=scalar arch=x86_64 caps=0x0 sse2=0 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=scalar checks=157 fail=0
+BACKEND_CHILD backend=scalar rc=0
+BACKEND_BEGIN requested=sse2 actual=sse2 expected=sse2 env_req=sse2 arch=x86_64 caps=0x10 sse2=1 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=sse2 checks=157 fail=0
+BACKEND_CHILD backend=sse2 rc=0
+BACKEND_BEGIN requested=avx1 actual=avx1 expected=avx1 env_req=avx1 arch=x86_64 caps=0x11 sse2=1 avx1=1 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx1 checks=157 fail=0
+BACKEND_CHILD backend=avx1 rc=0
+BACKEND_BEGIN requested=avx2 actual=avx2 expected=avx2 env_req=avx2 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx2 rc=0
+BACKEND_BEGIN requested=avx512 actual=avx2 expected=avx2 env_req=avx512 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx512 rc=0
+PROGRESS iter=30211 elapsed_s=60.000 checks=473890 fail=0 boundary=10574 threshold=4532 random=15105 ext_ops=68109 ext_fb=11340
+PROGRESS iter=61637 elapsed_s=120.002 checks=965449 fail=0 boundary=21573 threshold=9246 random=30818 ext_ops=138817 ext_fb=23124
+PROGRESS iter=94240 elapsed_s=180.006 checks=1475477 fail=0 boundary=32984 threshold=14136 random=47120 ext_ops=212175 ext_fb=35351
+PROGRESS iter=127868 elapsed_s=240.007 checks=2001400 fail=0 boundary=44754 threshold=19181 random=63933 ext_ops=287837 ext_fb=47961
+PROGRESS iter=159379 elapsed_s=300.007 checks=2494261 fail=0 boundary=55783 threshold=23907 random=79689 ext_ops=358737 ext_fb=59778
+PROGRESS iter=192257 elapsed_s=360.008 checks=3008331 fail=0 boundary=67290 threshold=28839 random=96128 ext_ops=432713 ext_fb=72107
+PROGRESS iter=225716 elapsed_s=420.010 checks=3531530 fail=0 boundary=79001 threshold=33858 random=112857 ext_ops=507995 ext_fb=84654
+PROGRESS iter=258670 elapsed_s=480.013 checks=4046906 fail=0 boundary=90535 threshold=38801 random=129334 ext_ops=582142 ext_fb=97011
+PROGRESS iter=292624 elapsed_s=540.015 checks=4578018 fail=0 boundary=102419 threshold=43894 random=146311 ext_ops=658539 ext_fb=109745
+PROGRESS iter=325180 elapsed_s=600.019 checks=5087158 fail=0 boundary=113813 threshold=48777 random=162590 ext_ops=731789 ext_fb=121953
+PROGRESS iter=359007 elapsed_s=660.019 checks=5616169 fail=0 boundary=125653 threshold=53852 random=179502 ext_ops=807901 ext_fb=134639
+PROGRESS iter=392998 elapsed_s=720.020 checks=6147672 fail=0 boundary=137550 threshold=58950 random=196498 ext_ops=884380 ext_fb=147384
+PROGRESS iter=424790 elapsed_s=780.024 checks=6644793 fail=0 boundary=148677 threshold=63719 random=212394 ext_ops=955912 ext_fb=159306
+PROGRESS iter=457939 elapsed_s=840.027 checks=7163294 fail=0 boundary=160279 threshold=68691 random=228969 ext_ops=1030497 ext_fb=171738
+PROGRESS iter=490531 elapsed_s=900.030 checks=7673002 fail=0 boundary=171686 threshold=73580 random=245265 ext_ops=1103829 ext_fb=183960
+PROGRESS iter=523613 elapsed_s=960.037 checks=8190432 fail=0 boundary=183265 threshold=78542 random=261806 ext_ops=1178263 ext_fb=196365
+PROGRESS iter=556424 elapsed_s=1020.041 checks=8703638 fail=0 boundary=194749 threshold=83464 random=278211 ext_ops=1252088 ext_fb=208670
+PROGRESS iter=590350 elapsed_s=1080.042 checks=9234172 fail=0 boundary=206623 threshold=88553 random=295174 ext_ops=1328422 ext_fb=221391
+PROGRESS iter=624024 elapsed_s=1140.043 checks=9760739 fail=0 boundary=218409 threshold=93604 random=312011 ext_ops=1404189 ext_fb=234020
+PROGRESS iter=658310 elapsed_s=1200.043 checks=10296952 fail=0 boundary=230409 threshold=98747 random=329154 ext_ops=1481332 ext_fb=246876
+PROGRESS iter=690790 elapsed_s=1260.069 checks=10804863 fail=0 boundary=241777 threshold=103619 random=345394 ext_ops=1554412 ext_fb=259056
+PROGRESS iter=723958 elapsed_s=1320.069 checks=11323545 fail=0 boundary=253386 threshold=108594 random=361978 ext_ops=1629040 ext_fb=271494
+PROGRESS iter=756900 elapsed_s=1380.070 checks=11838755 fail=0 boundary=264915 threshold=113535 random=378450 ext_ops=1703158 ext_fb=283848
+PROGRESS iter=790366 elapsed_s=1440.071 checks=12362040 fail=0 boundary=276629 threshold=118555 random=395182 ext_ops=1778458 ext_fb=296397
+PROGRESS iter=823564 elapsed_s=1500.074 checks=12881258 fail=0 boundary=288248 threshold=123535 random=411781 ext_ops=1853153 ext_fb=308847
+PROGRESS iter=857835 elapsed_s=1560.074 checks=13417347 fail=0 boundary=300243 threshold=128676 random=428916 ext_ops=1930263 ext_fb=321699
+PROGRESS iter=891406 elapsed_s=1620.075 checks=13942371 fail=0 boundary=311993 threshold=133711 random=445702 ext_ops=2005798 ext_fb=334287
+PROGRESS iter=925745 elapsed_s=1680.076 checks=14479406 fail=0 boundary=324011 threshold=138862 random=462872 ext_ops=2083061 ext_fb=347165
+PROGRESS iter=959507 elapsed_s=1740.076 checks=15007393 fail=0 boundary=335828 threshold=143927 random=479752 ext_ops=2159024 ext_fb=359826
+PROGRESS iter=991741 elapsed_s=1800.076 checks=15511628 fail=0 boundary=347110 threshold=148761 random=495870 ext_ops=2231550 ext_fb=371913
+PROGRESS iter=1025880 elapsed_s=1860.079 checks=16045492 fail=0 boundary=359058 threshold=153882 random=512940 ext_ops=2308365 ext_fb=384716
+PROGRESS iter=1058219 elapsed_s=1920.080 checks=16551221 fail=0 boundary=370377 threshold=158733 random=529109 ext_ops=2381126 ext_fb=396843
+PROGRESS iter=1091919 elapsed_s=1980.082 checks=17078339 fail=0 boundary=382172 threshold=163788 random=545959 ext_ops=2456953 ext_fb=409481
+PROGRESS iter=1125355 elapsed_s=2040.082 checks=17601232 fail=0 boundary=393875 threshold=168804 random=562676 ext_ops=2532183 ext_fb=422019
+PROGRESS iter=1158684 elapsed_s=2100.084 checks=18122461 fail=0 boundary=405540 threshold=173803 random=579341 ext_ops=2607172 ext_fb=434517
+PROGRESS iter=1192651 elapsed_s=2160.085 checks=18653555 fail=0 boundary=417428 threshold=178898 random=596325 ext_ops=2683599 ext_fb=447255
+PROGRESS iter=1225448 elapsed_s=2220.087 checks=19166545 fail=0 boundary=428907 threshold=183818 random=612723 ext_ops=2757392 ext_fb=459554
+PROGRESS iter=1258877 elapsed_s=2280.089 checks=19689329 fail=0 boundary=440607 threshold=188832 random=629438 ext_ops=2832607 ext_fb=472089
+PROGRESS iter=1293126 elapsed_s=2340.093 checks=20225046 fail=0 boundary=452595 threshold=193969 random=646562 ext_ops=2909667 ext_fb=484932
+PROGRESS iter=1326424 elapsed_s=2400.094 checks=20745816 fail=0 boundary=464249 threshold=198964 random=663211 ext_ops=2984589 ext_fb=497420
+PROGRESS iter=1360787 elapsed_s=2460.095 checks=21283278 fail=0 boundary=476276 threshold=204119 random=680392 ext_ops=3061904 ext_fb=510306
+PROGRESS iter=1393216 elapsed_s=2520.097 checks=21790566 fail=0 boundary=487626 threshold=208983 random=696607 ext_ops=3134871 ext_fb=522467
+PROGRESS iter=1427547 elapsed_s=2580.097 checks=22327352 fail=0 boundary=499642 threshold=214133 random=713772 ext_ops=3212115 ext_fb=535341
+PROGRESS iter=1460766 elapsed_s=2640.097 checks=22846793 fail=0 boundary=511269 threshold=219115 random=730382 ext_ops=3286857 ext_fb=547797
+PROGRESS iter=1493611 elapsed_s=2700.100 checks=23360572 fail=0 boundary=522764 threshold=224042 random=746805 ext_ops=3360759 ext_fb=560115
+PROGRESS iter=1527357 elapsed_s=2760.101 checks=23888392 fail=0 boundary=534575 threshold=229104 random=763678 ext_ops=3436687 ext_fb=572769
+PROGRESS iter=1560806 elapsed_s=2820.103 checks=24411480 fail=0 boundary=546283 threshold=234121 random=780402 ext_ops=3511948 ext_fb=585312
+PROGRESS iter=1593731 elapsed_s=2880.103 checks=24926372 fail=0 boundary=557806 threshold=239060 random=796865 ext_ops=3586028 ext_fb=597660
+PROGRESS iter=1628671 elapsed_s=2940.104 checks=25472942 fail=0 boundary=570035 threshold=244301 random=814335 ext_ops=3664644 ext_fb=610763
+PROGRESS iter=1660391 elapsed_s=3000.106 checks=25968997 fail=0 boundary=581137 threshold=249059 random=830195 ext_ops=3736015 ext_fb=622658
+PROGRESS iter=1691856 elapsed_s=3060.106 checks=26461020 fail=0 boundary=592150 threshold=253779 random=845927 ext_ops=3806811 ext_fb=634457
+PROGRESS iter=1725793 elapsed_s=3120.108 checks=26991771 fail=0 boundary=604028 threshold=258869 random=862896 ext_ops=3883169 ext_fb=647183
+PROGRESS iter=1759918 elapsed_s=3180.109 checks=27525445 fail=0 boundary=615972 threshold=263988 random=879958 ext_ops=3959950 ext_fb=659979
+PROGRESS iter=1793440 elapsed_s=3240.110 checks=28049669 fail=0 boundary=627704 threshold=269016 random=896720 ext_ops=4035375 ext_fb=672551
+PROGRESS iter=1826248 elapsed_s=3300.115 checks=28562776 fail=0 boundary=639187 threshold=273938 random=913123 ext_ops=4109193 ext_fb=684854
+PROGRESS iter=1859024 elapsed_s=3360.116 checks=29075319 fail=0 boundary=650659 threshold=278854 random=929511 ext_ops=4182938 ext_fb=697145
+PROGRESS iter=1891856 elapsed_s=3420.118 checks=29588736 fail=0 boundary=662150 threshold=283779 random=945927 ext_ops=4256810 ext_fb=709457
+PROGRESS iter=1923899 elapsed_s=3480.119 checks=30089831 fail=0 boundary=673365 threshold=288585 random=961949 ext_ops=4328906 ext_fb=721473
+PROGRESS iter=1956188 elapsed_s=3540.169 checks=30594847 fail=0 boundary=684666 threshold=293429 random=978093 ext_ops=4401557 ext_fb=733581
+PROGRESS iter=1986942 elapsed_s=3600.170 checks=31075934 fail=0 boundary=695430 threshold=298042 random=993470 ext_ops=4470753 ext_fb=745113
+PROGRESS iter=2018553 elapsed_s=3660.174 checks=31570331 fail=0 boundary=706494 threshold=302783 random=1009276 ext_ops=4541878 ext_fb=756968
+PROGRESS iter=2051640 elapsed_s=3720.175 checks=32087887 fail=0 boundary=718074 threshold=307746 random=1025820 ext_ops=4616325 ext_fb=769376
+PROGRESS iter=2084518 elapsed_s=3780.177 checks=32602055 fail=0 boundary=729582 threshold=312678 random=1042258 ext_ops=4690300 ext_fb=781704
+PROGRESS iter=2117870 elapsed_s=3840.179 checks=33123682 fail=0 boundary=741255 threshold=317681 random=1058934 ext_ops=4765342 ext_fb=794211
+PROGRESS iter=2148936 elapsed_s=3900.181 checks=33609573 fail=0 boundary=752128 threshold=322341 random=1074467 ext_ops=4835241 ext_fb=805862
+PROGRESS iter=2182460 elapsed_s=3960.183 checks=34133981 fail=0 boundary=763861 threshold=327369 random=1091230 ext_ops=4910669 ext_fb=818433
+PROGRESS iter=2215310 elapsed_s=4020.186 checks=34647628 fail=0 boundary=775359 threshold=332297 random=1107654 ext_ops=4984582 ext_fb=830751
+PROGRESS iter=2248197 elapsed_s=4080.189 checks=35161992 fail=0 boundary=786869 threshold=337230 random=1124098 ext_ops=5058577 ext_fb=843084
+PROGRESS iter=2281319 elapsed_s=4140.191 checks=35680022 fail=0 boundary=798462 threshold=342198 random=1140659 ext_ops=5133103 ext_fb=855506
+PROGRESS iter=2313838 elapsed_s=4200.191 checks=36188649 fail=0 boundary=809844 threshold=347076 random=1156918 ext_ops=5206270 ext_fb=867699
+PROGRESS iter=2346544 elapsed_s=4260.192 checks=36700092 fail=0 boundary=821291 threshold=351982 random=1173271 ext_ops=5279859 ext_fb=879965
+PROGRESS iter=2380077 elapsed_s=4320.192 checks=37224631 fail=0 boundary=833027 threshold=357012 random=1190038 ext_ops=5355307 ext_fb=892539
+PROGRESS iter=2413091 elapsed_s=4380.196 checks=37740943 fail=0 boundary=844582 threshold=361964 random=1206545 ext_ops=5429588 ext_fb=904920
+PROGRESS iter=2445014 elapsed_s=4440.198 checks=38240225 fail=0 boundary=855755 threshold=366753 random=1222506 ext_ops=5501416 ext_fb=916890
+PROGRESS iter=2476798 elapsed_s=4500.198 checks=38737269 fail=0 boundary=866880 threshold=371520 random=1238398 ext_ops=5572930 ext_fb=928809
+PROGRESS iter=2511184 elapsed_s=4560.199 checks=39275101 fail=0 boundary=878915 threshold=376678 random=1255591 ext_ops=5650299 ext_fb=941705
+PROGRESS iter=2544810 elapsed_s=4620.200 checks=39801014 fail=0 boundary=890684 threshold=381722 random=1272404 ext_ops=5725957 ext_fb=954315
+PROGRESS iter=2578265 elapsed_s=4680.475 checks=40324248 fail=0 boundary=902393 threshold=386740 random=1289132 ext_ops=5801231 ext_fb=966860
+PROGRESS iter=2611832 elapsed_s=4740.475 checks=40849136 fail=0 boundary=914142 threshold=391775 random=1305915 ext_ops=5876756 ext_fb=979448
+PROGRESS iter=2645176 elapsed_s=4800.485 checks=41370518 fail=0 boundary=925812 threshold=396777 random=1322587 ext_ops=5951781 ext_fb=991952
+PROGRESS iter=2678774 elapsed_s=4860.487 checks=41895862 fail=0 boundary=937571 threshold=401817 random=1339386 ext_ops=6027376 ext_fb=1004550
+PROGRESS iter=2713280 elapsed_s=4920.488 checks=42435554 fail=0 boundary=949648 threshold=406992 random=1356640 ext_ops=6105014 ext_fb=1017491
+PROGRESS iter=2747206 elapsed_s=4980.489 checks=42965962 fail=0 boundary=961523 threshold=412081 random=1373602 ext_ops=6181348 ext_fb=1030212
+PROGRESS iter=2781398 elapsed_s=5040.490 checks=43500649 fail=0 boundary=973490 threshold=417210 random=1390698 ext_ops=6258280 ext_fb=1043034
+PROGRESS iter=2814054 elapsed_s=5100.491 checks=44011374 fail=0 boundary=984919 threshold=422109 random=1407026 ext_ops=6331755 ext_fb=1055280
+PROGRESS iter=2847311 elapsed_s=5160.492 checks=44531519 fail=0 boundary=996559 threshold=427097 random=1423655 ext_ops=6406585 ext_fb=1067753
+PROGRESS iter=2881580 elapsed_s=5220.494 checks=45067618 fail=0 boundary=1008553 threshold=432237 random=1440790 ext_ops=6483689 ext_fb=1080603
+PROGRESS iter=2915623 elapsed_s=5280.494 checks=45600020 fail=0 boundary=1020469 threshold=437344 random=1457810 ext_ops=6560286 ext_fb=1093370
+PROGRESS iter=2949820 elapsed_s=5340.496 checks=46134968 fail=0 boundary=1032437 threshold=442473 random=1474910 ext_ops=6637229 ext_fb=1106193
+PROGRESS iter=2983408 elapsed_s=5400.498 checks=46660198 fail=0 boundary=1044193 threshold=447512 random=1491703 ext_ops=6712803 ext_fb=1118789
+PROGRESS iter=3015227 elapsed_s=5460.498 checks=47157790 fail=0 boundary=1055330 threshold=452285 random=1507612 ext_ops=6784394 ext_fb=1130721
+PROGRESS iter=3048931 elapsed_s=5520.503 checks=47684912 fail=0 boundary=1067126 threshold=457340 random=1524465 ext_ops=6860229 ext_fb=1143360
+PROGRESS iter=3081460 elapsed_s=5580.504 checks=48193783 fail=0 boundary=1078511 threshold=462219 random=1540730 ext_ops=6933419 ext_fb=1155558
+PROGRESS iter=3115204 elapsed_s=5640.506 checks=48721543 fail=0 boundary=1090322 threshold=467281 random=1557601 ext_ops=7009343 ext_fb=1168212
+PROGRESS iter=3148305 elapsed_s=5700.507 checks=49239233 fail=0 boundary=1101907 threshold=472246 random=1574152 ext_ops=7083820 ext_fb=1180625
+PROGRESS iter=3182340 elapsed_s=5760.509 checks=49771619 fail=0 boundary=1113819 threshold=477351 random=1591170 ext_ops=7160398 ext_fb=1193388
+PROGRESS iter=3216064 elapsed_s=5820.521 checks=50298991 fail=0 boundary=1125623 threshold=482410 random=1608031 ext_ops=7236279 ext_fb=1206035
+PROGRESS iter=3249446 elapsed_s=5880.522 checks=50821147 fail=0 boundary=1137307 threshold=487417 random=1624722 ext_ops=7311388 ext_fb=1218552
+PROGRESS iter=3283756 elapsed_s=5940.525 checks=51357777 fail=0 boundary=1149315 threshold=492564 random=1641877 ext_ops=7388585 ext_fb=1231419
+PROGRESS iter=3317670 elapsed_s=6000.527 checks=51888015 fail=0 boundary=1161185 threshold=497651 random=1658834 ext_ops=7464891 ext_fb=1244136
+PROGRESS iter=3351137 elapsed_s=6060.527 checks=52411423 fail=0 boundary=1172898 threshold=502671 random=1675568 ext_ops=7540193 ext_fb=1256687
+PROGRESS iter=3385424 elapsed_s=6120.531 checks=52947743 fail=0 boundary=1184899 threshold=507814 random=1692711 ext_ops=7617338 ext_fb=1269545
+PROGRESS iter=3419217 elapsed_s=6180.533 checks=53476236 fail=0 boundary=1196726 threshold=512883 random=1709608 ext_ops=7693372 ext_fb=1282217
+PROGRESS iter=3452876 elapsed_s=6240.535 checks=54002470 fail=0 boundary=1208507 threshold=517932 random=1726437 ext_ops=7769105 ext_fb=1294839
+PROGRESS iter=3487408 elapsed_s=6300.553 checks=54542429 fail=0 boundary=1220593 threshold=523112 random=1743703 ext_ops=7846803 ext_fb=1307789
+PROGRESS iter=3520660 elapsed_s=6360.556 checks=55062615 fail=0 boundary=1232231 threshold=528099 random=1760330 ext_ops=7921619 ext_fb=1320258
+PROGRESS iter=3554389 elapsed_s=6420.556 checks=55590091 fail=0 boundary=1244037 threshold=533159 random=1777193 ext_ops=7997508 ext_fb=1332906
+PROGRESS iter=3589290 elapsed_s=6480.557 checks=56135887 fail=0 boundary=1256252 threshold=538394 random=1794644 ext_ops=8076037 ext_fb=1345995
+PROGRESS iter=3622590 elapsed_s=6540.557 checks=56656629 fail=0 boundary=1267907 threshold=543389 random=1811294 ext_ops=8150961 ext_fb=1358481
+PROGRESS iter=3654180 elapsed_s=6600.557 checks=57150679 fail=0 boundary=1278963 threshold=548127 random=1827090 ext_ops=8222038 ext_fb=1370328
+PROGRESS iter=3686203 elapsed_s=6660.558 checks=57651381 fail=0 boundary=1290172 threshold=552931 random=1843100 ext_ops=8294091 ext_fb=1382337
+PROGRESS iter=3720637 elapsed_s=6720.564 checks=58189936 fail=0 boundary=1302223 threshold=558096 random=1860318 ext_ops=8371566 ext_fb=1395249
+PROGRESS iter=3753376 elapsed_s=6780.565 checks=58702017 fail=0 boundary=1313682 threshold=563007 random=1876687 ext_ops=8445231 ext_fb=1407527
+PROGRESS iter=3785653 elapsed_s=6840.567 checks=59206856 fail=0 boundary=1324979 threshold=567848 random=1892826 ext_ops=8517852 ext_fb=1419630
+PROGRESS iter=3817750 elapsed_s=6900.567 checks=59708859 fail=0 boundary=1336213 threshold=572663 random=1908874 ext_ops=8590072 ext_fb=1431666
+PROGRESS iter=3849705 elapsed_s=6960.567 checks=60208723 fail=0 boundary=1347397 threshold=577456 random=1924852 ext_ops=8661970 ext_fb=1443650
+PROGRESS iter=3883840 elapsed_s=7020.568 checks=60742432 fail=0 boundary=1359344 threshold=582576 random=1941920 ext_ops=8738775 ext_fb=1456451
+PROGRESS iter=3917884 elapsed_s=7080.568 checks=61274830 fail=0 boundary=1371260 threshold=587683 random=1958941 ext_ops=8815373 ext_fb=1469217
+PROGRESS iter=3950276 elapsed_s=7140.569 checks=61781470 fail=0 boundary=1382597 threshold=592542 random=1975137 ext_ops=8888255 ext_fb=1481364
+PROGRESS iter=3982193 elapsed_s=7200.599 checks=62280712 fail=0 boundary=1393768 threshold=597329 random=1991096 ext_ops=8960069 ext_fb=1493333
+PROGRESS iter=4015190 elapsed_s=7260.599 checks=62796646 fail=0 boundary=1405317 threshold=602279 random=2007594 ext_ops=9034312 ext_fb=1505706
+PROGRESS iter=4048220 elapsed_s=7320.603 checks=63313234 fail=0 boundary=1416877 threshold=607233 random=2024110 ext_ops=9108629 ext_fb=1518093
+PROGRESS iter=4082990 elapsed_s=7380.605 checks=63857001 fail=0 boundary=1429047 threshold=612449 random=2041494 ext_ops=9186862 ext_fb=1531131
+PROGRESS iter=4116688 elapsed_s=7440.606 checks=64384050 fail=0 boundary=1440841 threshold=617504 random=2058343 ext_ops=9262683 ext_fb=1543769
+PROGRESS iter=4149984 elapsed_s=7500.606 checks=64904742 fail=0 boundary=1452495 threshold=622498 random=2074991 ext_ops=9337599 ext_fb=1556255
+PROGRESS iter=4184360 elapsed_s=7560.607 checks=65442358 fail=0 boundary=1464526 threshold=627654 random=2092180 ext_ops=9414944 ext_fb=1569146
+PROGRESS iter=4217985 elapsed_s=7620.609 checks=65968270 fail=0 boundary=1476295 threshold=632698 random=2108992 ext_ops=9490600 ext_fb=1581755
+PROGRESS iter=4251796 elapsed_s=7680.610 checks=66497126 fail=0 boundary=1488129 threshold=637770 random=2125897 ext_ops=9566675 ext_fb=1594434
+PROGRESS iter=4286060 elapsed_s=7740.611 checks=67033170 fail=0 boundary=1500121 threshold=642909 random=2143030 ext_ops=9643769 ext_fb=1607283
+PROGRESS iter=4319854 elapsed_s=7800.611 checks=67561598 fail=0 boundary=1511949 threshold=647979 random=2159926 ext_ops=9719806 ext_fb=1619955
+PROGRESS iter=4353036 elapsed_s=7860.612 checks=68080485 fail=0 boundary=1523563 threshold=652956 random=2176517 ext_ops=9794464 ext_fb=1632399
+PROGRESS iter=4386757 elapsed_s=7920.612 checks=68607898 fail=0 boundary=1535365 threshold=658014 random=2193378 ext_ops=9870336 ext_fb=1645044
+PROGRESS iter=4419702 elapsed_s=7980.613 checks=69123179 fail=0 boundary=1546896 threshold=662956 random=2209850 ext_ops=9944463 ext_fb=1657398
+PROGRESS iter=4452837 elapsed_s=8040.643 checks=69641550 fail=0 boundary=1558493 threshold=667926 random=2226418 ext_ops=10019017 ext_fb=1669824
+PROGRESS iter=4484964 elapsed_s=8100.646 checks=70143881 fail=0 boundary=1569738 threshold=672745 random=2242481 ext_ops=10091302 ext_fb=1681872
+PROGRESS iter=4519684 elapsed_s=8160.648 checks=70686877 fail=0 boundary=1581890 threshold=677953 random=2259841 ext_ops=10169423 ext_fb=1694892
+PROGRESS iter=4553236 elapsed_s=8220.649 checks=71211720 fail=0 boundary=1593633 threshold=682986 random=2276617 ext_ops=10244915 ext_fb=1707474
+PROGRESS iter=4587948 elapsed_s=8280.649 checks=71754666 fail=0 boundary=1605782 threshold=688193 random=2293973 ext_ops=10323016 ext_fb=1720491
+PROGRESS iter=4622518 elapsed_s=8340.650 checks=72295288 fail=0 boundary=1617882 threshold=693378 random=2311258 ext_ops=10400800 ext_fb=1733454
+PROGRESS iter=4654539 elapsed_s=8400.651 checks=72796025 fail=0 boundary=1629089 threshold=698181 random=2327269 ext_ops=10472847 ext_fb=1745463
+PROGRESS iter=4688468 elapsed_s=8460.653 checks=73326600 fail=0 boundary=1640964 threshold=703271 random=2344233 ext_ops=10549187 ext_fb=1758186
+PROGRESS iter=4722965 elapsed_s=8520.654 checks=73866176 fail=0 boundary=1653038 threshold=708445 random=2361482 ext_ops=10626805 ext_fb=1771122
+PROGRESS iter=4756591 elapsed_s=8580.658 checks=74392033 fail=0 boundary=1664807 threshold=713489 random=2378295 ext_ops=10702464 ext_fb=1783733
+PROGRESS iter=4790620 elapsed_s=8640.660 checks=74924161 fail=0 boundary=1676717 threshold=718593 random=2395310 ext_ops=10779029 ext_fb=1796493
+PROGRESS iter=4823646 elapsed_s=8700.660 checks=75440495 fail=0 boundary=1688277 threshold=723547 random=2411822 ext_ops=10853337 ext_fb=1808877
+PROGRESS iter=4857190 elapsed_s=8760.662 checks=75965009 fail=0 boundary=1700017 threshold=728579 random=2428594 ext_ops=10928812 ext_fb=1821456
+PROGRESS iter=4891229 elapsed_s=8820.662 checks=76497378 fail=0 boundary=1711931 threshold=733685 random=2445613 ext_ops=11005399 ext_fb=1834221
+PROGRESS iter=4925243 elapsed_s=8880.663 checks=77029436 fail=0 boundary=1723836 threshold=738787 random=2462620 ext_ops=11081930 ext_fb=1846977
+PROGRESS iter=4959572 elapsed_s=8940.663 checks=77566295 fail=0 boundary=1735851 threshold=743936 random=2479785 ext_ops=11159171 ext_fb=1859850
+PROGRESS iter=4993131 elapsed_s=9000.667 checks=78091071 fail=0 boundary=1747596 threshold=748970 random=2496565 ext_ops=11234679 ext_fb=1872435
+PROGRESS iter=5027016 elapsed_s=9060.670 checks=78620956 fail=0 boundary=1759456 threshold=754053 random=2513507 ext_ops=11310921 ext_fb=1885142
+PROGRESS iter=5061465 elapsed_s=9120.672 checks=79159617 fail=0 boundary=1771513 threshold=759220 random=2530732 ext_ops=11388430 ext_fb=1898060
+PROGRESS iter=5095362 elapsed_s=9180.672 checks=79689759 fail=0 boundary=1783377 threshold=764305 random=2547680 ext_ops=11464699 ext_fb=1910772
+PROGRESS iter=5129684 elapsed_s=9240.672 checks=80226471 fail=0 boundary=1795390 threshold=769453 random=2564841 ext_ops=11541923 ext_fb=1923642
+PROGRESS iter=5162728 elapsed_s=9300.674 checks=80743185 fail=0 boundary=1806955 threshold=774410 random=2581363 ext_ops=11616273 ext_fb=1936034
+PROGRESS iter=5196965 elapsed_s=9360.675 checks=81278736 fail=0 boundary=1818938 threshold=779545 random=2598482 ext_ops=11693305 ext_fb=1948872
+PROGRESS iter=5231250 elapsed_s=9420.675 checks=81814989 fail=0 boundary=1830938 threshold=784688 random=2615624 ext_ops=11770447 ext_fb=1961730
+PROGRESS iter=5265220 elapsed_s=9480.675 checks=82346282 fail=0 boundary=1842827 threshold=789783 random=2632610 ext_ops=11846879 ext_fb=1974468
+PROGRESS iter=5299120 elapsed_s=9540.678 checks=82876527 fail=0 boundary=1854692 threshold=794868 random=2649560 ext_ops=11923155 ext_fb=1987181
+PROGRESS iter=5331675 elapsed_s=9600.678 checks=83385581 fail=0 boundary=1866087 threshold=799752 random=2665836 ext_ops=11996403 ext_fb=1999389
+PROGRESS iter=5365160 elapsed_s=9660.680 checks=83909272 fail=0 boundary=1877806 threshold=804774 random=2682580 ext_ops=12071744 ext_fb=2011946
+PROGRESS iter=5400403 elapsed_s=9720.681 checks=84460430 fail=0 boundary=1890142 threshold=810061 random=2700200 ext_ops=12151041 ext_fb=2025162
+PROGRESS iter=5435339 elapsed_s=9780.683 checks=85006792 fail=0 boundary=1902369 threshold=815301 random=2717669 ext_ops=12229646 ext_fb=2038263
+PROGRESS iter=5469445 elapsed_s=9840.684 checks=85540258 fail=0 boundary=1914306 threshold=820417 random=2734722 ext_ops=12306384 ext_fb=2051052
+PROGRESS iter=5502128 elapsed_s=9900.692 checks=86051354 fail=0 boundary=1925745 threshold=825320 random=2751063 ext_ops=12379922 ext_fb=2063309
+PROGRESS iter=5535408 elapsed_s=9960.696 checks=86571987 fail=0 boundary=1937393 threshold=830312 random=2767703 ext_ops=12454803 ext_fb=2075789
+PROGRESS iter=5569822 elapsed_s=10020.696 checks=87110193 fail=0 boundary=1949438 threshold=835474 random=2784910 ext_ops=12532234 ext_fb=2088693
+PROGRESS iter=5603776 elapsed_s=10080.697 checks=87641230 fail=0 boundary=1961322 threshold=840567 random=2801887 ext_ops=12608631 ext_fb=2101427
+PROGRESS iter=5637937 elapsed_s=10140.700 checks=88175553 fail=0 boundary=1973278 threshold=845691 random=2818968 ext_ops=12685493 ext_fb=2114237
+PROGRESS iter=5670508 elapsed_s=10200.702 checks=88684971 fail=0 boundary=1984678 threshold=850577 random=2835253 ext_ops=12758777 ext_fb=2126451
+PROGRESS iter=5702840 elapsed_s=10260.704 checks=89190695 fail=0 boundary=1995994 threshold=855426 random=2851420 ext_ops=12831524 ext_fb=2138576
+PROGRESS iter=5737334 elapsed_s=10320.705 checks=89730179 fail=0 boundary=2008067 threshold=860601 random=2868666 ext_ops=12909136 ext_fb=2151510
+PROGRESS iter=5769486 elapsed_s=10380.706 checks=90233131 fail=0 boundary=2019321 threshold=865423 random=2884742 ext_ops=12981477 ext_fb=2163567
+PROGRESS iter=5804184 elapsed_s=10440.708 checks=90775864 fail=0 boundary=2031465 threshold=870628 random=2902091 ext_ops=13059549 ext_fb=2176580
+PROGRESS iter=5837715 elapsed_s=10500.708 checks=91300275 fail=0 boundary=2043201 threshold=875658 random=2918856 ext_ops=13134993 ext_fb=2189154
+PROGRESS iter=5871608 elapsed_s=10560.710 checks=91830436 fail=0 boundary=2055063 threshold=880742 random=2935803 ext_ops=13211252 ext_fb=2201864
+PROGRESS iter=5906008 elapsed_s=10620.712 checks=92368495 fail=0 boundary=2067103 threshold=885902 random=2953003 ext_ops=13288653 ext_fb=2214764
+PROGRESS iter=5939512 elapsed_s=10680.713 checks=92892517 fail=0 boundary=2078830 threshold=890927 random=2969755 ext_ops=13364037 ext_fb=2227328
+PROGRESS iter=5972308 elapsed_s=10740.722 checks=93405324 fail=0 boundary=2090308 threshold=895847 random=2986153 ext_ops=13437827 ext_fb=2239626
+PROGRESS iter=6005304 elapsed_s=10800.724 checks=93921417 fail=0 boundary=2101857 threshold=900796 random=3002651 ext_ops=13512069 ext_fb=2252000
+PROGRESS iter=6039239 elapsed_s=10860.725 checks=94452080 fail=0 boundary=2113734 threshold=905886 random=3019619 ext_ops=13588423 ext_fb=2264726
+PROGRESS iter=6072148 elapsed_s=10920.729 checks=94966691 fail=0 boundary=2125252 threshold=910823 random=3036073 ext_ops=13662467 ext_fb=2277066
+PROGRESS iter=6106420 elapsed_s=10980.729 checks=95502743 fail=0 boundary=2137247 threshold=915963 random=3053210 ext_ops=13739579 ext_fb=2289918
+PROGRESS iter=6139622 elapsed_s=11040.730 checks=96021846 fail=0 boundary=2148868 threshold=920944 random=3069810 ext_ops=13814284 ext_fb=2302368
+PROGRESS iter=6172232 elapsed_s=11100.731 checks=96531936 fail=0 boundary=2160282 threshold=925835 random=3086115 ext_ops=13887656 ext_fb=2314598
+PROGRESS iter=6206078 elapsed_s=11160.731 checks=97061261 fail=0 boundary=2172128 threshold=930912 random=3103038 ext_ops=13963810 ext_fb=2327289
+PROGRESS iter=6240519 elapsed_s=11220.731 checks=97599748 fail=0 boundary=2184182 threshold=936078 random=3120259 ext_ops=14041303 ext_fb=2340206
+PROGRESS iter=6274640 elapsed_s=11280.734 checks=98133429 fail=0 boundary=2196124 threshold=941196 random=3137320 ext_ops=14118074 ext_fb=2353001
+PROGRESS iter=6307899 elapsed_s=11341.131 checks=98653435 fail=0 boundary=2207765 threshold=946185 random=3153949 ext_ops=14192907 ext_fb=2365473
+PROGRESS iter=6341416 elapsed_s=11401.132 checks=99177598 fail=0 boundary=2219496 threshold=951213 random=3170707 ext_ops=14268321 ext_fb=2378042
+PROGRESS iter=6376723 elapsed_s=11461.133 checks=99729885 fail=0 boundary=2231854 threshold=956509 random=3188360 ext_ops=14347761 ext_fb=2391282
+PROGRESS iter=6411166 elapsed_s=11521.133 checks=100268644 fail=0 boundary=2243909 threshold=961675 random=3205582 ext_ops=14425258 ext_fb=2404197
+PROGRESS iter=6444160 elapsed_s=11581.140 checks=100784696 fail=0 boundary=2255456 threshold=966624 random=3222080 ext_ops=14499495 ext_fb=2416571
+PROGRESS iter=6478099 elapsed_s=11641.141 checks=101315427 fail=0 boundary=2267335 threshold=971715 random=3239049 ext_ops=14575857 ext_fb=2429298
+PROGRESS iter=6511368 elapsed_s=11701.142 checks=101835699 fail=0 boundary=2278979 threshold=976706 random=3255683 ext_ops=14650713 ext_fb=2441774
+PROGRESS iter=6545890 elapsed_s=11761.146 checks=102375597 fail=0 boundary=2291062 threshold=981884 random=3272944 ext_ops=14728386 ext_fb=2454720
+PROGRESS iter=6579017 elapsed_s=11821.146 checks=102893735 fail=0 boundary=2302656 threshold=986853 random=3289508 ext_ops=14802923 ext_fb=2467142
+PROGRESS iter=6611865 elapsed_s=11881.147 checks=103407379 fail=0 boundary=2314153 threshold=991780 random=3305932 ext_ops=14876830 ext_fb=2479460
+PROGRESS iter=6646097 elapsed_s=11941.149 checks=103942735 fail=0 boundary=2326134 threshold=996915 random=3323048 ext_ops=14953853 ext_fb=2492297
+PROGRESS iter=6678971 elapsed_s=12001.150 checks=104456869 fail=0 boundary=2337640 threshold=1001846 random=3339485 ext_ops=15027818 ext_fb=2504625
+PROGRESS iter=6711165 elapsed_s=12061.151 checks=104960539 fail=0 boundary=2348908 threshold=1006675 random=3355582 ext_ops=15100255 ext_fb=2516697
+PROGRESS iter=6745101 elapsed_s=12121.151 checks=105491255 fail=0 boundary=2360786 threshold=1011765 random=3372550 ext_ops=15176611 ext_fb=2529423
+PROGRESS iter=6779325 elapsed_s=12181.153 checks=106026693 fail=0 boundary=2372764 threshold=1016899 random=3389662 ext_ops=15253615 ext_fb=2542257
+PROGRESS iter=6813531 elapsed_s=12241.157 checks=106561744 fail=0 boundary=2384736 threshold=1022030 random=3406765 ext_ops=15330579 ext_fb=2555085
+PROGRESS iter=6847676 elapsed_s=12301.159 checks=107095806 fail=0 boundary=2396687 threshold=1027152 random=3423837 ext_ops=15407405 ext_fb=2567889
+PROGRESS iter=6882437 elapsed_s=12361.162 checks=107639380 fail=0 boundary=2408853 threshold=1032366 random=3441218 ext_ops=15485617 ext_fb=2580924
+PROGRESS iter=6916781 elapsed_s=12421.162 checks=108176447 fail=0 boundary=2420874 threshold=1037517 random=3458390 ext_ops=15562891 ext_fb=2593803
+PROGRESS iter=6950936 elapsed_s=12481.165 checks=108710436 fail=0 boundary=2432828 threshold=1042641 random=3475467 ext_ops=15639740 ext_fb=2606612
+PROGRESS iter=6985072 elapsed_s=12541.166 checks=109244321 fail=0 boundary=2444776 threshold=1047761 random=3492535 ext_ops=15716547 ext_fb=2619413
+PROGRESS iter=7019120 elapsed_s=12601.167 checks=109776828 fail=0 boundary=2456692 threshold=1052868 random=3509560 ext_ops=15793154 ext_fb=2632181
+PROGRESS iter=7053460 elapsed_s=12661.167 checks=110313876 fail=0 boundary=2468711 threshold=1058019 random=3526730 ext_ops=15870419 ext_fb=2645058
+PROGRESS iter=7087160 elapsed_s=12721.192 checks=110840931 fail=0 boundary=2480506 threshold=1063074 random=3543580 ext_ops=15946244 ext_fb=2657696
+PROGRESS iter=7120766 elapsed_s=12781.194 checks=111366601 fail=0 boundary=2492269 threshold=1068115 random=3560382 ext_ops=16021858 ext_fb=2670297
+PROGRESS iter=7155468 elapsed_s=12841.194 checks=111909290 fail=0 boundary=2504414 threshold=1073321 random=3577733 ext_ops=16099936 ext_fb=2683311
+PROGRESS iter=7189519 elapsed_s=12901.199 checks=112441761 fail=0 boundary=2516332 threshold=1078428 random=3594759 ext_ops=16176552 ext_fb=2696081
+PROGRESS iter=7224536 elapsed_s=12961.202 checks=112989331 fail=0 boundary=2528588 threshold=1083681 random=3612267 ext_ops=16255340 ext_fb=2709212
+PROGRESS iter=7259284 elapsed_s=13021.203 checks=113532788 fail=0 boundary=2540750 threshold=1088893 random=3629641 ext_ops=16333523 ext_fb=2722242
+PROGRESS iter=7293330 elapsed_s=13081.203 checks=114065083 fail=0 boundary=2552666 threshold=1094000 random=3646664 ext_ops=16410127 ext_fb=2735010
+PROGRESS iter=7326413 elapsed_s=13141.203 checks=114582487 fail=0 boundary=2564245 threshold=1098962 random=3663206 ext_ops=16484563 ext_fb=2747415
+PROGRESS iter=7360065 elapsed_s=13201.206 checks=115108844 fail=0 boundary=2576023 threshold=1104010 random=3680032 ext_ops=16560280 ext_fb=2760035
+PROGRESS iter=7395005 elapsed_s=13261.207 checks=115655244 fail=0 boundary=2588252 threshold=1109251 random=3697502 ext_ops=16638895 ext_fb=2773137
+PROGRESS iter=7429182 elapsed_s=13321.207 checks=116189716 fail=0 boundary=2600214 threshold=1114378 random=3714590 ext_ops=16715793 ext_fb=2785953
+PROGRESS iter=7462540 elapsed_s=13381.207 checks=116711515 fail=0 boundary=2611889 threshold=1119381 random=3731270 ext_ops=16790849 ext_fb=2798463
+PROGRESS iter=7497379 elapsed_s=13441.209 checks=117256379 fail=0 boundary=2624083 threshold=1124607 random=3748689 ext_ops=16869237 ext_fb=2811528
+PROGRESS iter=7531676 elapsed_s=13501.209 checks=117792767 fail=0 boundary=2636087 threshold=1129752 random=3765837 ext_ops=16946405 ext_fb=2824389
+PROGRESS iter=7566766 elapsed_s=13561.210 checks=118341612 fail=0 boundary=2648369 threshold=1135015 random=3783382 ext_ops=17025358 ext_fb=2837547
+PROGRESS iter=7600500 elapsed_s=13621.212 checks=118869217 fail=0 boundary=2660175 threshold=1140075 random=3800250 ext_ops=17101258 ext_fb=2850198
+PROGRESS iter=7635788 elapsed_s=13681.214 checks=119421188 fail=0 boundary=2672526 threshold=1145369 random=3817893 ext_ops=17180657 ext_fb=2863431
+PROGRESS iter=7670284 elapsed_s=13741.214 checks=119960633 fail=0 boundary=2684600 threshold=1150543 random=3835141 ext_ops=17258273 ext_fb=2876367
+PROGRESS iter=7702795 elapsed_s=13801.214 checks=120469184 fail=0 boundary=2695979 threshold=1155420 random=3851396 ext_ops=17331423 ext_fb=2888559
+PROGRESS iter=7734404 elapsed_s=13861.216 checks=120963718 fail=0 boundary=2707042 threshold=1160161 random=3867201 ext_ops=17402543 ext_fb=2900412
+PROGRESS iter=7769380 elapsed_s=13921.217 checks=121510700 fail=0 boundary=2719283 threshold=1165407 random=3884690 ext_ops=17481239 ext_fb=2913528
+PROGRESS iter=7802389 elapsed_s=13981.218 checks=122026949 fail=0 boundary=2730837 threshold=1170359 random=3901193 ext_ops=17555508 ext_fb=2925906
+PROGRESS iter=7835150 elapsed_s=14041.220 checks=122539379 fail=0 boundary=2742303 threshold=1175273 random=3917574 ext_ops=17629222 ext_fb=2938191
+PROGRESS iter=7867809 elapsed_s=14101.220 checks=123050089 fail=0 boundary=2753734 threshold=1180172 random=3933903 ext_ops=17702704 ext_fb=2950439
+PROGRESS iter=7900560 elapsed_s=14161.223 checks=123562244 fail=0 boundary=2765196 threshold=1185084 random=3950280 ext_ops=17776395 ext_fb=2962721
+PROGRESS iter=7933683 elapsed_s=14221.224 checks=124080112 fail=0 boundary=2776790 threshold=1190053 random=3966840 ext_ops=17850921 ext_fb=2975142
+PROGRESS iter=7967040 elapsed_s=14281.229 checks=124601811 fail=0 boundary=2788464 threshold=1195056 random=3983520 ext_ops=17925975 ext_fb=2987651
+PROGRESS iter=8001312 elapsed_s=14341.231 checks=125137735 fail=0 boundary=2800460 threshold=1200197 random=4000655 ext_ops=18003087 ext_fb=3000503
+PROGRESS iter=8034590 elapsed_s=14401.231 checks=125658238 fail=0 boundary=2812107 threshold=1205189 random=4017294 ext_ops=18077962 ext_fb=3012981
+PROGRESS iter=8068545 elapsed_s=14461.232 checks=126189289 fail=0 boundary=2823991 threshold=1210282 random=4034272 ext_ops=18154360 ext_fb=3025715
+PROGRESS iter=8102246 elapsed_s=14521.232 checks=126716164 fail=0 boundary=2835787 threshold=1215337 random=4051122 ext_ops=18230188 ext_fb=3038352
+PROGRESS iter=8135296 elapsed_s=14581.233 checks=127232927 fail=0 boundary=2847354 threshold=1220295 random=4067647 ext_ops=18304551 ext_fb=3050747
+PROGRESS iter=8169320 elapsed_s=14641.239 checks=127764976 fail=0 boundary=2859262 threshold=1225398 random=4084660 ext_ops=18381104 ext_fb=3063506
+PROGRESS iter=8203371 elapsed_s=14701.241 checks=128297579 fail=0 boundary=2871180 threshold=1230506 random=4101685 ext_ops=18457719 ext_fb=3076275
+PROGRESS iter=8238060 elapsed_s=14761.247 checks=128840115 fail=0 boundary=2883321 threshold=1235709 random=4119030 ext_ops=18535768 ext_fb=3089283
+PROGRESS iter=8271958 elapsed_s=14821.248 checks=129370270 fail=0 boundary=2895186 threshold=1240794 random=4135978 ext_ops=18612040 ext_fb=3101994
+PROGRESS iter=8305980 elapsed_s=14881.251 checks=129902455 fail=0 boundary=2907093 threshold=1245897 random=4152990 ext_ops=18688588 ext_fb=3114753
+PROGRESS iter=8339456 elapsed_s=14941.253 checks=130425996 fail=0 boundary=2918810 threshold=1250919 random=4169727 ext_ops=18763910 ext_fb=3127307
+PROGRESS iter=8374077 elapsed_s=15001.253 checks=130967404 fail=0 boundary=2930927 threshold=1256112 random=4187038 ext_ops=18841807 ext_fb=3140289
+PROGRESS iter=8409083 elapsed_s=15061.254 checks=131514824 fail=0 boundary=2943180 threshold=1261363 random=4204540 ext_ops=18920570 ext_fb=3153417
+PROGRESS iter=8444016 elapsed_s=15121.257 checks=132061181 fail=0 boundary=2955406 threshold=1266603 random=4222007 ext_ops=18999171 ext_fb=3166517
+PROGRESS iter=8479336 elapsed_s=15181.258 checks=132613543 fail=0 boundary=2967768 threshold=1271901 random=4239667 ext_ops=19078641 ext_fb=3179762
+PROGRESS iter=8512613 elapsed_s=15241.260 checks=133134037 fail=0 boundary=2979415 threshold=1276892 random=4256306 ext_ops=19153513 ext_fb=3192240
+PROGRESS iter=8545951 elapsed_s=15301.260 checks=133655488 fail=0 boundary=2991083 threshold=1281893 random=4272975 ext_ops=19228524 ext_fb=3204743
+PROGRESS iter=8580088 elapsed_s=15361.263 checks=134189468 fail=0 boundary=3003031 threshold=1287014 random=4290043 ext_ops=19305333 ext_fb=3217544
+PROGRESS iter=8614198 elapsed_s=15421.263 checks=134722873 fail=0 boundary=3014970 threshold=1292130 random=4307098 ext_ops=19382080 ext_fb=3230334
+PROGRESS iter=8647825 elapsed_s=15481.263 checks=135248780 fail=0 boundary=3026739 threshold=1297174 random=4323912 ext_ops=19457741 ext_fb=3242945
+PROGRESS iter=8683142 elapsed_s=15541.264 checks=135801021 fail=0 boundary=3039100 threshold=1302472 random=4341570 ext_ops=19537204 ext_fb=3256188
+PROGRESS iter=8717299 elapsed_s=15601.267 checks=136335210 fail=0 boundary=3051055 threshold=1307595 random=4358649 ext_ops=19614057 ext_fb=3268998
+PROGRESS iter=8752005 elapsed_s=15661.268 checks=136878054 fail=0 boundary=3063202 threshold=1312801 random=4376002 ext_ops=19692145 ext_fb=3282012
+PROGRESS iter=8785116 elapsed_s=15721.269 checks=137396057 fail=0 boundary=3074791 threshold=1317768 random=4392557 ext_ops=19766644 ext_fb=3294429
+PROGRESS iter=8818011 elapsed_s=15781.269 checks=137910567 fail=0 boundary=3086304 threshold=1322702 random=4409005 ext_ops=19840659 ext_fb=3306765
+PROGRESS iter=8850926 elapsed_s=15841.270 checks=138425309 fail=0 boundary=3097825 threshold=1327639 random=4425462 ext_ops=19914718 ext_fb=3319107
+PROGRESS iter=8882843 elapsed_s=15901.271 checks=138924458 fail=0 boundary=3108996 threshold=1332427 random=4441420 ext_ops=19986530 ext_fb=3331077
+PROGRESS iter=8917394 elapsed_s=15961.271 checks=139464758 fail=0 boundary=3121088 threshold=1337610 random=4458696 ext_ops=20064271 ext_fb=3344034
+PROGRESS iter=8952757 elapsed_s=16021.273 checks=140017729 fail=0 boundary=3133465 threshold=1342914 random=4476378 ext_ops=20143836 ext_fb=3357294
+PROGRESS iter=8986646 elapsed_s=16081.274 checks=140547747 fail=0 boundary=3145327 threshold=1347997 random=4493322 ext_ops=20220088 ext_fb=3370002
+PROGRESS iter=9022328 elapsed_s=16141.276 checks=141105799 fail=0 boundary=3157815 threshold=1353350 random=4511163 ext_ops=20300372 ext_fb=3383384
+PROGRESS iter=9056054 elapsed_s=16201.277 checks=141633248 fail=0 boundary=3169619 threshold=1358409 random=4528026 ext_ops=20376256 ext_fb=3396030
+PROGRESS iter=9091592 elapsed_s=16261.279 checks=142189104 fail=0 boundary=3182058 threshold=1363739 random=4545795 ext_ops=20456216 ext_fb=3409358
+PROGRESS iter=9126347 elapsed_s=16321.279 checks=142732687 fail=0 boundary=3194222 threshold=1368953 random=4563172 ext_ops=20534414 ext_fb=3422391
+PROGRESS iter=9161998 elapsed_s=16381.280 checks=143290124 fail=0 boundary=3206700 threshold=1374300 random=4580998 ext_ops=20614630 ext_fb=3435759
+PROGRESS iter=9196923 elapsed_s=16441.280 checks=143836374 fail=0 boundary=3218924 threshold=1379539 random=4598460 ext_ops=20693211 ext_fb=3448857
+PROGRESS iter=9231360 elapsed_s=16501.291 checks=144374929 fail=0 boundary=3230976 threshold=1384704 random=4615680 ext_ops=20770695 ext_fb=3461771
+PROGRESS iter=9266676 elapsed_s=16561.291 checks=144927231 fail=0 boundary=3243337 threshold=1390002 random=4633337 ext_ops=20850154 ext_fb=3475014
+PROGRESS iter=9300753 elapsed_s=16621.293 checks=145460039 fail=0 boundary=3255264 threshold=1395113 random=4650376 ext_ops=20926828 ext_fb=3487793
+PROGRESS iter=9335561 elapsed_s=16681.293 checks=146004407 fail=0 boundary=3267447 threshold=1400334 random=4667780 ext_ops=21005147 ext_fb=3500846
+PROGRESS iter=9370491 elapsed_s=16741.294 checks=146550750 fail=0 boundary=3279672 threshold=1405574 random=4685245 ext_ops=21083739 ext_fb=3513945
+PROGRESS iter=9404805 elapsed_s=16801.295 checks=147087478 fail=0 boundary=3291682 threshold=1410721 random=4702402 ext_ops=21160945 ext_fb=3526812
+PROGRESS iter=9439603 elapsed_s=16861.295 checks=147631696 fail=0 boundary=3303862 threshold=1415941 random=4719800 ext_ops=21239241 ext_fb=3539862
+PROGRESS iter=9474204 elapsed_s=16921.311 checks=148172957 fail=0 boundary=3315972 threshold=1421131 random=4737101 ext_ops=21317092 ext_fb=3552837
+PROGRESS iter=9508879 elapsed_s=16981.312 checks=148715390 fail=0 boundary=3328108 threshold=1426332 random=4754439 ext_ops=21395112 ext_fb=3565841
+PROGRESS iter=9543565 elapsed_s=17041.313 checks=149257788 fail=0 boundary=3340248 threshold=1431535 random=4771782 ext_ops=21473154 ext_fb=3578847
+PROGRESS iter=9577333 elapsed_s=17101.314 checks=149786012 fail=0 boundary=3352067 threshold=1436600 random=4788666 ext_ops=21549132 ext_fb=3591510
+PROGRESS iter=9611976 elapsed_s=17161.316 checks=150327686 fail=0 boundary=3364192 threshold=1441797 random=4805987 ext_ops=21627081 ext_fb=3604502
+PROGRESS iter=9645079 elapsed_s=17221.319 checks=150845412 fail=0 boundary=3375778 threshold=1446762 random=4822539 ext_ops=21701562 ext_fb=3616916
+PROGRESS iter=9681064 elapsed_s=17281.320 checks=151408237 fail=0 boundary=3388373 threshold=1452160 random=4840531 ext_ops=21782529 ext_fb=3630410
+PROGRESS iter=9715628 elapsed_s=17341.327 checks=151948796 fail=0 boundary=3400470 threshold=1457345 random=4857813 ext_ops=21860297 ext_fb=3643371
+============================================================
+RESULT=PASS
+checks=152215657
+fail=0
+seed=0x0000000078c42e95
+iterations=9732690
+elapsed_s=17371.096
+requested_s=17371.000
+boundary_iters=3406442
+threshold_iters=1459904
+random_iters=4866344
+boundary_ratio=0.350000
+boundary_target=0.350000
+threshold_ratio=0.150000
+threshold_target=0.150000
+ext_ops=21898687
+ext_fallbacks=3649770
+cuda_checks=10949321
+cuda_fail=0
+cuda_kernel_ops=7299639
+cuda_warp_tail_ops=2433184
+cuda_shared_boundary_ops=1216590
+cuda_capacity_boundaries=2433178
+cuda_batch_boundaries=5
+cuda_batch_ops=1216592
+cuda_fastpath_switches=1216592
+cuda_minlimb_boundaries=1216591
+cuda_selector_fallbacks=1216594
+parallel_checks=9732691
+parallel_fail=0
+backend_checks=6
+backend_fail=0
+ext_backend_checks=2433176
+ext_backend_fail=0
+ext_backend_ops=2433172
+============================================================

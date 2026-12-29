@@ -1,0 +1,84 @@
+Myriad test_24h START seed=0x9e3779b97f4a7c15 duration_s=1100.000 progress_s=60.000 max_iters=0 boundary_target=0.350 threshold_target=0.150 strict_ratios=1
+EXT_BACKEND_ACTIVE=opencl (usable: NVIDIA GeForce RTX 5060 (unverified))
+EXT_BACKEND_ACTIVE=isa (GJ-ISA reference VM (opt-in extension))
+EXT_BACKEND_ACTIVE=jit (GJ-JIT template engine supported on this host)
+DIRECTED begin
+DIRECTED done checks=1470 fail=0 elapsed_s=0.271
+CUDA_BEGIN opt_in=1 compiled=MYRIAD_ENABLE_CUDA=1
+CUDA_INFO=NVIDIA CUDA [cuda, verified] ; NVIDIA GeForce RTX 5060 [opencl, unverified]
+CUDA_RESULT=PASS checks=44 fail=0 kernel_ops=122
+PARALLEL_BEGIN threads=16 max_threads=16 par_min=200 kpar_min=112 backend=avx2 arch=x86_64
+PARALLEL_RESULT=PASS checks=1 fail=0
+BACKENDS_BEGIN count=6 list=auto,scalar,sse2,avx1,avx2,avx512
+BACKEND_BEGIN requested=auto actual=avx2 expected=avx2 env_req=auto arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=auto rc=0
+BACKEND_BEGIN requested=scalar actual=scalar expected=scalar env_req=scalar arch=x86_64 caps=0x0 sse2=0 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=scalar checks=157 fail=0
+BACKEND_CHILD backend=scalar rc=0
+BACKEND_BEGIN requested=sse2 actual=sse2 expected=sse2 env_req=sse2 arch=x86_64 caps=0x10 sse2=1 avx1=0 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=sse2 checks=157 fail=0
+BACKEND_CHILD backend=sse2 rc=0
+BACKEND_BEGIN requested=avx1 actual=avx1 expected=avx1 env_req=avx1 arch=x86_64 caps=0x11 sse2=1 avx1=1 avx2=0 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx1 checks=157 fail=0
+BACKEND_CHILD backend=avx1 rc=0
+BACKEND_BEGIN requested=avx2 actual=avx2 expected=avx2 env_req=avx2 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx2 rc=0
+BACKEND_BEGIN requested=avx512 actual=avx2 expected=avx2 env_req=avx512 arch=x86_64 caps=0x1f sse2=1 avx1=1 avx2=1 avx512=0 neon=0
+BACKEND_RESULT=PASS backend=avx2 checks=157 fail=0
+BACKEND_CHILD backend=avx512 rc=0
+PROGRESS iter=24510 elapsed_s=60.006 checks=384770 fail=0 boundary=8579 threshold=3677 random=12254 ext_ops=55281 ext_fb=9201
+PROGRESS iter=50165 elapsed_s=120.181 checks=786002 fail=0 boundary=17558 threshold=7525 random=25082 ext_ops=113005 ext_fb=18822
+PROGRESS iter=75033 elapsed_s=180.188 checks=1174876 fail=0 boundary=26262 threshold=11255 random=37516 ext_ops=168958 ext_fb=28148
+PROGRESS iter=102116 elapsed_s=240.189 checks=1598436 fail=0 boundary=35741 threshold=15318 random=51057 ext_ops=229895 ext_fb=38304
+PROGRESS iter=128673 elapsed_s=300.190 checks=2013745 fail=0 boundary=45036 threshold=19301 random=64336 ext_ops=289648 ext_fb=48263
+PROGRESS iter=154640 elapsed_s=360.192 checks=2419758 fail=0 boundary=54124 threshold=23196 random=77320 ext_ops=348074 ext_fb=58001
+PROGRESS iter=182027 elapsed_s=420.193 checks=2848141 fail=0 boundary=63710 threshold=27305 random=91012 ext_ops=409694 ext_fb=68271
+PROGRESS iter=210073 elapsed_s=480.195 checks=3286842 fail=0 boundary=73526 threshold=31511 random=105036 ext_ops=472799 ext_fb=78788
+PROGRESS iter=236076 elapsed_s=540.200 checks=3693521 fail=0 boundary=82627 threshold=35412 random=118037 ext_ops=531304 ext_fb=88539
+PROGRESS iter=263102 elapsed_s=600.200 checks=4116204 fail=0 boundary=92086 threshold=39466 random=131550 ext_ops=592114 ext_fb=98673
+PROGRESS iter=290048 elapsed_s=660.202 checks=4537686 fail=0 boundary=101517 threshold=43508 random=145023 ext_ops=652742 ext_fb=108779
+PROGRESS iter=314953 elapsed_s=720.205 checks=4927303 fail=0 boundary=110234 threshold=47243 random=157476 ext_ops=708779 ext_fb=118118
+PROGRESS iter=345925 elapsed_s=780.206 checks=5411718 fail=0 boundary=121074 threshold=51889 random=172962 ext_ops=778464 ext_fb=129732
+PROGRESS iter=376642 elapsed_s=840.206 checks=5892170 fail=0 boundary=131825 threshold=56497 random=188320 ext_ops=847578 ext_fb=141252
+PROGRESS iter=406464 elapsed_s=900.208 checks=6358666 fail=0 boundary=142263 threshold=60970 random=203231 ext_ops=914679 ext_fb=152435
+PROGRESS iter=432566 elapsed_s=960.209 checks=6766858 fail=0 boundary=151399 threshold=64885 random=216282 ext_ops=973408 ext_fb=162222
+PROGRESS iter=459552 elapsed_s=1020.209 checks=7188917 fail=0 boundary=160844 threshold=68933 random=229775 ext_ops=1034127 ext_fb=172343
+PROGRESS iter=487019 elapsed_s=1080.210 checks=7618485 fail=0 boundary=170457 threshold=73053 random=243509 ext_ops=1095926 ext_fb=182643
+============================================================
+RESULT=PASS
+checks=7756436
+fail=0
+seed=0x9e3779b97f4a7c15
+iterations=495837
+elapsed_s=1100.000
+requested_s=1100.000
+boundary_iters=173543
+threshold_iters=74376
+random_iters=247918
+boundary_ratio=0.350000
+boundary_target=0.350000
+threshold_ratio=0.150001
+threshold_target=0.150000
+ext_ops=1115767
+ext_fallbacks=185949
+cuda_checks=557861
+cuda_fail=0
+cuda_kernel_ops=371999
+cuda_warp_tail_ops=123971
+cuda_shared_boundary_ops=61983
+cuda_capacity_boundaries=123964
+cuda_batch_boundaries=5
+cuda_batch_ops=61985
+cuda_fastpath_switches=61986
+cuda_minlimb_boundaries=61984
+cuda_selector_fallbacks=61987
+parallel_checks=495838
+parallel_fail=0
+backend_checks=6
+backend_fail=0
+ext_backend_checks=123963
+ext_backend_fail=0
+ext_backend_ops=123959
+============================================================
