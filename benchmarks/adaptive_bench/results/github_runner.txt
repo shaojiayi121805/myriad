@@ -1,0 +1,252 @@
+### GitHub-hosted runner environment
+date_utc=2027-01-01T13:15:07Z
+Linux runnervmtxfie 7.0.0-1024-azure #25-Ubuntu SMP PREEMPT Wed Dec  2 14:21:04 UTC 2026 x86_64 GNU/Linux
+nproc=4
+CPU(s):                                  4
+Vendor ID:                               AuthenticAMD
+Model name:                              AMD EPYC 7763 64-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      2
+Socket(s):                               1
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl tsc_reliable nonstop_tsc cpuid extd_apicid aperfmperf tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw topoext vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves user_shstk clzero xsaveerptr rdpru arat npt nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload umip vaes vpclmulqdq rdpid fsrm
+NUMA node0 CPU(s):                       0-3
+g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+
+### Install GMP
+Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
+Get:6 https://packages.microsoft.com/ubuntu/26.04/prod resolute InRelease [3964 B]
+Hit:2 http://azure.archive.ubuntu.com/ubuntu resolute InRelease
+Get:3 http://azure.archive.ubuntu.com/ubuntu resolute-updates InRelease [137 kB]
+Get:4 http://azure.archive.ubuntu.com/ubuntu resolute-backports InRelease [137 kB]
+Get:5 http://azure.archive.ubuntu.com/ubuntu resolute-security InRelease [137 kB]
+Get:7 https://packages.microsoft.com/ubuntu/26.04/prod resolute/main amd64 Packages [257 kB]
+Get:8 https://packages.microsoft.com/ubuntu/26.04/prod resolute/main armhf Packages [1191 B]
+Get:9 https://packages.microsoft.com/ubuntu/26.04/prod resolute/main arm64 Packages [239 kB]
+Get:10 http://azure.archive.ubuntu.com/ubuntu resolute-updates/main amd64v3 Packages [1095 kB]
+Get:11 http://azure.archive.ubuntu.com/ubuntu resolute-updates/main Translation-en [239 kB]
+Get:12 http://azure.archive.ubuntu.com/ubuntu resolute-updates/universe amd64v3 Packages [823 kB]
+Get:13 http://azure.archive.ubuntu.com/ubuntu resolute-updates/universe Translation-en [188 kB]
+Get:14 http://azure.archive.ubuntu.com/ubuntu resolute-updates/restricted amd64v3 Packages [793 kB]
+Get:15 http://azure.archive.ubuntu.com/ubuntu resolute-updates/restricted Translation-en [167 kB]
+Get:16 http://azure.archive.ubuntu.com/ubuntu resolute-updates/multiverse amd64v3 Packages [34.5 kB]
+Get:17 http://azure.archive.ubuntu.com/ubuntu resolute-security/main amd64v3 Packages [924 kB]
+Get:18 http://azure.archive.ubuntu.com/ubuntu resolute-security/main Translation-en [198 kB]
+Get:19 http://azure.archive.ubuntu.com/ubuntu resolute-security/universe amd64v3 Packages [631 kB]
+Get:20 http://azure.archive.ubuntu.com/ubuntu resolute-security/universe Translation-en [129 kB]
+Get:21 http://azure.archive.ubuntu.com/ubuntu resolute-security/restricted amd64v3 Packages [754 kB]
+Get:22 http://azure.archive.ubuntu.com/ubuntu resolute-security/restricted Translation-en [159 kB]
+Get:23 http://azure.archive.ubuntu.com/ubuntu resolute-security/multiverse amd64v3 Packages [33.9 kB]
+Get:24 http://azure.archive.ubuntu.com/ubuntu resolute-security/multiverse Translation-en [6368 B]
+Fetched 7086 kB in 1s (12.2 MB/s)
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+libgmp-dev is already the newest version (2:6.3.0+dfsg-5ubuntu2).
+Solving dependencies...
+0 upgraded, 0 newly installed, 0 to remove and 68 not upgraded.
+install_rc=0
+
+### Fetch patched single-header overlay
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+                                 Dload  Upload  Total   Spent   Left   Speed
+  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0           00:01              0100      2 100      2   0      0      1      0   00:02   00:01   00:01      1100      2 100      2   0      0      1      0   00:02   00:01   00:01      1
+  0      0   0      0   0      0      0      0           00:01              0  0      0   0      0   0      0      0      0           00:02              0100  1.10M 100  1.10M   0      0 346.4k      0   00:03   00:03         531.6k100  1.10M 100  1.10M   0      0 346.3k      0   00:03   00:03         531.6k100  1.10M 100  1.10M   0      0 346.3k      0   00:03   00:03         531.6k
+curl_rc=0
+header_sha256=be8c4b5b4ecf647f6d90457d69d708b089e01f43686854ec259d1edd999dae10
+header_size=1163951
+
+### Serial build: algorithm routing and timing
+serial_build_rc=0
+--- mode: default auto (serial) ---
+== Myriad adaptive/cross-environment bench (mode=all) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=auto backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=512 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=1024 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=4096 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=8192 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=32768 fft=1 ntt=0 toom3=1 selected=FFT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+-- mul (best of 3) --
+mul    16384 bits ok=1 my=   0.0249 ms gmp=   0.0156 ms ratio=  1.59x
+mul    32768 bits ok=1 my=   0.0565 ms gmp=   0.0420 ms ratio=  1.35x
+mul    65536 bits ok=1 my=   0.1225 ms gmp=   0.1148 ms ratio=  1.07x
+mul   131072 bits ok=1 my=   0.3504 ms gmp=   0.2978 ms ratio=  1.18x
+mul   262144 bits ok=1 my=   0.8392 ms gmp=   0.7595 ms ratio=  1.10x
+mul   524288 bits ok=1 my=   2.0219 ms gmp=   2.0089 ms ratio=  1.01x
+mul  1048576 bits ok=1 my=   4.4266 ms gmp=   3.4043 ms ratio=  1.30x
+-- equal-width operator/ vs GMP tdiv_q --
+div     65536/65536 bits ok=n/a my=   0.0240 us gmp=   0.0320 us ratio=  0.75x
+div    262144/262144 bits ok=n/a my=   0.0220 us gmp=   0.0660 us ratio=  0.33x
+div   1048576/1048576 bits ok=n/a my=   0.0233 us gmp=   0.0733 us ratio=  0.32x
+-- giant dividend / single-limb divisor --
+small 10m digits / 7     limbs=519052 ok=1 my=   4.012 ms gmp=   3.692 ms ratio= 1.09x
+small 10m digits / 10    limbs=519052 ok=1 my=   5.219 ms gmp=   3.562 ms ratio= 1.46x
+== END mode=all ==
+auto_rc=0
+--- mode: MYRIAD_FORCE_BACKEND=avx2 (serial, mul only) ---
+== Myriad adaptive/cross-environment bench (mode=mul) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=avx2 backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=512 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=1024 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=4096 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=8192 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=32768 fft=1 ntt=0 toom3=1 selected=FFT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+-- mul (best of 3) --
+mul    16384 bits ok=1 my=   0.0241 ms gmp=   0.0156 ms ratio=  1.54x
+mul    32768 bits ok=1 my=   0.0586 ms gmp=   0.0418 ms ratio=  1.40x
+mul    65536 bits ok=1 my=   0.1243 ms gmp=   0.1149 ms ratio=  1.08x
+mul   131072 bits ok=1 my=   0.3711 ms gmp=   0.2976 ms ratio=  1.25x
+mul   262144 bits ok=1 my=   0.8458 ms gmp=   0.7600 ms ratio=  1.11x
+mul   524288 bits ok=1 my=   2.0509 ms gmp=   2.0025 ms ratio=  1.02x
+mul  1048576 bits ok=1 my=   4.3093 ms gmp=   3.4003 ms ratio=  1.27x
+== END mode=mul ==
+--- mode: MYRIAD_FORCE_BACKEND=scalar (serial, mul only) ---
+== Myriad adaptive/cross-environment bench (mode=mul) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=scalar backend_active=scalar
+ADAPT caps sse2=0 avx1=0 avx2=0 avx512=0 bmi2=0 adx=0 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=512 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=1024 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=4096 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=8192 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=32768 fft=0 ntt=0 toom3=1 selected=TOOM3
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+-- mul (best of 3) --
+mul    16384 bits ok=1 my=   0.0282 ms gmp=   0.0157 ms ratio=  1.80x
+mul    32768 bits ok=1 my=   0.0805 ms gmp=   0.0418 ms ratio=  1.93x
+mul    65536 bits ok=1 my=   0.2261 ms gmp=   0.1151 ms ratio=  1.96x
+mul   131072 bits ok=1 my=   0.6762 ms gmp=   0.2973 ms ratio=  2.27x
+mul   262144 bits ok=1 my=   1.8971 ms gmp=   0.7632 ms ratio=  2.49x
+mul   524288 bits ok=1 my=   5.1065 ms gmp=   2.0012 ms ratio=  2.55x
+mul  1048576 bits ok=1 my=  14.8823 ms gmp=   3.6620 ms ratio=  4.06x
+== END mode=mul ==
+--- mode: MYRIAD_FFT_THRESH=1000000 (serial, mul only) ---
+== Myriad adaptive/cross-environment bench (mode=mul) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=auto backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=1000000 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=512 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=1024 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=4096 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=8192 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=32768 fft=0 ntt=0 toom3=1 selected=TOOM3
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+-- mul (best of 3) --
+mul    16384 bits ok=1 my=   0.0283 ms gmp=   0.0156 ms ratio=  1.81x
+mul    32768 bits ok=1 my=   0.0809 ms gmp=   0.0418 ms ratio=  1.93x
+mul    65536 bits ok=1 my=   0.2264 ms gmp=   0.1145 ms ratio=  1.98x
+mul   131072 bits ok=1 my=   0.6801 ms gmp=   0.2973 ms ratio=  2.29x
+mul   262144 bits ok=1 my=   1.9947 ms gmp=   0.7654 ms ratio=  2.61x
+mul   524288 bits ok=1 my=   5.8966 ms gmp=   2.0037 ms ratio=  2.94x
+mul  1048576 bits ok=1 my=  14.8996 ms gmp=   3.6146 ms ratio=  4.12x
+== END mode=mul ==
+
+### Parallel-enabled build: thread and profile adaptive diagnostics
+mt_build_rc=0
+--- mode: default auto ---
+== Myriad adaptive/cross-environment bench (mode=diag) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=auto backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=512 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=1024 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=4096 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=8192 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=32768 fft=1 ntt=1 toom3=1 selected=FFT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+--- mode: MYRIAD_THREADS=1 ---
+== Myriad adaptive/cross-environment bench (mode=diag) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=auto backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=1 max_threads=1
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=1073741824 kparMin=1073741824 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=512 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=1024 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=4096 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=8192 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=32768 fft=1 ntt=1 toom3=1 selected=FFT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+--- mode: MYRIAD_FORCE_BACKEND=avx2 ---
+== Myriad adaptive/cross-environment bench (mode=diag) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=avx2 backend_active=avx2
+ADAPT caps sse2=1 avx1=1 avx2=1 avx512=0 bmi2=1 adx=1 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=512 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=1024 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=4096 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=8192 fft=1 ntt=0 toom3=1 selected=FFT
+ROUTE n=32768 fft=1 ntt=1 toom3=1 selected=FFT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+--- mode: MYRIAD_FORCE_BACKEND=scalar ---
+== Myriad adaptive/cross-environment bench (mode=diag) ==
+ENV sysname=Linux release=7.0.0-1024-azure machine=x86_64
+ENV cpu_model=AMD EPYC 7763 64-Core Processor
+ENV hw_concurrency=4
+ADAPT backend_requested=scalar backend_active=scalar
+ADAPT caps sse2=0 avx1=0 avx2=0 avx512=0 bmi2=0 adx=0 neon=0
+ADAPT profile=legacy arch=x86_64 cpu_threads=4 max_threads=4
+ADAPT thresholds kara=48 sqrKara=56 toom=384 toomMul=560 toom4=1000000000 ntt=2048 fft=128 fftMaxN=262144 divDcMin=48 bzBase=131 gjBzBase=32 parMin=200 kparMin=112 sse2Min=64 avx2Min=1024 avx512Min=256 neonMin=64
+ROUTE_MATRIX limbs=size fftWins(hasAvx2&&cost) nttWins toom3 selected
+ROUTE n=128 fft=0 ntt=0 toom3=0 selected=KARA_OR_SCHOOL
+ROUTE n=256 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=512 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=1024 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=4096 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=8192 fft=0 ntt=0 toom3=1 selected=TOOM3
+ROUTE n=32768 fft=0 ntt=1 toom3=1 selected=NTT
+FLOW single_limb_div=divmodSmall-O(n) div10_fast_nge64=1
+=== DONE ===
