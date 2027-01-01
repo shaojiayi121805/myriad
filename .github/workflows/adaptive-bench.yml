@@ -1,0 +1,84 @@
+name: Adaptive Bench
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bench/adaptive-20270101
+    paths-ignore:
+      - 'benchmarks/adaptive_bench/results/**'
+
+permissions:
+  contents: write
+
+jobs:
+  adaptive-bench:
+    name: Adaptive routing benchmark (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GMP
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+
+      - name: Fetch patched single-header overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/overlay
+          curl -L --fail --retry 5 --retry-delay 3 -o /tmp/overlay/myriad.h \
+            "https://aka.doubaocdn.com/s/KHaNqLCRb9"
+          echo "header_sha256=$(sha256sum /tmp/overlay/myriad.h | awk '{print $1}')"
+
+      - name: Build and run adaptive benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p benchmarks/adaptive_bench/results
+          RES=benchmarks/adaptive_bench/results/github_runner.txt
+          {
+            echo "### GitHub-hosted runner environment"
+            echo "date_utc=$(date -u +%FT%TZ)"
+            uname -a
+            echo "nproc=$(nproc)"
+            lscpu | grep -E 'Model name|Vendor ID|CPU\(s\):|Thread|Core|Socket|Flags' | head -12 || true
+            g++ --version | head -1
+            echo "header_sha256=$(sha256sum /tmp/overlay/myriad.h | awk '{print $1}')"
+            echo
+            echo "### Serial build: algorithm routing and timing"
+            FLAGS="-O3 -march=native -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I/tmp/overlay"
+            g++ $FLAGS benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_serial
+            echo "--- mode: default auto (serial) ---"
+            /tmp/bench_serial all
+            echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 (serial, mul only) ---"
+            MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_serial mul
+            echo "--- mode: MYRIAD_FORCE_BACKEND=scalar (serial, mul only) ---"
+            MYRIAD_FORCE_BACKEND=scalar /tmp/bench_serial mul
+            echo "--- mode: MYRIAD_FFT_THRESH=1000000 (serial, mul only) ---"
+            MYRIAD_FFT_THRESH=1000000 /tmp/bench_serial mul
+            echo
+            echo "### Parallel-enabled build: thread and profile adaptive diagnostics"
+            g++ -O2 -march=native -std=c++11 -I/tmp/overlay benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_mt
+            echo "--- mode: default auto ---"
+            /tmp/bench_mt diag
+            echo "--- mode: MYRIAD_THREADS=1 ---"
+            MYRIAD_THREADS=1 /tmp/bench_mt diag
+            echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 ---"
+            MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_mt diag
+            echo "--- mode: MYRIAD_FORCE_BACKEND=scalar ---"
+            MYRIAD_FORCE_BACKEND=scalar /tmp/bench_mt diag
+          } | tee "$RES"
+
+      - name: Commit result to branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- benchmarks/adaptive_bench/results/github_runner.txt; then
+            echo "result unchanged"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add benchmarks/adaptive_bench/results/github_runner.txt
+          git commit -m "ci: record adaptive bench result on GitHub runner [skip ci]"
+          git push
