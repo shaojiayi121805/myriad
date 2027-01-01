@@ -92,11 +92,11 @@ jobs:
           set -euo pipefail
           ls -l benchmarks/adaptive_bench/results/ || true
           test -f benchmarks/adaptive_bench/results/github_runner.txt
-          if git diff --quiet -- benchmarks/adaptive_bench/results/github_runner.txt; then
-            echo "result unchanged"; exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add benchmarks/adaptive_bench/results/github_runner.txt
+          if git diff --cached --quiet; then
+            echo "result unchanged"; exit 0
+          fi
           git commit -m "ci: record adaptive bench result on GitHub runner [skip ci]"
           git push
