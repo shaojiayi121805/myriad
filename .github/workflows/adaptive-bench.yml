@@ -19,22 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GMP
-        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
-
-      - name: Fetch patched single-header overlay
+      - name: Capture environment, build and run adaptive benchmark
         shell: bash
         run: |
-          set -euo pipefail
-          mkdir -p /tmp/overlay
-          curl -L --fail --retry 5 --retry-delay 3 -o /tmp/overlay/myriad.h \
-            "https://aka.doubaocdn.com/s/KHaNqLCRb9"
-          echo "header_sha256=$(sha256sum /tmp/overlay/myriad.h | awk '{print $1}')"
-
-      - name: Build and run adaptive benchmark
-        shell: bash
-        run: |
-          set -euo pipefail
+          set +e
           mkdir -p benchmarks/adaptive_bench/results
           RES=benchmarks/adaptive_bench/results/github_runner.txt
           {
@@ -44,36 +32,66 @@ jobs:
             echo "nproc=$(nproc)"
             lscpu | grep -E 'Model name|Vendor ID|CPU\(s\):|Thread|Core|Socket|Flags' | head -12 || true
             g++ --version | head -1
-            echo "header_sha256=$(sha256sum /tmp/overlay/myriad.h | awk '{print $1}')"
             echo
-            echo "### Serial build: algorithm routing and timing"
-            FLAGS="-O3 -march=native -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I/tmp/overlay"
-            g++ $FLAGS benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_serial
-            echo "--- mode: default auto (serial) ---"
-            /tmp/bench_serial all
-            echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 (serial, mul only) ---"
-            MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_serial mul
-            echo "--- mode: MYRIAD_FORCE_BACKEND=scalar (serial, mul only) ---"
-            MYRIAD_FORCE_BACKEND=scalar /tmp/bench_serial mul
-            echo "--- mode: MYRIAD_FFT_THRESH=1000000 (serial, mul only) ---"
-            MYRIAD_FFT_THRESH=1000000 /tmp/bench_serial mul
+            echo "### Install GMP"
+            sudo apt-get update && sudo apt-get install -y libgmp-dev
+            echo "install_rc=$?"
             echo
-            echo "### Parallel-enabled build: thread and profile adaptive diagnostics"
-            g++ -O2 -march=native -std=c++11 -I/tmp/overlay benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_mt
-            echo "--- mode: default auto ---"
-            /tmp/bench_mt diag
-            echo "--- mode: MYRIAD_THREADS=1 ---"
-            MYRIAD_THREADS=1 /tmp/bench_mt diag
-            echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 ---"
-            MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_mt diag
-            echo "--- mode: MYRIAD_FORCE_BACKEND=scalar ---"
-            MYRIAD_FORCE_BACKEND=scalar /tmp/bench_mt diag
-          } | tee "$RES"
+            echo "### Fetch patched single-header overlay"
+            mkdir -p /tmp/overlay
+            curl -L --fail --retry 5 --retry-delay 3 -o /tmp/overlay/myriad.h \
+              "https://aka.doubaocdn.com/s/KHaNqLCRb9"
+            echo "curl_rc=$?"
+            if [ -s /tmp/overlay/myriad.h ]; then
+              echo "header_sha256=$(sha256sum /tmp/overlay/myriad.h | awk '{print $1}')"
+              echo "header_size=$(wc -c < /tmp/overlay/myriad.h)"
+            fi
+            if [ -s /tmp/overlay/myriad.h ] && [ -f /usr/include/x86_64-linux-gnu/gmp.h -o -f /usr/include/gmp.h ]; then
+              echo
+              echo "### Serial build: algorithm routing and timing"
+              FLAGS="-O3 -march=native -std=c++11 -DMYRIAD_DISABLE_PAR=1 -I/tmp/overlay"
+              g++ $FLAGS benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_serial
+              echo "serial_build_rc=$?"
+              if [ -x /tmp/bench_serial ]; then
+                echo "--- mode: default auto (serial) ---"
+                /tmp/bench_serial all
+                echo "auto_rc=$?"
+                echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 (serial, mul only) ---"
+                MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_serial mul
+                echo "--- mode: MYRIAD_FORCE_BACKEND=scalar (serial, mul only) ---"
+                MYRIAD_FORCE_BACKEND=scalar /tmp/bench_serial mul
+                echo "--- mode: MYRIAD_FFT_THRESH=1000000 (serial, mul only) ---"
+                MYRIAD_FFT_THRESH=1000000 /tmp/bench_serial mul
+              fi
+              echo
+              echo "### Parallel-enabled build: thread and profile adaptive diagnostics"
+              g++ -O2 -march=native -std=c++11 -I/tmp/overlay benchmarks/adaptive_bench/bench_adaptive.cpp -lgmp -o /tmp/bench_mt
+              echo "mt_build_rc=$?"
+              if [ -x /tmp/bench_mt ]; then
+                echo "--- mode: default auto ---"
+                /tmp/bench_mt diag
+                echo "--- mode: MYRIAD_THREADS=1 ---"
+                MYRIAD_THREADS=1 /tmp/bench_mt diag
+                echo "--- mode: MYRIAD_FORCE_BACKEND=avx2 ---"
+                MYRIAD_FORCE_BACKEND=avx2 /tmp/bench_mt diag
+                echo "--- mode: MYRIAD_FORCE_BACKEND=scalar ---"
+                MYRIAD_FORCE_BACKEND=scalar /tmp/bench_mt diag
+              fi
+            else
+              echo "SKIP_BENCH: header or gmp.h missing"
+            fi
+            echo "=== DONE ==="
+          } > "$RES" 2>&1
+          cat "$RES"
+          exit 0
 
       - name: Commit result to branch
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
+          ls -l benchmarks/adaptive_bench/results/ || true
+          test -f benchmarks/adaptive_bench/results/github_runner.txt
           if git diff --quiet -- benchmarks/adaptive_bench/results/github_runner.txt; then
             echo "result unchanged"; exit 0
           fi
