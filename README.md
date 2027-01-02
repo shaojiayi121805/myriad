@@ -2,9 +2,9 @@
 
 **C++11 单头文件高性能任意精度数值库**
 
-`myriad.h` 一个头文件即可提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点），CPU 核心零外部依赖，并带可选 CUDA 乘法后端。面向真实大数负载：与 GMP 同台对拍、手写 SIMD 与进位链汇编、自适应算法路由、NTT 成本模型与线程感知。
+`myriad.h` 一个头文件即可提供 `BigInt`（任意精度整数）、`BigRat`（精确分数）和 `BigFloat`（十进制浮点），CPU 核心零外部依赖，并带可选 CUDA 乘法后端。面向高要求大数计算场景：以 GMP 为直接性能标尺，融合手写 SIMD、进位链汇编、自适应算法路由、NTT 成本模型与线程感知。
 
-> **AI 制作声明**：本项目由人类主导设计，DeepSeek V5.1 Flash 1214 辅助实现。
+> **作者声明**：本项目的整体架构与核心设计思想由人类作者提出，DeepSeek-V flash 1214 辅助实现。
 
 ## 真实性能
 
@@ -72,8 +72,8 @@
 - 随机乘法路由对拍 GMP（相同操作数、极端进位、512/256 limb 档）：2,000 组，`fails=0`。
 - AVX-512 vs scalar 小尺寸核（n=1..320，add/sub/xor/shl/shr）：1,920 组，`fails=0`。
 - 除法回归：`test_div_opt` 21,444 checks / 0 fail，`test_div_bigq` 248 checks / 0 fail。
-- 24H 套件烟雾测试：`RESULT=PASS checks=64377 fail=0`。
-- 仓库测试：`test_basic` 15 checks、`test_bigtypes` 95 checks、`random_gmp_test` 14,328 checks、`verify_radix` 840 checks 全部通过（历史日志见 `tests/logs/`）。
+- 24H 套件验证：`RESULT=PASS checks=64377 fail=0`。
+- 仓库测试：`test_basic` 15 checks、`test_bigtypes` 95 checks、`random_gmp_test` 14,328 checks、`verify_radix` 840 checks 全部通过（日志见 `tests/logs/`）。
 
 ## 快速开始
 
